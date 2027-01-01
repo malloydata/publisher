@@ -22,6 +22,7 @@ import {
    FenceStaleError,
    SchemaIncompatibleError,
    DefinitionChangedError,
+   ExtractOriginChangedError,
    UpstreamConnectionUnprovenError,
    ChainedUpstreamMissingError,
    CompileRefusedError,
@@ -579,6 +580,10 @@ const CASES: Array<[string, () => unknown]> = [
             "c_mat__ead66b000000",
             "c_mat__8cc09a000000",
          ),
+   ],
+   [
+      "ExtractOriginChangedError",
+      () => new ExtractOriginChangedError(["credible.x__ead66b000000"]),
    ],
    [
       "SchemaIncompatibleError",

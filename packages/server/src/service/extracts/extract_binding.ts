@@ -4385,6 +4385,11 @@ export class ExtractBinder {
       return undefined;
    }
 
+   /** The environment's connections as configured now: an edited one is another object. */
+   configuredConnections(): readonly ApiConnection[] {
+      return [...(this.env.connections?.() ?? [])];
+   }
+
    /**
     * The first connection of `readsFrom` (an extract's) that does not lead,
     * now, to what it led to when the extract was named, or undefined when

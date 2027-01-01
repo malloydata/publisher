@@ -62,11 +62,6 @@ export class ExtractPlanState {
       return this.plan;
    }
 
-   /** Whether the latest planning outlasts its bound, so {@link current} throws. */
-   get isPending(): boolean {
-      return this.pending;
-   }
-
    /** The last plan that landed, also while a later one is made. */
    get last(): readonly PlannedExtract[] | undefined {
       return this.landed ? this.plan : undefined;
@@ -78,6 +73,11 @@ export class ExtractPlanState {
     */
    get lastFailed(): boolean {
       return this.hasFailed;
+   }
+
+   /** Whether the latest planning outran its bound and goes on. */
+   get isPending(): boolean {
+      return this.pending;
    }
 
    /** Whether no plan is in force because its planning failed. */

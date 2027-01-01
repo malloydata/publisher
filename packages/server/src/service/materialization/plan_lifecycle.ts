@@ -337,8 +337,8 @@ export class PlanLifecycle {
       return this.extracts.refresh(plan, landed);
    }
 
-   /** Whether the latest planning outlasts its bound, so {@link extractPlan} throws. */
-   get extractPlanPending(): boolean {
+   /** Whether the last planning outran its wait and goes on. */
+   get isExtractPlanPending(): boolean {
       return this.extracts.isPending;
    }
 

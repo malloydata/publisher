@@ -3012,9 +3012,10 @@ export class Package implements LoadGatedPackage {
          intervalMs: () => settings.get("inputs.checkIntervalSeconds") * 1000,
          edits,
          found: async (changed) => {
-            if (changed || (await this.extractsReadElsewhere())) {
-               await this.refreshExtracts();
-            } else await this.refreshExtractStatuses();
+            if (changed) await this.refreshExtracts();
+            else if ((await this.replanMovedExtracts()).length === 0) {
+               await this.refreshExtractStatuses();
+            }
             if (changed && isKept) await this.keepOriginFindings?.();
          },
       });
@@ -3928,10 +3929,7 @@ export class Package implements LoadGatedPackage {
    public async planUndecidedExtracts(): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder || this.released) return;
-      if (await this.extractsReadElsewhere()) {
-         await this.refreshExtracts();
-         return;
-      }
+      if ((await this.replanMovedExtracts()).length > 0) return;
       await this.mz.plan.settleExtracts(
          () => this.planExtractsOver(binder),
          () => this.afterExtractPlan(),
@@ -4261,15 +4259,47 @@ export class Package implements LoadGatedPackage {
    }
 
    /**
-    * Whether the names the plan in force gives its extracts were made from
-    * connections that lead elsewhere now, whatever the checks found since.
+    * The addresses the plan in force gives extracts whose connections lead
+    * elsewhere now, whatever the checks found since.
     */
-   private async extractsReadElsewhere(): Promise<boolean> {
+   private async extractsReadingElsewhere(): Promise<string[]> {
+      const addresses: string[] = [];
       for (const planned of this.mz.plan.lastExtractPlan ?? []) {
-         if (await this.extractConnectionChanged(planned)) return true;
+         if (await this.extractConnectionChanged(planned)) {
+            addresses.push(planned.address);
+         }
       }
-      return false;
+      return addresses;
    }
+
+   /** See {@link MaterializationPackage.replanMovedExtracts}. */
+   public async replanMovedExtracts(): Promise<readonly string[]> {
+      const moved = await this.extractsReadingElsewhere();
+      if (moved.length === 0) return moved;
+      const over = this.configuredConnections();
+      const last = this.planning;
+      const isBeingMade =
+         last !== undefined &&
+         last.over.length === over.length &&
+         last.over.every((connection, i) => connection === over[i]) &&
+         (!last.isAnswered || this.mz.plan.isExtractPlanPending);
+      await (isBeingMade ? last.answer : this.refreshExtracts());
+      return moved;
+   }
+
+   private configuredConnections(): readonly object[] {
+      return extractBinderOf(this.malloyConfig)?.configuredConnections() ?? [];
+   }
+
+   /**
+    * The last planning {@link refreshExtracts} started, and the connections it
+    * is made over: whoever asks while it goes on joins it, as one started over
+    * would never land while callers retry. `isAnswered` once its bound passed
+    * or it ended.
+    */
+   private planning:
+      | { over: readonly object[]; isAnswered: boolean; answer: Promise<void> }
+      | undefined;
 
    /** See {@link MaterializationPackage.extractConnectionChanged}. */
    public async extractConnectionChanged(
@@ -4332,7 +4362,20 @@ export class Package implements LoadGatedPackage {
     * the plan, one whose planning outlasts its bound leaves the plan
     * pending, and one whose status cannot be read reports none.
     */
-   public async refreshExtracts(): Promise<void> {
+   public refreshExtracts(): Promise<void> {
+      const planning = {
+         over: this.configuredConnections(),
+         isAnswered: false,
+         answer: Promise.resolve(),
+      };
+      this.planning = planning;
+      planning.answer = this.planExtractsAfresh().finally(() => {
+         planning.isAnswered = true;
+      });
+      return planning.answer;
+   }
+
+   private async planExtractsAfresh(): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder) return;
       await this.mz.plan.refreshExtractPlan(
@@ -4352,7 +4395,7 @@ export class Package implements LoadGatedPackage {
 
    /** Whether the latest planning of its extracts outlasts the load's bound (extract_plan_state.ts). */
    public isPlanningExtracts(): boolean {
-      return this.mz.plan.extractPlanPending;
+      return this.mz.plan.isExtractPlanPending;
    }
 
    /** What follows an extract plan that a background planning made. */

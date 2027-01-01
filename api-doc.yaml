@@ -5133,6 +5133,11 @@ paths:
             serve). `reason:
             BUILD_PLAN_UNAVAILABLE`: the package's build plan could not be
             derived, or it serves an older model than its files.
+            `reason: EXTRACT_ORIGIN_CHANGED`: an instruction names an
+            extract's table by an address made before its connection was
+            edited to lead to another database; no run was started, and the
+            build plan was made again, so read it (503 `BUILD_PLAN_REFRESHING`
+            while it is being made) and instruct the address it names.
             `reason: SIMULATION_ACTIVE`: the server runs simulated materialization, which makes no materialization write (see `SimulationActive`).
             `reason: VERSION_NOT_LATEST`: a run with no `buildInstructions` of
             a version that is not its package's `latest`, where the package's
@@ -5712,6 +5717,9 @@ components:
           * BUILD_PLAN_UNAVAILABLE: the package's build plan could not be
             derived when it loaded. Reload the package; retrying the read does
             not help.
+          * EXTRACT_ORIGIN_CHANGED: a run's instruction names an extract's
+            table for the database its connection led to before an edit. Read
+            the build plan again and instruct the address it names.
           * SKILL_SETS_UNAVAILABLE: the package's skill sets could not be read
             when it loaded, so its skill sets and workflows are not served,
             nor are the skills routes and `get_skill` when it declares a
@@ -15827,7 +15835,7 @@ components:
             EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, DESTINATION_IN_USE, BUILD_INSTRUCTIONS_INVALID, FENCE_STALE,
-            CONTRACT_UNREADABLE, CONTRACT_LOCATION_NOT_ALLOWED, MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, BUILD_PLAN_REFRESHING,
+            CONTRACT_UNREADABLE, CONTRACT_LOCATION_NOT_ALLOWED, MATERIALIZATION_CONFLICT, BUILD_PLAN_UNAVAILABLE, EXTRACT_ORIGIN_CHANGED, BUILD_PLAN_REFRESHING,
             MANIFEST_UNAVAILABLE, PACKAGE_VERSION_MISSING, PACKAGE_VERSION_INVALID,
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
             PACKAGE_NAME_CASE_CONFLICT,

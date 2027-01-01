@@ -77,7 +77,7 @@ export class ExtractUnconfirmedError extends ExtractBuildRefusedError {
  * than the one its table is named for: its rows would be that database's,
  * under the first one's name. Nothing is written.
  */
-export class ExtractOriginChangedError extends ExtractBuildRefusedError {
+export class ExtractOriginChangedBuildError extends ExtractBuildRefusedError {
    override readonly code = "extract-origin-changed";
 
    constructor(connection: string, address: string, generation: number) {

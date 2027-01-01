@@ -4,11 +4,11 @@
 /**
  * An extract's table is named for the database its origin connection led to
  * when the extract was planned. After an edit that leads the connection to
- * another database, a host's build of the name before writes nothing, nor
- * does one that reads while the edit comes; the next check of the version
- * plans the extract again, and so does a standalone or scheduled run before
- * it builds. An edit that keeps the database changes nothing. Plans are
- * counted (preload/counted_plans.ts).
+ * another database, a host's run of the name before is refused as it is
+ * created, and one that reads while the edit comes writes nothing. That
+ * refusal plans the extract again, as the next check of the version does, and
+ * a standalone or scheduled run before it builds. An edit that keeps the
+ * database changes nothing. Plans are counted (preload/counted_plans.ts).
  *
  * A server process over a DuckLake catalog in Postgres and three
  * Postgres origins that hold the same tables with other rows. Opt-in: set
@@ -44,7 +44,14 @@ type Json = Record<string, unknown>;
 /** Each case has a package and an origin connection `pg_<case>` of its own. */
 const CASES = [
    "hosted",
+   "append",
+   "merge",
    "back",
+   "older",
+   "slow",
+   "slowauto",
+   "slowmove",
+   "busy",
    "auto",
    "timed",
    "during",
@@ -52,9 +59,13 @@ const CASES = [
 ] as const;
 type Case = (typeof CASES)[number];
 
+const INCREMENTAL: Partial<Record<Case, string>> = {
+   append: ' refresh="incremental" watermark="at"',
+   merge: ' refresh="incremental" watermark="at" merge_key="id"',
+};
 const modelOf = (c: Case) => `source: d is pg_${c}.table('public.${c}')
-#(extract) into="credible.${c}"
-query: x is d -> { select: id, org }
+#(extract) into="credible.${c}"${INCREMENTAL[c] ?? ""}
+query: x is d -> { select: id, org, at }
 `;
 
 describe.skipIf(!url)("an extract whose origin's database changed", () => {
@@ -65,6 +76,8 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
       two: `origin_changed_two_${token}`,
       three: `origin_changed_three_${token}`,
    };
+   /** When each origin's row is from: a later database's is newer. */
+   const AT = { one: "2026-01-01", two: "2026-06-01", three: "2026-09-01" };
    const otherUser = `origin_changed_${token}`;
    const cleanups: (() => void)[] = [];
    const temp = (prefix: string) => {
@@ -129,14 +142,14 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
       expect([status, body.code]).toEqual([200, undefined]);
    }
 
-   async function publish(c: Case, schedule?: string) {
+   async function publish(c: Case, schedule?: string, version = "1.0.0") {
       const dir = temp(c);
       fs.writeFileSync(path.join(dir, "m.malloy"), modelOf(c));
       fs.writeFileSync(
          path.join(dir, "publisher.json"),
          JSON.stringify({
             name: c,
-            version: "1.0.0",
+            version,
             ...(schedule ? { materialization: { schedule } } : {}),
          }),
       );
@@ -146,21 +159,32 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
       });
       expect([status, body.message]).toEqual([200, undefined]);
       // Its first check is the one that learns what the origins hold.
-      await check(c);
+      await check(c, version);
    }
 
    /** The address the plan gives the package's extract now. */
-   async function addressOf(c: Case): Promise<string> {
-      const { status, body } = await send("GET", `/packages/${c}/build-plan`);
+   async function addressOf(c: Case, version = "1.0.0"): Promise<string> {
+      const { status, body } = await send(
+         "GET",
+         `/packages/${c}/build-plan?versionId=${version}`,
+      );
       expect(status).toBe(200);
       const [entry] = Object.values(body.sources as Record<string, Json>);
       return String(entry!.sourceEntityId);
    }
+   const planLanded = async (c: Case) => {
+      const isLanded = await pollUntil(
+         async () =>
+            (await send("GET", `/packages/${c}/build-plan`)).status === 200,
+         30_000,
+      );
+      expect(isLanded).toBe(true);
+   };
    /** Asks the origins of the package's extracts again, which plans them again. */
-   async function check(c: Case) {
+   async function check(c: Case, version = "1.0.0") {
       const { status } = await send(
          "POST",
-         `/packages/${c}/versions/1.0.0/checks`,
+         `/packages/${c}/versions/${version}/checks`,
          { mode: "refused" },
       );
       expect(status).toBe(200);
@@ -186,14 +210,26 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
       "FAILED",
       "CANCELLED",
    ];
+   const create = (c: Case, body: unknown) =>
+      send("POST", `/packages/${c}/materializations?versionId=1.0.0`, body);
    async function start(c: Case, body: unknown): Promise<string> {
-      const made = await send(
-         "POST",
-         `/packages/${c}/materializations?versionId=1.0.0`,
-         body,
-      );
+      const made = await create(c, body);
       expect([made.status, made.body.message]).toEqual([201, undefined]);
       return String(made.body.id);
+   }
+   /** That a host's run of `body` is refused as it is created, and starts none. */
+   async function expectRefused(c: Case, body: unknown) {
+      const runs = async () =>
+         (await send("GET", `/packages/${c}/materializations`)).body;
+      const before = await runs();
+      const { status, body: refused } = await create(c, body);
+      expect({ ...refused, status }).toMatchObject({
+         status: 409,
+         reason: "EXTRACT_ORIGIN_CHANGED",
+         retry: "none",
+      });
+      expect(String(refused.message)).not.toContain(databases.two);
+      expect(await runs()).toEqual(before);
    }
    async function ended(c: Case, id: string): Promise<Json> {
       let run: Json = {};
@@ -210,12 +246,6 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
    const failureOf = (made: Json, address: string): Json | undefined =>
       (made.manifest as { failures?: Record<string, Json> } | undefined)
          ?.failures?.[address];
-   const REFUSED = {
-      code: "extract_finding",
-      extractFinding: { code: "extract-origin-changed", fix: [] },
-      retryable: false,
-   };
-
    /** The generations' tables at `address`, with the rows of each. */
    async function written(address: string): Promise<Record<string, string[]>> {
       const session = await lake.connect();
@@ -237,6 +267,38 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
          return found;
       } finally {
          session.closeSync();
+      }
+   }
+
+   /** The run of `body` as it ended, `edit` made while its read of the first origin waits. */
+   async function whileItReads(
+      c: Case,
+      body: unknown,
+      edit: () => Promise<void>,
+   ): Promise<Json> {
+      await lead(c, "one");
+      await check(c);
+      const holder = new Client({
+         connectionString: `postgres://${pg.userName}:${pg.password}@${pg.host}:${pg.port}/${databases.one}`,
+      });
+      await holder.connect();
+      try {
+         await holder.query(
+            `BEGIN; LOCK TABLE public.${c} IN ACCESS EXCLUSIVE MODE`,
+         );
+         const id = await start(c, body);
+         const isReadWaiting = await pollUntil(async () => {
+            const { rows } = await holder.query(
+               `SELECT 1 FROM pg_locks WHERE relation = 'public.${c}'::regclass AND NOT granted`,
+            );
+            return rows.length > 0;
+         }, 30_000);
+         expect(isReadWaiting).toBe(true);
+         await edit();
+         await holder.query("COMMIT");
+         return await ended(c, id);
+      } finally {
+         await holder.end();
       }
    }
 
@@ -262,10 +324,10 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
          origins[name] = origin;
          for (const c of CASES) {
             await origin.runSQL(
-               `CREATE TABLE public.${c} (id bigint, org text)`,
+               `CREATE TABLE public.${c} (id bigint PRIMARY KEY, org text, at timestamp)`,
             );
             await origin.runSQL(
-               `INSERT INTO public.${c} VALUES (1, '${name}')`,
+               `INSERT INTO public.${c} VALUES (1, '${name}', '${AT[name]}')`,
             );
          }
       }
@@ -344,34 +406,78 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
       for (const cleanup of cleanups) cleanup();
    });
 
-   it("a host's build sent between the edit and the next plan is refused, and the next plan's is built", async () => {
+   it("a host's run of the name before is refused as it is created, and the plan then has the new name", async () => {
       await publish("hosted");
       const one = await addressOf("hosted");
-      let refused: Json = {};
-      const whileRefused = await plansMade("hosted", async () => {
-         await lead("hosted", "two");
-         refused = await run("hosted", instructing(one));
-      });
-      expect(whileRefused).toBe(0);
-      expect(failureOf(refused, one)).toMatchObject(REFUSED);
-      expect(String(failureOf(refused, one)?.reason)).not.toContain(
-         databases.two,
-      );
-      expect(await written(one)).toEqual({});
-
-      // Planned again, it has another name, which the other database's rows are under.
-      expect(await plansMade("hosted", () => check("hosted"))).toBe(1);
-      expect(await plansMade("hosted", () => check("hosted"))).toBe(0);
+      await lead("hosted", "two");
+      expect(
+         await plansMade("hosted", () =>
+            expectRefused("hosted", instructing(one)),
+         ),
+      ).toBe(1);
       const two = await addressOf("hosted");
       expect(two).not.toBe(one);
+      // The first check since the edit holds what it found; no later one plans.
+      await check("hosted");
+      expect(await plansMade("hosted", () => check("hosted"))).toBe(0);
       expect(failureOf(await run("hosted", instructing(two)), two)).toBe(
          undefined,
       );
+      // Sent again, it names no extract of the plan.
+      const again = await create("hosted", instructing(one));
+      expect([again.status, again.body.reason]).toEqual([
+         400,
+         "BUILD_INSTRUCTIONS_INVALID",
+      ]);
       expect([await written(one), await written(two)]).toEqual([
          {},
          { g1: ["two"] },
       ]);
    });
+
+   it.each(["append", "merge"] as const)(
+      "an incremental extract (%s) never takes the other database's rows, and goes on from its own once set back",
+      async (c) => {
+         await publish(c);
+         const one = await addressOf(c);
+         const first = await run(c, instructing(one));
+         const base = (first.manifest as { entries: Record<string, Json> })
+            .entries[one]!;
+         const next = {
+            buildInstructions: {
+               sources: [
+                  {
+                     sourceEntityId: one,
+                     materializedTableId: "g2",
+                     physicalTableName: base.physicalTableName,
+                     destination: "credible",
+                     generation: 2,
+                     extract: {
+                        mode: "incremental",
+                        base: { generation: 1, entry: base },
+                     },
+                  },
+               ],
+            },
+         };
+         await lead(c, "two");
+         await expectRefused(c, next);
+         expect(await written(one)).toEqual({ g1: ["one"] });
+
+         const overtaken = await whileItReads(c, next, async () => {
+            await lead(c, "two");
+            await lead(c, "one");
+         });
+         expect(overtaken.status).toBe("FAILED");
+         expect(await written(one)).toEqual({ g1: ["one"] });
+
+         await origins.one!.runSQL(
+            `INSERT INTO public.${c} VALUES (2, 'one, later', '2026-02-01')`,
+         );
+         expect(failureOf(await run(c, next), one)).toBe(undefined);
+         expect(await written(one)).toEqual({ g1: ["one", "one, later"] });
+      },
+   );
 
    it("a check plans again after each edit that leads elsewhere, there, back and twice in a row, and not when the names still hold", async () => {
       await publish("back");
@@ -404,6 +510,207 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
          await written(two),
          await written(three),
       ]).toEqual([{ g1: ["one"] }, {}, {}]);
+   });
+
+   it("an older version is refused the name of before too, once a newer one was published after the edit", async () => {
+      await publish("older");
+      const one = await addressOf("older");
+      await lead("older", "two");
+      await publish("older", undefined, "2.0.0");
+      const newer = await addressOf("older", "2.0.0");
+      expect(newer).not.toBe(one);
+      await expectRefused("older", instructing(one));
+      expect(await addressOf("older")).toBe(newer);
+      expect(await written(one)).toEqual({});
+   });
+
+   it("runs asked for while a slow plan is made join it, and the one after it lands is built", async () => {
+      await publish("slow");
+      const one = await addressOf("slow");
+      await lead("slow", "two");
+      const made = await plansMade("slow", async () => {
+         fs.writeFileSync(`${plansFile}.hold`, "");
+         try {
+            const answerOf = async () => {
+               const { status, body } = await create("slow", instructing(one));
+               return [status, body.reason];
+            };
+            // Each asked before the one before it was answered, at 10 s.
+            const first = answerOf();
+            await Bun.sleep(4_000);
+            const second = answerOf();
+            await Bun.sleep(4_000);
+            const third = answerOf();
+            expect(await Promise.all([first, second, third])).toEqual([
+               [409, "EXTRACT_ORIGIN_CHANGED"],
+               [409, "EXTRACT_ORIGIN_CHANGED"],
+               [409, "EXTRACT_ORIGIN_CHANGED"],
+            ]);
+            // And the ones after it, which wait for no plan.
+            expect(await answerOf()).toEqual([503, "BUILD_PLAN_REFRESHING"]);
+         } finally {
+            fs.rmSync(`${plansFile}.hold`, { force: true });
+         }
+         await planLanded("slow");
+      });
+      expect(made).toBe(1);
+      const two = await addressOf("slow");
+      expect(failureOf(await run("slow", instructing(two)), two)).toBe(
+         undefined,
+      );
+      expect([await written(one), await written(two)]).toEqual([
+         {},
+         { g1: ["two"] },
+      ]);
+   });
+
+   it("a further edit while a slow plan is made starts another, which lands", async () => {
+      await publish("slowmove");
+      const one = await addressOf("slowmove");
+      await lead("slowmove", "two");
+      const made = await plansMade("slowmove", async () => {
+         fs.writeFileSync(`${plansFile}.hold`, "");
+         try {
+            const first = create("slowmove", instructing(one));
+            await Bun.sleep(3_000);
+            await lead("slowmove", "three");
+            const second = create("slowmove", instructing(one));
+            await Bun.sleep(1_000);
+            fs.rmSync(`${plansFile}.hold`);
+            expect((await first).status).toBe(409);
+            expect((await second).status).toBe(409);
+         } finally {
+            fs.rmSync(`${plansFile}.hold`, { force: true });
+         }
+         await planLanded("slowmove");
+      });
+      expect(made).toBe(2);
+      const three = await addressOf("slowmove");
+      expect(failureOf(await run("slowmove", instructing(three)), three)).toBe(
+         undefined,
+      );
+      expect(await written(three)).toEqual({ g1: ["three"] });
+   });
+
+   it("with its connections as they were, no check, query or create starts a plan, while one is made or after it", async () => {
+      const at = "/packages/busy/versions/1.0.0";
+      const planned: Record<string, number> = {};
+      const count = async (step: string, act: () => Promise<unknown>) => {
+         planned[step] = await plansMade("busy", async () => {
+            await act();
+            // What a step leaves to go on after its answer counts too.
+            await Bun.sleep(2_000);
+         });
+      };
+      await publish("busy");
+      const address = await addressOf("busy");
+      const built = await run("busy", instructing(address));
+      const file = path.join(temp("manifest"), "m.json");
+      const { entries } = built.manifest as Json;
+      fs.writeFileSync(
+         file,
+         JSON.stringify({
+            builtAt: new Date().toISOString(),
+            strict: false,
+            entries,
+         }),
+      );
+      const bind = async () => {
+         const { status, body } = await send("PUT", `${at}/manifest`, {
+            manifestLocation: file,
+         });
+         expect([status, body.message]).toEqual([200, undefined]);
+      };
+      const query = () =>
+         send("POST", "/packages/busy/models/m.malloy/query", {
+            query: "run: x",
+         });
+      const ask = async () => {
+         await check("busy");
+         await query();
+         return (await create("busy", instructing(address, 2))).status;
+      };
+      await count("bind", bind);
+      await count("check", () => check("busy"));
+      await count("three checks", async () => {
+         for (let n = 0; n < 3; n++) await check("busy");
+      });
+      await count("query", query);
+      fs.writeFileSync(`${plansFile}.hold`, "");
+      try {
+         await count("bind held", bind);
+         await count("asks while held", async () => {
+            for (let n = 0; n < 3; n++) planned[`create ${n}`] = await ask();
+         });
+         await count("bind held again", bind);
+      } finally {
+         fs.rmSync(`${plansFile}.hold`, { force: true });
+      }
+      await count("landing", () => planLanded("busy"));
+      await count("new password", async () => {
+         await lead("busy", "one", {
+            userName: otherUser,
+            password: "other",
+         });
+         for (let n = 0; n < 2; n++) await check("busy");
+      });
+      await count("create", async () => {
+         planned["create status"] = await ask();
+      });
+      // A bind may make the plan again itself, once.
+      for (const step of ["bind", "bind held", "bind held again"]) {
+         expect(planned[step]).toBeLessThanOrEqual(1);
+      }
+      expect(planned).toMatchObject({
+         check: 0,
+         "three checks": 0,
+         query: 0,
+         "create 0": 503,
+         "create 1": 503,
+         "create 2": 503,
+         "asks while held": 0,
+         landing: 0,
+         "new password": 0,
+         "create status": 201,
+         create: 0,
+      });
+   });
+
+   it("so do standalone runs, and a later edit is planned again", async () => {
+      await publish("slowauto");
+      await lead("slowauto", "two");
+      const made = await plansMade("slowauto", async () => {
+         fs.writeFileSync(`${plansFile}.hold`, "");
+         try {
+            const first = await run("slowauto", {});
+            expect(first.status).toBe("FAILED");
+            for (let n = 0; n < 2; n++) {
+               const { status, body } = await create("slowauto", {});
+               expect([status, body.reason]).toEqual([
+                  503,
+                  "BUILD_PLAN_REFRESHING",
+               ]);
+            }
+         } finally {
+            fs.rmSync(`${plansFile}.hold`, { force: true });
+         }
+         await planLanded("slowauto");
+      });
+      expect(made).toBe(1);
+      const two = await addressOf("slowauto");
+      await lead("slowauto", "three");
+      expect(
+         await plansMade("slowauto", async () => {
+            expect((await run("slowauto", {})).status).toBe(
+               "MANIFEST_FILE_READY",
+            );
+         }),
+      ).toBe(1);
+      const three = await addressOf("slowauto");
+      expect([await written(two), await written(three)]).toEqual([
+         {},
+         { g1: ["three"] },
+      ]);
    });
 
    it("a standalone run plans again and builds under the new name", async () => {
@@ -446,29 +753,19 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
       expect((await written(two)).g1).toEqual(["two"]);
    });
 
-   it("an edit made and undone while the build reads is refused", async () => {
+   it("an edit made and undone while the build reads fails the run, which writes nothing", async () => {
       await publish("during");
       const one = await addressOf("during");
-      const holder = new Client({
-         connectionString: `postgres://${pg.userName}:${pg.password}@${pg.host}:${pg.port}/${databases.one}`,
-      });
-      await holder.connect();
-      await holder.query(
-         "BEGIN; LOCK TABLE public.during IN ACCESS EXCLUSIVE MODE",
+      const overtaken = await whileItReads(
+         "during",
+         instructing(one),
+         async () => {
+            await lead("during", "two");
+            await lead("during", "one");
+         },
       );
-      const isReadWaiting = () =>
-         pollUntil(async () => {
-            const { rows } = await holder.query(
-               "SELECT 1 FROM pg_locks WHERE relation = 'public.during'::regclass AND NOT granted",
-            );
-            return rows.length > 0;
-         }, 30_000);
-      const id = await start("during", instructing(one));
-      expect(await isReadWaiting()).toBe(true);
-      await lead("during", "two");
-      await lead("during", "one");
-      await holder.end();
-      await ended("during", id);
+      expect(overtaken.status).toBe("FAILED");
+      expect(String(overtaken.error)).toContain("was edited to");
       expect(await written(one)).toEqual({});
       // The name is free: the next run writes it.
       expect(failureOf(await run("during", instructing(one)), one)).toBe(

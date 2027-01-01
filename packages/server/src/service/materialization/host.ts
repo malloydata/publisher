@@ -137,6 +137,12 @@ export interface MaterializationPackage extends BuildPlanPackage {
    /** Plan the extracts again, where the plan left one undecided or a connection it read leads elsewhere now. It waits for a bounded time, and the plan stays in force until the next. */
    planUndecidedExtracts?(): Promise<void>;
    /**
+    * Plan the extracts again, for a bounded time, when a connection that one
+    * was named from leads elsewhere now, and answer the addresses so named.
+    * Absent: none moved.
+    */
+   replanMovedExtracts?(): Promise<readonly string[]>;
+   /**
     * How an extract's origin describes its query now: a staged build's
     * column types (run/extract_staged_build.ts). Absent, no origin with no
     * passthrough is built.

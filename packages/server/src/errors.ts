@@ -302,6 +302,10 @@ export type ErrorReason =
    // 409: the package's build plan could not be derived at load; a reload
    // derives it again, a retry does not.
    | "BUILD_PLAN_UNAVAILABLE"
+   // 409: a run's instruction names an extract's table for the database its
+   // connection led to before an edit. The plan is made again by then, so
+   // the caller reads it and instructs from it.
+   | "EXTRACT_ORIGIN_CHANGED"
    // 409: the package's skill sets and workflows could not be read at load; a
    // reload reads them again, a retry does not.
    | "SKILL_SETS_UNAVAILABLE"
@@ -1302,6 +1306,24 @@ export class BuildPlanUnavailableError extends Error {
    constructor(message: string) {
       super(message);
       this.name = "BuildPlanUnavailableError";
+   }
+}
+
+/**
+ * A run's instructions name extracts' tables as a plan from before a
+ * connection edit named them, for the database the connection led to then.
+ * The plan was made again before this is thrown.
+ */
+export class ExtractOriginChangedError extends Error {
+   get kind(): "extract_origin_changed" {
+      return "extract_origin_changed";
+   }
+
+   constructor(addresses: readonly string[]) {
+      super(
+         `buildInstructions name ${addresses.join(", ")}, made for a database that a connection no longer leads to. Nothing was started. Read the build plan again and instruct the addresses it names.`,
+      );
+      this.name = "ExtractOriginChangedError";
    }
 }
 
@@ -4576,6 +4598,7 @@ type PayloadTooLargeKind =
 /** Each kind's error type: a class of this module, or a foreign error the mappers recognize. */
 interface ErrorByKind {
    package_version: PackageVersionError;
+   extract_origin_changed: ExtractOriginChangedError;
    build_plan_unavailable: BuildPlanUnavailableError;
    skill_sets_unavailable: SkillSetsUnavailableError;
    build_plan_refreshing: BuildPlanRefreshingError;
@@ -4726,6 +4749,7 @@ const ERROR_CLASSES: {
       : never;
 } = {
    package_version: PackageVersionError,
+   extract_origin_changed: ExtractOriginChangedError,
    build_plan_unavailable: BuildPlanUnavailableError,
    skill_sets_unavailable: SkillSetsUnavailableError,
    build_plan_refreshing: BuildPlanRefreshingError,
@@ -5525,6 +5549,13 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       scope: "all",
       status: 404,
       reason: "TABLE_NOT_FOUND",
+      mcp: { advice: "internal" },
+   },
+   extract_origin_changed: {
+      retry: "none",
+      scope: "copy",
+      status: 409,
+      reason: "EXTRACT_ORIGIN_CHANGED",
       mcp: { advice: "internal" },
    },
    build_plan_unavailable: {

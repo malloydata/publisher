@@ -75,7 +75,7 @@ import { refusedInputFields } from "./build_failure_class";
 import type { BuildEnvironment } from "./build_upstreams";
 import {
    ExtractBuildRefusedError,
-   ExtractOriginChangedError,
+   ExtractOriginChangedBuildError,
    ExtractReseedError,
    extractFailureOf,
 } from "./extract_build_errors";
@@ -338,16 +338,7 @@ export function extractBuilder(
          }
          const refusedBefore = context.refusedBefore?.(planned);
          if (refusedBefore) throw refusedBefore;
-         const assertOriginHolds = async () => {
-            const changed = await context.originChanged?.(planned);
-            if (changed === undefined) return;
-            throw new ExtractOriginChangedError(
-               changed,
-               planned.address,
-               order.generation,
-            );
-         };
-         await assertOriginHolds();
+         await assertOriginHolds(order, context);
          // Over stored tables, it reads their tables, never the origin's raw
          // rows.
          const stored = (planned.storedUpstreams ?? []).length
@@ -386,7 +377,7 @@ export function extractBuilder(
          const build = (o: ExtractBuildOrder) =>
             withClaimCheck(
                async () => {
-                  await assertOriginHolds();
+                  await assertOriginHolds(o, context);
                   await checkFiles();
                   await assertInputsHold();
                },
@@ -476,6 +467,20 @@ export function extractBuilder(
       entries: () => entries,
       failures: () => failures,
    };
+}
+
+/** See {@link ExtractBuildContext.originChanged}. */
+async function assertOriginHolds(
+   { planned, generation }: ExtractBuildOrder,
+   context: ExtractBuildContext,
+): Promise<void> {
+   const changed = await context.originChanged?.(planned);
+   if (changed === undefined) return;
+   throw new ExtractOriginChangedBuildError(
+      changed,
+      planned.address,
+      generation,
+   );
 }
 
 /**
