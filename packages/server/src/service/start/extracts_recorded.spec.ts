@@ -238,6 +238,26 @@ it("makes a version with no file again later, not with other texts, while an ori
    expect(compiled()).toEqual(before);
 }, 60_000);
 
+it("records one sentence for each extract whose query gives no columns", async () => {
+   files = {
+      ...FILES,
+      "bad.malloy": `#(extract) into="lake.bad_x"
+query: bad_x is origin.sql("SELECT * FROM gone_marker") -> { select: * }
+source: reader is lake.table('bad_x') extend {}`,
+   };
+   await publish("2.0.0");
+   const { key } = compiled() as { key: string };
+   const recorded = await new VersionFiles(stand.directory).extractsOf(key);
+   expect(recorded!.targets).toContainEqual(
+      expect.objectContaining({
+         name: "bad_x",
+         refused:
+            "its extract's query gave no columns when the version was made",
+      }),
+   );
+   expect(JSON.stringify(recorded!.targets)).not.toContain("gone_marker");
+}, 60_000);
+
 it("makes the same keys again beside an extract whose own query does not compile", async () => {
    files = {
       ...FILES,

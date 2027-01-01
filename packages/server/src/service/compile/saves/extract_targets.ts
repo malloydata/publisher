@@ -87,19 +87,28 @@ export function recordedExtracts(
          bound: byPath(extracts.bound),
          rewrites: byPath(extracts.rewrites),
       },
-      targets: inputs.filter((input) => {
+      targets: inputs.flatMap((input): GivenInput[] => {
          const target =
             input.kind === "table"
                ? extractTargetTableOf(input.connection, input.name)
                : undefined;
-         return (
-            target !== undefined &&
-            targets.has(nameOf(input.connection, target))
-         );
+         if (
+            target === undefined ||
+            !targets.has(nameOf(input.connection, target))
+         ) {
+            return [];
+         }
+         // Environments share the file, so it holds only what is the same for all of them.
+         return input.schema !== null
+            ? [input]
+            : [{ ...input, refused: NO_COLUMNS }];
       }),
       readerStored: storedTables?.extractReaderStored ?? [],
    };
 }
+
+const NO_COLUMNS =
+   "its extract's query gave no columns when the version was made";
 
 class ExtractTargets {
    /** By connection and target. */
