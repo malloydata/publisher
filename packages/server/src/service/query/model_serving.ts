@@ -561,6 +561,8 @@ export interface ModelServingHost {
    modelDef(): ModelDef | undefined;
    /** The version's facts of the model, for a query compiled against it; undefined for any other. */
    factsFor(runnable: QueryMaterializer): ModelFacts | undefined;
+   /** The model that the package compiled for the file at `url`. */
+   siblingModelDef?(url: string): unknown;
    /** Whether a stored table of `snapshot` may answer, for the access rules on the query. */
    storedMayAnswer(
       runnable: QueryMaterializer,
@@ -2017,6 +2019,7 @@ export class ModelServing {
                givens: prepared.surfaceGivens,
                authorRunnable: runnable,
                kept: this.host.factsFor(runnable),
+               siblingModelDef: this.host.siblingModelDef,
             },
             pinned,
             { modelPath: this.host.modelPath },
@@ -2095,6 +2098,7 @@ export class ModelServing {
                givens: undefined,
                authorRunnable,
                kept: this.host.factsFor(authorRunnable),
+               siblingModelDef: this.host.siblingModelDef,
             },
             pinned,
             { modelPath: this.host.modelPath },

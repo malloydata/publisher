@@ -165,6 +165,8 @@ export interface ReadFacts {
       readonly scope: boolean;
       readonly query: boolean;
       readonly output: boolean;
+      /** A stored field that it reads is over a name that is declared again. */
+      readonly redeclared: boolean;
    };
    /** The stored-side probes' answers, by comparison, as far as they were asked. */
    readonly probes?: Partial<Record<Comparison, ProbeAnswer>>;
@@ -198,7 +200,9 @@ export type AdmissionDecline =
    /** The result orders or groups by a string a stored table does not compare as live. */
    | "result_order_comparison"
    /** The query reads a joined number that a stored table does not read back exactly. */
-   | "joined_number_inexact";
+   | "joined_number_inexact"
+   /** A field that a stored table answers reads a name that is declared again where the query reads it. */
+   | "field_redeclared";
 
 export type AdmissionVerdict =
    | { readonly admit: true; readonly pastEntryPointGate: boolean }
@@ -408,6 +412,12 @@ export function admitRead(
       );
    }
    const { inexactMembers } = facts;
+   if (inexactMembers?.redeclared) {
+      return decline(
+         "field_redeclared",
+         "the query reads a stored field over a name that is declared again",
+      );
+   }
    if (facts.pastEntryPointGate && inexactMembers?.gate) {
       return decline("row_level_gate", "the answer does not keep the gates");
    }

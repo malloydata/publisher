@@ -4192,6 +4192,7 @@ export class Model {
          givens: () => this.givens,
          snapshot: () => this.servingSnapshot(),
          factsFor: (runnable) => this.factsFor(runnable),
+         siblingModelDef: (url) => this.siblingModelDefResolver?.(url),
          storedMayAnswer: async (runnable, bypassesGates, snapshot) => {
             // A package with no list of the givens that its gates read
             // cannot tell a filter from an access rule.
