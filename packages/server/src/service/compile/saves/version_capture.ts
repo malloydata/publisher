@@ -60,6 +60,7 @@ import {
 import {
    connectionRefused,
    inputRefused,
+   refusedFindings,
    throwIfBusy,
    NOT_FINISHED,
 } from "../../inputs/missing_inputs";
@@ -334,7 +335,7 @@ export async function captureVersion(
    if (isNewPublish && !isRefusedOutright({ saves, missing })) {
       throwIfBusy(missing);
       const refused = [
-         ...missing.map(inputRefused),
+         ...refusedFindings(missing),
          ...found.withCredential.map(inputRefused),
          ...connectionsRefused(saves),
          ...saves.made.flatMap(({ path, state }) =>

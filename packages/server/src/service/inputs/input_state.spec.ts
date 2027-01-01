@@ -147,6 +147,10 @@ describe("a check that did not finish", () => {
       ['password authentication failed for user "x"', "refused the connection"],
       ["Login failed for user 'x'.", "refused the connection"],
       ["The OAuth access token has expired", "refused the connection"],
+      [
+         "MySQL connection \"my\" could not open a session: Access denied for user 'root'@'172.17.0.1' (using password: ***",
+         "refused the connection",
+      ],
       ["permission denied for table orders", "did not let"],
       ["Access denied for user 'x'@'h' to database 'd'", "did not let"],
       ["connect ECONNREFUSED 10.1.2.3:5432", "could not be reached"],
@@ -175,6 +179,14 @@ describe("a check that did not finish", () => {
       expect(tried("something odd")[0].why).toContain(
          "The next check may finish.",
       );
+   });
+
+   it("does not call an error of the SQL a refused login for the words its SQL holds", () => {
+      const [finding] = tried(
+         'Invalid SQL, Binder Error: Referenced column "expired" not found in FROM clause!\nLINE 1: SELECT token, expired FROM t',
+      );
+      expect(finding.message).not.toContain("refused the connection");
+      expect(finding.message).toContain("gave an error");
    });
 
    it.each([

@@ -34,6 +34,7 @@ import type { ReadContract } from "../inputs/named_contract";
 import {
    connectionRefused,
    inputRefused,
+   refusedFindings,
    newlyMissing,
    throwIfBusy,
 } from "../inputs/missing_inputs";
@@ -107,7 +108,7 @@ export async function captureNew(
          ? made.refused
          : accepted
            ? []
-           : made.captured.missing.map(inputRefused);
+           : refusedFindings(made.captured.missing);
    if ("refused" in made || refused.length > 0) {
       throw inputsRefused(environment, row, refused, {
          what: "The version is not published",
@@ -272,7 +273,10 @@ function whyRefused(
    const read = [...new Set(asked.flatMap(of))];
    // What an extract reads comes before the target that it writes.
    const findings = [
-      ...read.filter((c) => !c.isExtractTarget).map(inputRefused),
+      ...refusedFindings(
+         read.filter((c) => !c.isExtractTarget),
+         "run",
+      ),
       ...read.filter((c) => c.isExtractTarget).map(targetNotKnown),
    ];
    const names = asked
@@ -382,7 +386,7 @@ export async function captureUnversioned(
       : [];
    throwIfBusy([...more, ...unopened]);
    const refused = [
-      ...more.map(inputRefused),
+      ...refusedFindings(more, "reload"),
       ...unopened.map(({ connectionName, detail }) =>
          connectionRefused(connectionName, detail),
       ),
