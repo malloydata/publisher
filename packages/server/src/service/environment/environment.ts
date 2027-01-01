@@ -2781,18 +2781,23 @@ export class Environment {
       return new Set(this.apiConnections.flatMap((c) => c.name ?? []));
    }
 
-   /**
-    * Whether an edit after `start` pointed a connection `pkg` builds from
-    * elsewhere, or deleted it (created again since or not).
-    */
-   public connectionsMovedSince(start: ConnectionsAt, pkg: Package): boolean {
+   /** Each connection an edit after `start` pointed elsewhere or deleted, set back since or not. */
+   public movedConnectionsSince(start: ConnectionsAt): ReadonlySet<string> {
       const now = this.connectionNames();
-      const moved = new Set([
+      return new Set([
          ...[...start.names].filter((name) => !now.has(name)),
          ...[...this.lastMoves]
             .filter(([, at]) => at > start.generation)
             .map(([name]) => name),
       ]);
+   }
+
+   /**
+    * Whether an edit after `start` pointed a connection `pkg` builds from
+    * elsewhere, or deleted it (created again since or not).
+    */
+   public connectionsMovedSince(start: ConnectionsAt, pkg: Package): boolean {
+      const moved = this.movedConnectionsSince(start);
       if (moved.size === 0) return false;
       return (
          planUsesAny(pkg, moved) ||

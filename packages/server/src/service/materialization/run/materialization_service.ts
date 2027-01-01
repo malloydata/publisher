@@ -2739,6 +2739,18 @@ export class MaterializationService {
                     target.pkg.extractPackageFilesChanged!(planned),
               }
             : {}),
+         originChanged: async (planned) => {
+            // One set back while the run reads leads where it did, and its
+            // rows may not.
+            const moved =
+               target.connectionsAtStart &&
+               environment.movedConnectionsSince?.(target.connectionsAtStart);
+            return (
+               Object.keys(planned.readsFrom ?? {}).find((name) =>
+                  moved?.has(name),
+               ) ?? (await target.pkg.extractConnectionChanged?.(planned))
+            );
+         },
          refusedBefore: (planned) =>
             derived.inputRefusals.extracts.get(planned.target) ??
             refusedStoredUpstream(

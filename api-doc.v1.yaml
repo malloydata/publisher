@@ -7191,6 +7191,7 @@ components:
         - extract-merge-key-null
         - extract-generation-unconfirmed
         - extract-build-conflict
+        - extract-origin-changed
       description: |
         The code of a
         finding that refuses one extract alone, as an `ExtractFinding`
@@ -7223,10 +7224,10 @@ components:
         It is also the code of an extract that reads a column whose type no
         database gives, in a version published on 0.31.0 or later.
 
-        Five codes are a build's failure, never decided at load:
+        Six codes are a build's failure, never decided at load:
         `extract-precision-lost`, `extract-merge-key-not-unique`,
-        `extract-merge-key-null`, `extract-generation-unconfirmed` and
-        `extract-build-conflict`. Each
+        `extract-merge-key-null`, `extract-generation-unconfirmed`,
+        `extract-build-conflict` and `extract-origin-changed`. Each
         fails one build, as its `SourceFailure` (v0 `code` `extract_finding`,
         v1 `reason` `EXTRACT_FINDING`) with the finding as `extractFinding`;
         only `extract-build-conflict` is retryable, and only

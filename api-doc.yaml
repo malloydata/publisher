@@ -18854,7 +18854,11 @@ components:
             concurrent build of the address committed first, so nothing was
             written; `retryable`, its `reason` `generation <n> of <address> was
             not written: a concurrent build of <address> committed first. Build
-            again`). The last three carry `fix: []`.
+            again`); `extract-origin-changed` (the origin's connection was
+            edited to lead to another database since the address was named, so
+            nothing was written; not `retryable`: the host builds the address
+            that a plan made since that edit names). The last
+            four carry `fix: []`.
             `incremental_merge_key_null` (a stored incremental build's delta
             held a NULL merge key, which no merge can match to a stored row,
             so nothing was written and the table is left as it was;
@@ -20087,6 +20091,7 @@ components:
         - extract-merge-key-null
         - extract-generation-unconfirmed
         - extract-build-conflict
+        - extract-origin-changed
       description: |
         The code of a
         finding that refuses one extract alone, as an `ExtractFinding`
@@ -20119,10 +20124,10 @@ components:
         It is also the code of an extract that reads a column whose type no
         database gives, in a version published on 0.31.0 or later.
 
-        Five codes are a build's failure, never decided at load:
+        Six codes are a build's failure, never decided at load:
         `extract-precision-lost`, `extract-merge-key-not-unique`,
-        `extract-merge-key-null`, `extract-generation-unconfirmed` and
-        `extract-build-conflict`. Each
+        `extract-merge-key-null`, `extract-generation-unconfirmed`,
+        `extract-build-conflict` and `extract-origin-changed`. Each
         fails one build, as its `SourceFailure` (v0 `code` `extract_finding`,
         v1 `reason` `EXTRACT_FINDING`) with the finding as `extractFinding`;
         only `extract-build-conflict` is retryable, and only

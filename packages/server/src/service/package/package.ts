@@ -4255,6 +4255,16 @@ export class Package implements LoadGatedPackage {
       );
    }
 
+   /** See {@link MaterializationPackage.extractConnectionChanged}. */
+   public async extractConnectionChanged(
+      planned: PlannedExtract,
+   ): Promise<string | undefined> {
+      if (!planned.readsFrom) return undefined;
+      return extractBinderOf(this.malloyConfig)?.connectionChanged(
+         planned.readsFrom,
+      );
+   }
+
    /** An extract origin's columns as it describes them now: a staged build's types. */
    public readonly describeExtractOrigin: OriginDescribe = (
       connection,

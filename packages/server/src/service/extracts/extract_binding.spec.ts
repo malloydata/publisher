@@ -3540,6 +3540,53 @@ query: q_extract is pg.table('data/a.csv') -> { select: * }
       expect(await binder.packageFilesChanged(["data/a.csv"])).toBeUndefined();
    });
 
+   it("names a connection that leads to another database than an address hashed, and none for one that signs in otherwise or is set back", async () => {
+      const dir = writePackage("led-elsewhere", { "q.malloy": SALES });
+      const pg = (over: object) => ({
+         name: "pg",
+         type: "postgres",
+         postgresConnection: {
+            host: "origin.test",
+            port: 5432,
+            databaseName: "one",
+            userName: "a",
+            password: "p",
+            ...over,
+         },
+      });
+      let connections: ReturnType<typeof pg>[] = [pg({})];
+      const binder = new ExtractBinder(
+         { packageName: "led-elsewhere", packagePath: dir },
+         { ...env, connections: () => connections as never },
+         async (n) => {
+            if (n === "credible") return managed;
+            if (n === "pg") return origin;
+            throw new UnconfiguredConnectionError(n ?? "");
+         },
+      );
+      const [planned] = await binder.planExtracts();
+      const readsFrom = planned!.readsFrom!;
+      expect(Object.keys(readsFrom)).toEqual(["pg"]);
+      expect(JSON.stringify(readsFrom)).not.toContain('"p"');
+      const changed = (now: typeof connections) => {
+         connections = now;
+         return binder.connectionChanged(readsFrom);
+      };
+      expect(await changed([pg({})])).toBeUndefined();
+      expect(await changed([pg({ userName: "b", password: "q" })])).toBe(
+         undefined,
+      );
+      for (const other of [
+         { databaseName: "two" },
+         { host: "elsewhere.test" },
+         { port: 5433 },
+      ]) {
+         expect(await changed([pg(other)])).toBe("pg");
+      }
+      expect(await changed([])).toBe("pg");
+      expect(await changed([pg({})])).toBeUndefined();
+   });
+
    it("names a pattern whose files changed: one added under it, or one removed", async () => {
       const dir = writePackage("globdrift", {
          "q.malloy": `#(extract) into="credible.q"

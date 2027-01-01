@@ -802,6 +802,17 @@ export function incrementalRefusal(
    return undefined;
 }
 
+type ReadsFrom = NonNullable<PlannedExtract["readsFrom"]>;
+
+/** The identity of connection `name`, or null when it has none. */
+function identityOrNull(
+   name: string,
+   config: ApiConnection | undefined,
+): string | null {
+   const found = connectionIdentityOf(name, config);
+   return "identity" in found ? found.identity : null;
+}
+
 /** One target as a binding resolves it. */
 interface BoundTarget {
    declaration: ExtractDeclaration;
@@ -829,6 +840,8 @@ interface BoundTarget {
     * build checks it read as the load did ({@link ExtractBinder.packageFilesChanged}).
     */
    packageFiles?: string[];
+   /** What each connection its query reads led to ({@link ExtractBinder.connectionChanged}). */
+   readsFrom: ReadsFrom;
 }
 
 /** What a statement may read of one target now (`ExtractResolution`). */
@@ -4373,6 +4386,21 @@ export class ExtractBinder {
    }
 
    /**
+    * The first connection of `readsFrom` (an extract's) that does not lead,
+    * now, to what it led to when the extract was named, or undefined when
+    * each still does.
+    */
+   async connectionChanged(readsFrom: ReadsFrom): Promise<string | undefined> {
+      for (const [name, was] of Object.entries(readsFrom)) {
+         const looked = await this.connectionConfig(name);
+         const now =
+            "unknown" in looked ? null : identityOrNull(name, looked.config);
+         if (now !== was) return name;
+      }
+      return undefined;
+   }
+
+   /**
     * Whether `relative`, a package-relative path, is a file this load's
     * extracts read by content: one it hashed, or one a pattern it read
     * matches (a file added under `data/*.csv`, or one that was missing),
@@ -6399,6 +6427,12 @@ export class ExtractBinder {
             }
             configs.set(c, { config: looked.config });
          }
+         const readsFrom: ReadsFrom = Object.fromEntries(
+            [...configs].map(([c, looked]) => [
+               c,
+               looked ? identityOrNull(c, looked.config) : null,
+            ]),
+         );
          // An origin it cannot read from at all refuses it first, and alone:
          // one code, never an identity's beside it.
          for (const [c, config] of configs) {
@@ -6544,6 +6578,7 @@ export class ExtractBinder {
                address,
                qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${address}`,
                originState: originFinding,
+               readsFrom,
                ...(filePatterns.length > 0
                   ? { packageFiles: filePatterns }
                   : {}),
@@ -6568,6 +6603,7 @@ export class ExtractBinder {
             declared: `${name}.${d.target}`,
             address,
             qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${address}`,
+            readsFrom,
             ...(refusals.length > 0 ? { unaddressable: refusals[0] } : {}),
             ...(filePatterns.length > 0 ? { packageFiles: filePatterns } : {}),
          });
@@ -7142,6 +7178,7 @@ export class ExtractBinder {
             ...(target.packageFiles
                ? { packageFiles: [...target.packageFiles] }
                : {}),
+            readsFrom: { ...target.readsFrom },
             ...(refusal
                ? {
                     refusal: {

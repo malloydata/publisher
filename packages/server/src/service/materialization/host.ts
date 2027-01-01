@@ -150,6 +150,14 @@ export interface MaterializationPackage extends BuildPlanPackage {
    extractPackageFilesChanged?(
       planned: PlannedExtract,
    ): Promise<string | undefined>;
+   /**
+    * The first connection `planned` reads that does not lead, now, to the
+    * database its address was made from; undefined when each still does.
+    * Absent: nothing is checked.
+    */
+   extractConnectionChanged?(
+      planned: PlannedExtract,
+   ): Promise<string | undefined>;
    /** Where the extract builds it has bound are. Absent: only their commits say. */
    extractPlaces?(): ExtractPlaces | undefined;
    /**
@@ -413,6 +421,8 @@ export interface MaterializationEnvironment {
       start: ConnectionsAt,
       pkg: MaterializationPackage,
    ): boolean;
+   /** Each connection an edit since pointed elsewhere or deleted, set back since or not. */
+   movedConnectionsSince?(start: ConnectionsAt): ReadonlySet<string>;
 
    getPackage(
       packageName: PackageName,
