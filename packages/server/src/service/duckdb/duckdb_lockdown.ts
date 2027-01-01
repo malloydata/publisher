@@ -70,9 +70,8 @@ import { assertTestSeam } from "../../test_seam";
 import {
    attachedSystemSchemaIn,
    attachedSystemSchemaInParts,
-   attachedSystemSchemaOfNode,
+   introspectionCallInParse,
    introspectionIn,
-   isIntrospectionCall,
    isIntrospectionName,
    isRefusedOnlyAsCall,
 } from "./duckdb_introspection";
@@ -1764,7 +1763,8 @@ export function refusedOnLockedInstance(
  * for those, every function and table it names, and the catalog and schema
  * of every table it reads, is checked; SQL it fails to
  * parse is refused (DuckDB would refuse it too); other statement kinds are
- * left to {@link refusedOnLockedInstance}, which reads every statement.
+ * left to {@link refusedOnLockedInstance}, which reads every statement. A
+ * build's SELECT is given to {@link assertStatementAllowed} first.
  */
 function refusedByParser(parsed: ParsedSQL): string | undefined {
    if (parsed.error) {
@@ -1772,42 +1772,8 @@ function refusedByParser(parsed: ParsedSQL): string | undefined {
          ? "SQL DuckDB's parser rejects"
          : undefined;
    }
-   let refused: string | undefined;
-   const walk = (node: unknown): void => {
-      if (refused || node === null || typeof node !== "object") return;
-      if (Array.isArray(node)) {
-         node.forEach(walk);
-         return;
-      }
-      const schema = attachedSystemSchemaOfNode(
-         node as Record<string, unknown>,
-      );
-      if (schema) {
-         refused = `'${schema}'`;
-         return;
-      }
-      for (const [key, value] of Object.entries(node)) {
-         if (
-            (key === "function_name" ||
-               key === "table_name" ||
-               key === "catalog_name") &&
-            typeof value === "string"
-         ) {
-            const name = value.toLowerCase();
-            if (
-               key === "function_name"
-                  ? isIntrospectionCall(name)
-                  : isIntrospectionName(name)
-            ) {
-               refused = `'${name}'`;
-               return;
-            }
-         }
-         walk(value);
-      }
-   };
-   walk(parsed.statements);
-   return refused;
+   const name = introspectionCallInParse(parsed.statements);
+   return name && `'${name}'`;
 }
 
 /**
