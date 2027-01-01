@@ -2012,6 +2012,54 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PACKAGE_LOAD_WORKERS"),
       },
    ],
+   "packageLoad.jobsAfterReady": [
+      { name: "unset", expect: value(2) },
+      {
+         name: "PUBLISHER_PACKAGE_LOAD_JOBS_AFTER_READY",
+         env: { PUBLISHER_PACKAGE_LOAD_JOBS_AFTER_READY: "3" },
+         expect: value(3),
+      },
+      {
+         name: "blank is unset",
+         env: { PUBLISHER_PACKAGE_LOAD_JOBS_AFTER_READY: "" },
+         expect: value(2),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_PACKAGE_LOAD_JOBS_AFTER_READY: "0" },
+         expect: fails("PUBLISHER_PACKAGE_LOAD_JOBS_AFTER_READY"),
+      },
+      {
+         name: "a negative number is refused",
+         env: { PUBLISHER_PACKAGE_LOAD_JOBS_AFTER_READY: "-1" },
+         expect: fails("PUBLISHER_PACKAGE_LOAD_JOBS_AFTER_READY"),
+      },
+      {
+         name: "a fraction is refused",
+         env: { PUBLISHER_PACKAGE_LOAD_JOBS_AFTER_READY: "1.5" },
+         expect: fails("PUBLISHER_PACKAGE_LOAD_JOBS_AFTER_READY"),
+      },
+      {
+         name: "a number then text is refused",
+         env: { PUBLISHER_PACKAGE_LOAD_JOBS_AFTER_READY: "3abc" },
+         expect: fails("PUBLISHER_PACKAGE_LOAD_JOBS_AFTER_READY"),
+      },
+      {
+         name: "--package-load-jobs-after-ready",
+         argv: ["--package-load-jobs-after-ready", "3"],
+         expect: value(3),
+      },
+      {
+         name: "the file's packageLoad.jobsAfterReady",
+         file: { packageLoad: { jobsAfterReady: 3 } },
+         expect: value(3),
+      },
+      {
+         name: "0 in the file is refused",
+         file: { packageLoad: { jobsAfterReady: 0 } },
+         expect: fails("packageLoad.jobsAfterReady"),
+      },
+   ],
    "packageLoad.jobTimeoutMs": [
       { name: "unset", expect: value(120_000) },
       {
