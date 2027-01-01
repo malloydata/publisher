@@ -3369,6 +3369,7 @@ function misreadOf(table: TablePlan, upstream: TablePlan): string | undefined {
    const field = redeclaredInBuild(table.definition, upstream.definition);
    if (!field) return undefined;
    const name = `'${upstream.source.name}'`;
+   // malloy-text: a message naming the author's own field, never compiled
    const read = field === true ? "a field" : `\`${field}\``;
    return (
       `it reads ${read} of ${name}, which reads a name that is declared again ` +
