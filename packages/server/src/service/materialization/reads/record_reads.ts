@@ -66,7 +66,7 @@ export interface InexactReads {
 }
 
 /** The stored fields that read a name which is declared again. */
-export interface RedeclaredNames {
+interface RedeclaredNames {
    has(name: string, struct: Obj): boolean;
 }
 
@@ -182,6 +182,14 @@ class MemberWalk extends AccessTermWalk {
       return found;
    }
 
+   /** Across a join, an aggregate counts the rows of a source by its primary key. */
+   private keyOf({ struct }: Scope): void {
+      const key = struct?.primaryKey;
+      if (struct && key && this.redeclared?.has(String(key), struct)) {
+         this.isRedeclared = true;
+      }
+   }
+
    /** Takes each field that `e` reads, compared or computed. */
    override condition(e: unknown, scope: Scope): void {
       for (const node of nodesIn(e)) {
@@ -251,6 +259,8 @@ class MemberWalk extends AccessTermWalk {
 
    /** The build read an inlined join's `on:` and its source's conditions. */
    protected override join(def: Obj, own: Scope, scope: Scope): void {
+      this.keyOf(own);
+      this.keyOf(scope);
       if (!this.stored.isInlined(own.joins ?? [], def)) {
          super.join(def, own, scope);
       }
