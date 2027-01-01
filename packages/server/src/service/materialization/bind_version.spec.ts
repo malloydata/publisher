@@ -387,6 +387,7 @@ describe("a version's bind", () => {
                   { sourceID: "ids@m", name: "ids" },
                   { modelPath: "m.malloy", name: "asked" },
                ],
+               sourceBases: { "far@n": [{ base: "ids@m", by: "extend" }] },
             },
          },
       );
@@ -406,6 +407,11 @@ describe("a version's bind", () => {
             built: false,
          },
       ]);
+      // And so is one that is written over it in another file.
+      expect(bound.snapshot.saved).toEqual({
+         bases: { "far@n": [{ base: "ids@m", by: "extend" }] },
+         known: new Set(["ids@m", "far@n"]),
+      });
       expect(bound.counted).toEqual([
          "build_plan_unavailable",
          "build_plan_unavailable",

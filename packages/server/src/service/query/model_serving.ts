@@ -31,11 +31,10 @@ import type { Permit, Unread } from "../inputs/permit_proof";
 import {
    refusalFindingFor,
    refusalOf,
-   sourceIDsReached,
-   sourcesReached,
    type InputVerdict,
    type CompiledQuery,
 } from "../inputs/refusal";
+import { sourceIDsReached, sourcesReached } from "../model/ir/reached_sources";
 import {
    recordInputCheckWait,
    recordSourceRefused,
@@ -43,7 +42,7 @@ import {
 import { unlessAborted } from "../core/unless_aborted";
 import type { ModelFacts } from "../model/version_facts";
 import { errorCodeOf } from "../../error_code";
-import { queryTableReads } from "../model/ir/source_reads";
+import { queryTableReads, sourceReads } from "../model/ir/source_reads";
 import {
    restoreTargetOutputMetadata,
    type LiveCall,
@@ -473,6 +472,8 @@ function queriedSourceName(
 interface UnnamedTable {
    /** Its own source, where it is known. */
    readonly sourceName?: string;
+   /** Each source that it stores: another of the file can have the same name. */
+   readonly sourceIDs?: readonly string[];
    readonly address?: string;
    /** Whether the table is a named query's. */
    readonly storedQuery?: boolean;
@@ -1237,14 +1238,17 @@ export class ModelServing {
       // A rollup's, a view's or a named query's table stands for all of it.
       if (answer.leg !== "live" && answer.leg !== "served") return ids;
       // And what those are built on that the compiled query does not show.
+      const reached = sourcesReached(query, contents);
       return (
          this.host.sourcesBuiltOn?.({
             ids,
-            sources: sourcesReached(query, contents),
+            sources: reached,
             text: ctx.request.query,
+            saved: pinned.snapshot.saved,
             ...(answer.leg === "served" && {
                ofCopy: true,
                answered: answeredBy(pinned),
+               fromTables: fromTablesIn(reached, pinned),
             }),
          }) ?? ids
       );
@@ -1424,6 +1428,7 @@ export class ModelServing {
                .sourcesBuiltOn?.({
                   ids,
                   sources: [struct],
+                  saved: pinned.snapshot.saved,
                   ...(answer.leg === "served" && {
                      answered: answeredBy(pinned),
                   }),
@@ -1535,7 +1540,7 @@ export class ModelServing {
    /** The source that the caller is told of for `table`, which cannot answer. */
    private async nameOfTable(
       ctx: QueryContext,
-      { sourceName, storedQuery }: UnnamedTable,
+      { sourceName, sourceIDs, storedQuery }: UnnamedTable,
       live: QueryMaterializer,
    ): Promise<string | undefined> {
       // A stored query was called by its own name, not on the source that its
@@ -1546,7 +1551,19 @@ export class ModelServing {
               ({ query }) => queriedSourceName(query, ctx.request),
               () => ctx.request.sourceName,
            );
-      return this.nameForCaller(sourceName, queried, ctx.privileges);
+      const { contents } = this.host.modelDef() ?? {};
+      const own = contents?.[sourceName ?? ""] as
+         | { sourceID?: string }
+         | undefined;
+      const isAnother =
+         own?.sourceID !== undefined &&
+         sourceIDs !== undefined &&
+         !sourceIDs.includes(own.sourceID);
+      return this.nameForCaller(
+         isAnother ? undefined : sourceName,
+         queried,
+         ctx.privileges,
+      );
    }
 
    /**
@@ -3294,6 +3311,32 @@ function answeredBy(pinned: Pinned): (sourceID: string) => boolean {
       );
 }
 
+/** The stored tables of `snapshot`, by connection and handle. */
+function storedHandles({ bindings }: Pinned["snapshot"]) {
+   const stored = new Map<string, Map<string, string>>();
+   for (const { connectionName, virtualHandle, tablePath } of bindings) {
+      const there = stored.get(connectionName) ?? new Map<string, string>();
+      stored.set(connectionName, there.set(virtualHandle, tablePath));
+   }
+   return stored;
+}
+
+/** See `QueryReads.fromTables`: of the compiled sources that an answer `reached`. */
+function fromTablesIn(reached: readonly unknown[], { snapshot }: Pinned) {
+   const stored = storedHandles(snapshot);
+   return (sourceID: string): boolean | undefined => {
+      const held = reached.filter(
+         (source) => (source as { sourceID?: unknown }).sourceID === sourceID,
+      );
+      if (held.length === 0) return undefined;
+      return held.every((_sourceDef) =>
+         sourceReads({ _sourceDef }, stored)?.every(
+            ({ handle }) => handle !== undefined,
+         ),
+      );
+   };
+}
+
 /**
  * Whether `runnable`, over the served copy, reads a table beside the stored ones; also
  * when that cannot be told (author SQL).
@@ -3304,15 +3347,7 @@ async function scansWarehouse(
 ): Promise<boolean> {
    const { structRef, compositeResolvedSourceDef, pipeline, modelDef } =
       await readPreparedQuery(runnable);
-   const stored = new Map<string, Map<string, string>>();
-   for (const {
-      connectionName,
-      virtualHandle,
-      tablePath,
-   } of snapshot.bindings) {
-      const there = stored.get(connectionName) ?? new Map<string, string>();
-      stored.set(connectionName, there.set(virtualHandle, tablePath));
-   }
+   const stored = storedHandles(snapshot);
    const reads = queryTableReads(
       compositeResolvedSourceDef ?? resolveStructRefSource(structRef, modelDef),
       pipeline,
@@ -3380,7 +3415,7 @@ function unreadTableWhy(
       return `${never}the model that reads it could not be read this time. The next query tries again.`;
    }
    return reason === undefined
-      ? `${never}this file has no model that reads its table.`
+      ? `${never}no source of this file reads its table. Import the stored source into this file too.`
       : `${never}its text over its table does not compile or reads something else (${reason}). Neither a retry nor a rebuild repairs that. The package's served-copy-not-served warning says what to change.`;
 }
 

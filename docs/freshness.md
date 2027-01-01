@@ -90,8 +90,36 @@ through a `rename:` of it, nor from a query-shaped source that stands on the who
 over a stored source leaves its queries to that source, whose own fallback decides. The API's
 `RefusedSource.reason` lists every reason.
 
-Two rules hold for all of these from 0.33.0:
+Three rules hold from 0.33.0:
 
+- **It holds through files.** `a.malloy` declares a stored source with `refuse`, `b.malloy` extends
+  it, and `c.malloy` imports only `b.malloy`. A query in `c.malloy` on what `b.malloy` declares, or
+  on a source written over that, gets the stored source's table or the 409, as in a file that
+  imports `a.malloy`. Before, it could run live. The package's `warnings` carry one
+  `freshness-refuse-through-files` for each file with such sources, whether or not the table is
+  there now: it names up to ten and counts the rest. Neither the warning nor the 409 names the
+  refused source or its file, unless the reader can see it. Two kinds are held with no warning: a
+  source that `b.malloy` joins as it is (`join_one: s`), since the compiled source shows that to
+  every file, and all those of a version whose tables could not be planned. In some files
+  nothing leads to the table, so a query answers 409 there even when the table is good, and no build
+  changes that: import the stored source into the file too. So it is for a file that imports only a
+  named query (`import { q } from "b.malloy"`), or a source that reaches the stored one through a join
+  written in place (`join_one: j is s extend { … }`) or through a query in another file
+  (`source: rows is s -> { … }`, extended in the file that is imported). Two queries get that 409
+  although stored tables could answer them, with the same cure: one whose own text writes a join over
+  an extension that the file imports by name, in a file without the stored source that it extends;
+  and one on `compose(s, t)`, in a file that reads only the table of `s`.
+
+  Two limits. A query that a good table cannot answer still runs live, as before and in any file: for
+  example, one on a source that the query's own text declares (`source: mine is s extend { … }`, then `run: mine`),
+  or one that compares text which the table may compare otherwise. And Publisher finds what a source
+  is written over from the compiled model and from the source's own text: were a source to show it in
+  neither, a query on it would run live, with no warning.
+
+  A **stored view or named query** is held only under its own name on its own source:
+  `run: far -> v`, where `far` extends the source that declares the stored view `v`, and a query
+  imported under another name run live, since no table can answer them. To hold those too, put
+  `refuse` on the source itself.
 - **A good table beside it changes nothing.** A query that is answered from another source's table
   answers 409 all the same where it would compute a refused view, stored query or rollup measure on
   the warehouse. A query that no such declaration covers still answers.

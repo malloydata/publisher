@@ -274,8 +274,8 @@ passes or a host's record says so.
   into verdicts and refuses a query whole-source: when anything it reads
   (its source, every source it extends or joins, a nest's or named query's
   sources) reaches a refused handle. One walk over the compiled query
-  (`sourceIDsReached`, `relationsReached`) and one hook before the query
-  runs (`refusalOf`).
+  (`walkStructs`, [`reached_sources.ts`](../model/ir/reached_sources.ts))
+  and one hook before the query runs (`refusalOf`).
 - **Metrics:** [`inputs_metrics.ts`](./inputs_metrics.ts).
 
 **Concurrency and state.** No locks here. The per-version state lives on

@@ -370,11 +370,14 @@ describe("the stored tables that a query reaches", () => {
       const found = storedTablesReached(
          pinned,
          new Set(names.map((name) => `${name}@m`)),
-         new Map([
-            ["at_stale", "compile_failed"],
-            ["at_broken", "column_types"],
-            ["at_unbuilt", "compile_failed"],
-         ]),
+         {
+            leftOut: new Map([
+               ["at_stale", "compile_failed"],
+               ["at_broken", "column_types"],
+               ["at_unbuilt", "compile_failed"],
+            ]),
+            notFound: new Set(),
+         },
       );
       expect(
          Object.fromEntries(

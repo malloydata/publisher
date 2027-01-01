@@ -81,6 +81,27 @@ describe("the file of a version", () => {
       expect([...(await files.store.list()).keys()]).toEqual([key("a")]);
    });
 
+   it("keeps what was worked out of its extracts beside tables that were not planned", async () => {
+      const files = new VersionFiles(path.join(directory, "both"));
+      const storedTables = { failed: "no plan", refusing: [], sourceBases: {} };
+      const refusedSql = [
+         { connection: "wh", dialect: "postgres", sql: "SELECT 1" },
+      ];
+      const extracts = { job: {}, targets: [], readerStored: [] } as never;
+      const version = { ...VERSION, storedTables, refusedSql };
+      const answered = { ...version, hasExtracts: true };
+      const written = { ...version, extracts };
+      expect(await files.put(key("a"), written)).toEqual(answered as never);
+      expect(await files.get(key("a"))).toMatchObject({ version: answered });
+      expect(await files.extractsOf(key("a"))).toEqual(extracts);
+
+      // What its sources are written over is not known, so it is made again.
+      const { sourceBases, ...unknown } = storedTables;
+      expect(sourceBases).toEqual({});
+      await files.put(key("b"), { ...written, storedTables: unknown as never });
+      expect(await files.get(key("b"))).toMatchObject({ found: false });
+   });
+
    it("goes with every save when the start is asked to make them again", async () => {
       const own = path.join(directory, "again");
       const files = new VersionFiles(own);
