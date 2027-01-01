@@ -1611,6 +1611,30 @@ class WholeRun(unittest.TestCase):
                 ended.append((host.rows("verdict"), host.rows("decision")[0]["reason"]))
             self.assertEqual(ended[0], ended[1])
 
+    def no_verdict(self, said_: dict[str, str], why: bool = False) -> str:
+        """What is printed when the judge can be read on no try of these questions and says this instead: in place of a verdict or, with `why`,
+        of why a field is missing."""
+        s = self.open()
+        s.host.saved["verdict"] = {k: v for k, v in s.host.saved["verdict"].items() if v["question_id"] not in said_}
+        v = {"outcome": "wrong" if why else None, "doubt": None, "doubt_reason": None, "usd": 0.0}
+
+        def says(asked, *_):
+            return next(x for q, x in said_.items() if q in asked)
+        with mock.patch.object(loop_judge, "judge", lambda *a: {**v, "reason": says(*a)}), mock.patch.object(loop_judge, "why_missed", lambda *a: (None, 0.0, says(*a))), \
+                mock.patch.object(loop.State, "sent", lambda *_: [{"search_n": 1, "returned": "[]", "missing": "orders.hidden"}]), self.assertRaises(core.Stop) as stop:
+            loop.judge(loop.State(s.host), s.host.served())
+        return str(stop.exception)
+
+    def test_what_the_judge_says_of_a_held_out_question_is_printed_only_when_it_is_a_limit(self):
+        for why in (False, True):
+            self.assertIn("got no verdict: a reply that could not be read\n", self.no_verdict({"secret-q": "No search asked for orders.hidden"}, why))
+            self.assertIn("got no verdict: You've hit your usage limit\n", self.no_verdict({"secret-q": "You've hit your usage limit"}, why))
+            self.assertIn("got no verdict: No search asked for orders.total\n", self.no_verdict({"plain": "No search asked for orders.total"}, why))
+
+    def test_a_limit_is_quoted_before_any_other_reply(self):
+        for one, other in (("plain", "secret-q"), ("secret-q", "plain")):
+            self.assertIn("6 of 6 answers got no verdict: You've hit your usage limit\n", self.no_verdict({one: "I am not sure", other: "You've hit your usage limit"}))
+
     def test_one_reply_that_cannot_be_read_leaves_a_cause_not_known_and_loses_no_verdict(self):
         s, n = self.open(), iter(range(1000))
         v = next(v for v in s.host.rows("verdict") if v["missed"] and v["model_version"] == s.host.served())

@@ -783,8 +783,12 @@ def ask_all(s: State, do: Callable[[Any], Row], items: Iterable[Any], save: Call
         ask = list(none)
         if not ask or is_outage(s, len(none)):
             break
-    if is_outage(s, len(none)) or any(loop_agents.REFUSED.search(v["unread"]) for v in none.values()):
-        raise Stop(f"{len(none)} of {len(items)} {'answers' if what == 'judged' else 'tries'} got no verdict: {hide(none[min(none)]['unread'], s.held)}\n"
+    refused = [x for x, v in none.items() if loop_agents.REFUSED.search(v["unread"])]
+    if refused or is_outage(s, len(none)):
+        v = none[min(refused or none)]
+        # Words of the judge that are no limit may name what only a held-out question needs.
+        said = hide(v["unread"], s.held) if refused or v["question_id"] not in s.hidden else "a reply that could not be read"
+        raise Stop(f"{len(none)} of {len(items)} {'answers' if what == 'judged' else 'tries'} got no verdict: {said}\n"
                    f"The others are saved. Fix what it names, then run `next` again")
     return none
 
@@ -843,7 +847,7 @@ def search(s: State, version: str, tries: list[tuple[str, int]]) -> str:
 
     def cause(k: tuple[str, int]) -> Row:
         why, _, unread = loop_judge.why_missed(s.asked(k[0]), ask[k], first[k], files, s.run["judge"])
-        return {"causes": why, "unread": unread}
+        return {"question_id": k[0], "causes": why, "unread": unread}
 
     def save(got: dict[tuple[str, int], Row]) -> None:
         of = {k: [r for r in rows if (r["question_id"], r["try_n"]) == k] for k in got}
