@@ -27,6 +27,8 @@ import { EMBEDS_ALIKE } from "../../inputs/embedded_texts";
 import { answerTo } from "../../../test_helpers/every_query";
 import { copyReportsIn, reportKeyOf } from "./copy_reports";
 import { SaveStore } from "./save_store";
+import { makeWrittenSaves } from "./written_saves";
+import type { WrittenModel } from "../../materialization";
 import {
    addressesOf,
    makeVersion,
@@ -365,6 +367,110 @@ source: joining is raw extend { join_one: at is orders on id = at.id }
             reason: `${one.modelPath} is not the file its save was made of.`,
          });
       }
+   });
+
+   describe("where an SQL text of another file could not be read", () => {
+      const OTHER = { name: "other", dialect: "duckdb" };
+      const withRefused = () => {
+         const folder = path.join(root, "refused");
+         fs.mkdirSync(folder);
+         fs.writeFileSync(path.join(folder, "look.json"), "{}");
+         return makeVersion(
+            { folder, directory: path.join(root, "saves") },
+            {
+               ...FILES,
+               "base.malloy": `--! styles look.json\n${FILES["base.malloy"]}`,
+               "refused.malloy": `source: bad is other.sql("""SELECT * FROM gone""")`,
+            },
+            duckdb,
+            null,
+            [OTHER],
+         );
+      };
+      const unsavedOf = (made: Awaited<ReturnType<typeof withRefused>>) =>
+         servedVersion(made, TABLES).then(
+            () => [],
+            (error: Error) => JSON.parse(error.message) as object[],
+         );
+
+      it("are made when the job is given the text that its version file records", async () => {
+         const made = await withRefused();
+         expect(made.version.refusedSql).toEqual([
+            {
+               connection: "other",
+               dialect: "duckdb",
+               sql: "SELECT * FROM gone",
+            },
+         ]);
+         expect(await unsavedOf(made)).toEqual([]);
+      });
+
+      it("are not made when a column, a file's text or a style is another", async () => {
+         const edits: Record<
+            string,
+            (made: Awaited<ReturnType<typeof withRefused>>) => void
+         > = {
+            column: ({ saves }) => {
+               saves.inputs = structuredClone(saves.inputs);
+               const raw = saves.inputs.find(({ kind }) => kind === "table")!;
+               raw.schema!.fields.pop();
+            },
+            text: ({ folder }) =>
+               fs.appendFileSync(
+                  path.join(folder, "base.malloy"),
+                  "\n// edited",
+               ),
+            style: ({ folder }) =>
+               fs.writeFileSync(path.join(folder, "look.json"), '{"id": {}}'),
+         };
+         for (const [what, edit] of Object.entries(edits)) {
+            const made = await withRefused();
+            edit(made);
+            const unsaved = await unsavedOf(made);
+            expect({ what, unsaved }).toEqual({
+               what,
+               unsaved: expect.arrayContaining([
+                  expect.objectContaining({
+                     modelPath: "base.malloy",
+                     keyMoved: true,
+                  }),
+               ]),
+            });
+            fs.rmSync(root, { recursive: true, force: true });
+            fs.mkdirSync(root);
+         }
+      });
+
+      it("are not made in another dialect than the connection has now", async () => {
+         const { folder, directory, saves } = await withRefused();
+         const { key } = saves.made.find(
+            (one) => one.path === "refused.malloy",
+         )!;
+         const madeOver = (dialect: string) =>
+            makeWrittenSaves(
+               {
+                  folder,
+                  directory,
+                  queriesLimited: false,
+                  inputs: saves.inputs,
+                  connections: saves.connections.map((one) =>
+                     one.name === "other" ? { ...one, dialect } : one,
+                  ),
+                  written: [
+                     {
+                        kind: "form",
+                        modelPath: "refused.malloy",
+                        key: "a".repeat(64),
+                        baseKey: key,
+                     } as unknown as WrittenModel,
+                  ],
+               },
+               async () => ({ inputs: [], connections: [] }),
+            );
+         const [same] = await madeOver("duckdb");
+         expect(same).not.toHaveProperty("keyMoved");
+         expect(await madeOver("postgres")).toMatchObject([{ keyMoved: true }]);
+      });
    });
 
    it("hold no folder and no name of a table", async () => {

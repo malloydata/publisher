@@ -8,6 +8,7 @@ import {
 import { contractRowGuard } from "../../service/address/contract_row_guard";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type {
+   InputsHashChange,
    KeptVersionContract,
    NamedVersionContract,
    StoredVersionContract,
@@ -502,6 +503,33 @@ export class VersionContractRepository {
       return this.db.transaction((tx) =>
          keepWholeContract(tx, key, contentHash, contract, over),
       );
+   }
+
+   /** See `replaceInputsHash`. One statement, so that nothing is written between. */
+   async replaceInputsHash(
+      key: VersionKey,
+      contentHash: string,
+      { from, to }: InputsHashChange,
+   ): Promise<boolean> {
+      const [column, where, read] =
+         "requests" in from
+            ? [
+                 "capture_requests",
+                 "capture_requests = ? AND inputs_hash IS NULL",
+                 [from.requests],
+              ]
+            : [
+                 "inputs_hash",
+                 "inputs_hash = ? AND contract_hash = ?",
+                 [from.inputsHash, from.hash],
+              ];
+      const written = await this.db.all(
+         `UPDATE version_contracts SET ${column} = ?
+          WHERE ${KEY} AND content_hash = ? AND ${where} AND ${VERSION_EXISTS}
+          RETURNING version_id`,
+         [to, ...key, contentHash, ...read, ...key, contentHash, contentHash],
+      );
+      return written.length > 0;
    }
 
    getMark(...key: VersionKey): Promise<string> {

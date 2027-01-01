@@ -208,6 +208,18 @@ export function createDuckDBRepository(
             contract,
             over,
          ),
+      replaceInputsHash: (
+         environmentId,
+         packageName,
+         versionId,
+         contentHash,
+         change,
+      ) =>
+         contracts.replaceInputsHash(
+            [environmentId, packageName, versionId],
+            contentHash,
+            change,
+         ),
       getContractMark: (environmentId, packageName, versionId) =>
          contracts.getMark(environmentId, packageName, versionId),
       getVersionBinding: (environmentId, packageName, versionId) =>

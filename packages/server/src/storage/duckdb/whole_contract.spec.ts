@@ -265,3 +265,73 @@ describe("a version's whole contract", () => {
       });
    }
 });
+
+describe("the inputs hash of a version that was made again", () => {
+   const replace = (
+      change: Parameters<typeof repo.replaceInputsHash>[4],
+      contentHash = "content-1",
+   ) => repo.replaceInputsHash(...KEY, contentHash, change);
+   const READ = { from: KEPT, to: "inputs-2" };
+   const rowNow = () =>
+      db.get<Record<string, unknown>>(
+         `SELECT * FROM version_contracts WHERE ${WHERE}`,
+         [...KEY],
+      );
+
+   it("takes the place of the one that was read, and nothing else changes", async () => {
+      await publish({ wholeContract: FIRST });
+      const before = await rowNow();
+      expect(await replace(READ)).toBe(true);
+      expect(await rowNow()).toEqual({ ...before, inputs_hash: "inputs-2" });
+      expect(await whole()).toEqual({ ...KEPT, inputsHash: "inputs-2" });
+      // The one that was read is another now.
+      expect(await replace({ ...READ, to: "inputs-3" })).toBe(false);
+      expect((await whole())!.inputsHash).toBe("inputs-2");
+   });
+
+   it("leaves a contract that the host named meanwhile", async () => {
+      await publish({ wholeContract: FIRST });
+      const named = {
+         file: '{"schema":{"b":2}}',
+         hash: sha256Hex('{"schema":{"b":2}}'),
+         location: "/roots/c.json",
+         // Of the same schemas: the hash of the file tells the two apart.
+         inputsHash: FIRST.inputsHash,
+      };
+      expect(await repo.nameVersionContract(...KEY, "content-1", named)).toBe(
+         true,
+      );
+      const before = await rowNow();
+      expect(await replace(READ)).toBe(false);
+      expect(await rowNow()).toEqual(before);
+   });
+
+   it("is not written for a version that is gone or has other content", async () => {
+      expect(await replace(READ)).toBe(false);
+      await publish({ wholeContract: FIRST });
+      expect(await replace(READ, "content-2")).toBe(false);
+      expect(await whole()).toEqual(KEPT);
+   });
+
+   it("of a contract that is whole in part goes into its requests, unless a capture wrote meanwhile", async () => {
+      await publish();
+      const put = (requests: string) =>
+         repo.putCaptureRequests(...KEY, "content-1", requests);
+      const from = { requests: '{"part":1}' };
+      expect(await put(from.requests)).toBe(true);
+      const before = await rowNow();
+      expect(await replace({ from, to: '{"part":2}' })).toBe(true);
+      expect(await rowNow()).toEqual({
+         ...before,
+         capture_requests: '{"part":2}',
+      });
+      expect(await put('{"part":3}')).toBe(true);
+      expect(
+         await replace({ from: { requests: '{"part":2}' }, to: '{"part":4}' }),
+      ).toBe(false);
+      expect(await repo.getCaptureRequests(...KEY)).toBe('{"part":3}');
+      await keep(FIRST);
+      expect(await replace({ from, to: '{"part":4}' })).toBe(false);
+      expect(await whole()).toEqual(KEPT);
+   });
+});
