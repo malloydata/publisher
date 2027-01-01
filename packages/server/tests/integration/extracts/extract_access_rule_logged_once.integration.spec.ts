@@ -53,7 +53,9 @@ describe.skipIf(!URL)(
    "the log of the warnings of access rules, where the extract plan outlasts the load",
    () => {
       let x: ExtractEnvironment;
-      const warned = spyOn(logger, "warn");
+      // Set in `beforeAll`: a skipped suite runs this body and no `afterAll`, and a
+      // spy left on the shared logger counts for every spec after it in the process.
+      let warned: ReturnType<typeof spyOn<typeof logger, "warn">>;
       const settle = () => new Promise((resolve) => setTimeout(resolve, 1500));
       /** What was logged of `pkg` since the last call: code and source. */
       const logged = async (pkg: string) => {
@@ -110,6 +112,7 @@ describe.skipIf(!URL)(
       };
 
       beforeAll(async () => {
+         warned = spyOn(logger, "warn");
          x = await openExtractEnvironment({
             postgresUrl: URL!,
             postgresOrigin: true,
@@ -124,7 +127,7 @@ describe.skipIf(!URL)(
          });
       }, 120_000);
       afterAll(async () => {
-         warned.mockRestore();
+         warned?.mockRestore();
          await x?.close();
       });
 
