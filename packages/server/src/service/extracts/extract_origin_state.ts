@@ -47,6 +47,7 @@ export const NEVER_AT_LOAD = [
    "extract-merge-key-null",
    "extract-generation-unconfirmed",
    "extract-build-conflict",
+   "extract-origin-changed",
    // A notice: it refuses nothing.
    "extract-collation-order",
    // A package warning that names another code's refusal; never a finding.

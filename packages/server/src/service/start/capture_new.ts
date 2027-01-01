@@ -110,14 +110,24 @@ export async function captureNew(
            ? []
            : refusedFindings(made.captured.missing);
    if ("refused" in made || refused.length > 0) {
-      throw inputsRefused(environment, row, refused, {
+      const said = {
          what: "The version is not published",
          or: " Or publish without strict.",
          suggestions: [
             "The findings say what could not be read, and why. Correct that, and publish again.",
             "Published without strict, the version is accepted: what reads those inputs answers once they can be read.",
          ],
-      });
+      };
+      const error = inputsRefused(environment, row, refused, said);
+      if ("refused" in made && made.withFiles) {
+         error.withFiles = inputsRefused(
+            environment,
+            row,
+            made.withFiles,
+            said,
+         );
+      }
+      throw error;
    }
    const { captured, inputsHash } = made;
    const { saves, known, fileHeldAll, missing, requests } = captured;

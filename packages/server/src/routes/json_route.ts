@@ -49,6 +49,7 @@ export function apiRoute(
    {
       status = 200,
       cancelOnDisconnect = false,
+      answered = (error) => error,
    }: {
       status?: number;
       /**
@@ -58,6 +59,8 @@ export function apiRoute(
        * nobody is waiting. Any other failure is answered as usual.
        */
       cancelOnDisconnect?: boolean;
+      /** The error that answers a throw. The log has what was thrown. */
+      answered?: (error: unknown) => unknown;
    } = {},
 ): express.RequestHandler {
    return async (req, res) => {
@@ -83,7 +86,11 @@ export function apiRoute(
             });
             return;
          }
-         sendRouteError(res, error as Error, logRefusal(req, error as Error));
+         sendRouteError(
+            res,
+            answered(error) as Error,
+            logRefusal(req, error as Error),
+         );
       }
    };
 }

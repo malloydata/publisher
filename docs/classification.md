@@ -99,7 +99,7 @@ field differently:
 - A computed field warns. `dimension: birth_year is pick year(BIRTHDATE) when age < 90 else null`
   with `#(classification) "phi.quasi_identifier"` over a `BIRTHDATE` classified
   `phi.direct_identifier` loads, with a `classification-downgrade` warning that names the field and
-  the classes it drops. The warning is in `GET …/packages/{pkg}` `warnings` and `get_status`, and a
+  the classes it drops. The warning is in `GET …/packages/{pkg}` `warnings`, and a
   [compliance review](compliance-review.md) reports it as a finding for a person to decide.
 - A passthrough refuses, under `#(carries)`. A plain copy (a reference, optionally cast) cannot
   de-identify anything, so a copy that declares a class below its input's refuses the package load.
@@ -227,7 +227,7 @@ in the review's control register, where a check proves it.
   package that classifies one field has said it classifies its fields. From then on every
   published source with a dimension or measure that has no class, declared or inferred, gets one
   `classification-coverage` warning naming the fields (`model` is its file, `subject` the source),
-  in `GET …/packages/{pkg}` `warnings` and so in `get_status`. The point is the one an access
+  in `GET …/packages/{pkg}` `warnings`. The point is the one an access
   policy makes: anything unclassified is data the policy has nothing to say about.
 - **A malformed note fails the load** (since 0.29.0; it warned `classification-unread` before).
   A `#(classification)` line with no class, unquoted, or that does not parse is

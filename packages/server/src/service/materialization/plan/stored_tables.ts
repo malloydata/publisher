@@ -251,12 +251,16 @@ export interface PlannedFile extends FilePlanArgs {
 export interface AskedTable extends UpstreamTable {
    /** No reading of it was made, or it failed. */
    untyped?: true;
+   /** An extract of the version writes it, so it has no types: ask no database for it. */
+   ofExtract?: true;
 }
 
 /** What the tables' addresses are made of, beside the models. */
 interface AddressesGiven {
    /** The types a warehouse's catalog names. Undefined: none were read. */
    typesOf(table: UpstreamTable): UpstreamSchemaReading | undefined;
+   /** Whether `table` is the target of an extract that the package declares. */
+   isTarget(table: UpstreamTable): boolean;
    /** Asked only when something is stored, for the models that declare it. */
    addressFilesOf(
       models: readonly string[],
@@ -378,19 +382,21 @@ export class StoredTablesPlanner {
          storedAddress?.port.keepsUntyped,
       )) {
          const key = upstreamTableKey(table);
-         const isExtract = namesExtractAddress(table.table);
+         const isExtract =
+            namesExtractAddress(table.table) || given.isTarget(table);
          const types: UpstreamSchemaReading | undefined = isExtract
             ? { unread: "not_read" }
             : given.typesOf(table);
          if (types) upstreamSchemas[key] = types;
          this.asked.push({
             ...table,
-            ...(!isExtract &&
-               isUnreadTable(
-                  table,
-                  types ? { [key]: types } : {},
-                  storedAddress?.packageFiles,
-               ) && { untyped: true }),
+            ...(isExtract
+               ? { ofExtract: true }
+               : isUnreadTable(
+                    table,
+                    types ? { [key]: types } : {},
+                    storedAddress?.packageFiles,
+                 ) && { untyped: true }),
          });
       }
       const facts = storedAddress

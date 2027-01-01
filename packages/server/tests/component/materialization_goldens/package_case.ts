@@ -134,7 +134,9 @@ export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
             const pkg = loader.pkg;
             normalizer.addRoot(pkg.getPackagePath(), "<pkg>");
             normalizer.addRoot(COMPILE_ROOT, "<pkg>");
-            const loadWarnings = pkg.getPackageMetadata().warnings ?? [];
+            const loadWarnings =
+               pkg.getPackageMetadata({ accessRuleWarnings: true }).warnings ??
+               [];
             // The one plan, every kind's entries (a content address that
             // moved in it fails these goldens), less its `indexes`, which
             // index_upstreams.golden.json pins.

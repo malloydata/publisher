@@ -73,6 +73,8 @@ function storeReturning(
          ({
             // No registry: this package has no published versions.
             getVersionService: () => null,
+            metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+               pkg.getPackageMetadata(),
             getPackage: async (_pkg: string, reload: boolean) => {
                calls?.push(reload);
                return {
@@ -100,6 +102,8 @@ function storeWithInstallLocation(installed: Record<string, unknown>): {
          getEnvironment: async () =>
             ({
                getVersionService: () => null,
+               metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+                  pkg.getPackageMetadata(),
                // The copy the reload reads its location from.
                getPackage: async () =>
                   ({

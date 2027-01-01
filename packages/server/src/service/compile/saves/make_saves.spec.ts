@@ -1415,6 +1415,7 @@ source: a is missing`,
       expect(two?.version.files).toMatchObject([
          { state: "refused", inputs: [{ name: "shop.orders" }] },
       ]);
+      expect(two!.version.files[0]).not.toHaveProperty("unreadTables");
    });
 
    it("is not written while a file has no save for a reason that may pass", async () => {

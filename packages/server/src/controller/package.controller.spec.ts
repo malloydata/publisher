@@ -91,6 +91,8 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
          assertPackageSpelling: async () => {},
          assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
+         metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+            pkg.getPackageMetadata(),
          addPackage,
          unloadPackage,
          deletePackage,
@@ -182,6 +184,8 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
          assertPackageSpelling: async () => {},
          assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
+         metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+            pkg.getPackageMetadata(),
       });
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
@@ -228,6 +232,8 @@ describe("PackageController.addPackage persistence policy validation", () => {
          assertPackageSpelling: async () => {},
          assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
+         metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+            pkg.getPackageMetadata(),
          addPackage,
          unloadPackage,
       };
@@ -315,6 +321,8 @@ describe("PackageController.addPackage incremental policy validation", () => {
          assertPackageSpelling: async () => {},
          assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
+         metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+            pkg.getPackageMetadata(),
       });
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
@@ -351,6 +359,8 @@ describe("PackageController.addPackage incremental policy validation", () => {
          assertPackageSpelling: async () => {},
          assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
+         metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+            pkg.getPackageMetadata(),
       });
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
@@ -396,6 +406,8 @@ describe("PackageController.getPackage without the inline fields", () => {
          assertPackageSpelling: async () => {},
          assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
+         metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+            pkg.getPackageMetadata(),
          getPackage,
          describePackageStatus: () => ({ serving: true, loading: false }),
       };
@@ -456,6 +468,8 @@ describe("PackageController.updatePackage reinstall decision", () => {
          assertPackageSpelling: async () => {},
          assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
+         metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+            pkg.getPackageMetadata(),
          ...environment,
       });
       const environmentStore = fakeOf<PackageAdmin>({
@@ -942,6 +956,8 @@ describe("PackageController.reloadPackage", () => {
             assertPackageSpelling: async () => {},
             assertNoPackageCaseConflict: async () => {},
             getVersionService: () => null,
+            metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+               pkg.getPackageMetadata(),
             packageDeletionCount: () => 3,
             getPackage,
             installPackage,
@@ -996,6 +1012,8 @@ describe("PackageController.addPackage manifestLocation", () => {
             assertPackageSpelling: async () => {},
             assertNoPackageCaseConflict: async () => {},
             getVersionService: () => null,
+            metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+               pkg.getPackageMetadata(),
             ...environment,
          }),
       });

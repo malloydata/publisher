@@ -331,6 +331,57 @@ describe.skipIf(!URL)("a held version with an extract", () => {
       );
    }, 300_000);
 
+   it.each([
+      [
+         "view",
+         `#(extract) into="credible.over_view"
+source: copied is pg.table('public.over_view') -> { group_by: region; aggregate: n is count() }
+source: viewed is copied extend {
+   #(materialize) name="public.over_view_stored"
+   view: by_region is { group_by: region; aggregate: total is n.sum() }
+}`,
+         "run: viewed -> by_region",
+      ],
+      [
+         "query",
+         `source: orders is pg.table('public.over_query') extend {
+   #(extract) into="credible.over_query"
+   view: by_region is { group_by: region; aggregate: n is count() }
+}
+#(materialize) name="public.over_query_stored"
+query: stored is orders -> by_region`,
+         "run: stored",
+      ],
+   ])(
+      "is published with a stored %s over its extract, which is refused alone and answered from the copy",
+      async (kind, model, query) => {
+         const name = `over_${kind}`;
+         await x.origin(
+            `CREATE TABLE public.${name} (id bigint, region text)`,
+            `INSERT INTO public.${name} VALUES (1, 'north'), (2, 'north')`,
+         );
+         const refused = (pkg: Package) =>
+            (pkg.getPackageMetadata().warnings ?? []).flatMap(
+               ({ reason }) => reason ?? [],
+            );
+         const folder = folderWith(model, KEY[1], name);
+         const said = await x.environment.dryRunInstall(
+            name,
+            (staging) => fs.promises.cp(folder, staging, { recursive: true }),
+            { publish: { accepted: false }, describe: refused },
+         );
+         expect(said).toEqual(["extract_reader_stored"]);
+         await publish(model, KEY[1], name);
+         expect(refused(await now(name))).toEqual(["extract_reader_stored"]);
+         expect(Object.values(await build(name))).toEqual(["built"]);
+         expect(await ask(query, name)).toMatchObject({
+            rows: [expect.stringContaining("2")],
+            servedFrom: "extract",
+         });
+      },
+      300_000,
+   );
+
    it("makes no copy of an origin column that has another type, and keeps the one it has", async () => {
       const STAMPS = "stamps";
       await x.origin(

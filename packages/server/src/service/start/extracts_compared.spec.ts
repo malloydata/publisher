@@ -470,3 +470,25 @@ it("neither builds nor reads over a scan that waits for its comparison", async (
       },
    );
 }, 60_000);
+
+const JOINED_TO_ITS_DESTINATION = `source: raw is origin.table('main.src')
+#(extract) into="lake.t"
+source: t is raw -> { select: id }
+source: e is t extend { join_one: c is lake.sql("SELECT 1 AS id") on id = c.id }`;
+
+it("leaves an extract that its file joins to a text of its destination to each load, which compares it there", async () => {
+   // Such a file compiles only where the extract is read from its copy, so
+   // the job has no verdict for it. A file that merely reads an extract's
+   // target there gets its verdict in the job.
+   const atPublish = await comparedWhile(async () => {
+      await publish({ "m.malloy": JOINED_TO_ITS_DESTINATION });
+      expect(await refusals()).toEqual({ t: undefined });
+   });
+   expect(atPublish).toBeGreaterThan(0);
+   expect(compiled().version.files).toMatchObject([{ state: "saved" }]);
+   const afterRestart = await comparedWhile(async () => {
+      await stand.restart({ captures: false });
+      expect(await refusals()).toEqual({ t: undefined });
+   });
+   expect(afterRestart).toBeGreaterThan(0);
+}, 60_000);

@@ -134,8 +134,14 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * a standalone run builds. Absent, or empty, it declares none.
     */
    getExtractPlan?(): readonly PlannedExtract[];
-   /** Plan the extracts again, where the plan left one undecided. It waits for a bounded time, and the plan stays in force until the next. */
+   /** Plan the extracts again, where the plan left one undecided or a connection it read leads elsewhere now. It waits for a bounded time, and the plan stays in force until the next. */
    planUndecidedExtracts?(): Promise<void>;
+   /**
+    * Plan the extracts again, for a bounded time, when a connection that one
+    * was named from leads elsewhere now, and answer the addresses so named.
+    * Absent: none moved.
+    */
+   replanMovedExtracts?(): Promise<readonly string[]>;
    /**
     * How an extract's origin describes its query now: a staged build's
     * column types (run/extract_staged_build.ts). Absent, no origin with no
@@ -148,6 +154,14 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * when each still is. Absent: nothing is checked.
     */
    extractPackageFilesChanged?(
+      planned: PlannedExtract,
+   ): Promise<string | undefined>;
+   /**
+    * The first connection `planned` reads that does not lead, now, to the
+    * database its address was made from; undefined when each still does.
+    * Absent: nothing is checked.
+    */
+   extractConnectionChanged?(
       planned: PlannedExtract,
    ): Promise<string | undefined>;
    /** Where the extract builds it has bound are. Absent: only their commits say. */
@@ -413,6 +427,8 @@ export interface MaterializationEnvironment {
       start: ConnectionsAt,
       pkg: MaterializationPackage,
    ): boolean;
+   /** Each connection an edit since pointed elsewhere or deleted, set back since or not. */
+   movedConnectionsSince?(start: ConnectionsAt): ReadonlySet<string>;
 
    getPackage(
       packageName: PackageName,

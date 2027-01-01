@@ -14,6 +14,7 @@ import { NotMadeError } from "../compile/saves/kept_versions";
 import {
    captureVersion,
    type VersionCapture,
+   type RefusedCapture,
 } from "../compile/saves/version_capture";
 import { VersionFiles } from "../compile/saves/version_file";
 import { listingJob } from "../compile/saves/version_to_list";
@@ -21,7 +22,6 @@ import { writeVersionFile } from "../compile/saves/whole_saves";
 import type { StartingEnvironment } from "../environment/environment";
 import { describeOutputTypes } from "../extracts/describe_extract";
 import { extractBinderOf } from "../extracts/extract_binding";
-import type { FindingDraft } from "../inputs/binding_check";
 import { Capture } from "../inputs/capture";
 import type { VersionContract } from "../inputs/contract";
 import { shownInput } from "../inputs/missing_inputs";
@@ -106,7 +106,7 @@ export async function captureSaves(
         /** What refuses a publish alone: a load says it as a warning. */
         invalidExplores: string;
      }
-   | { refused: readonly FindingDraft[] }
+   | RefusedCapture
 > {
    const startedAt = performance.now();
    const { packageName, versionId, contentHash, environmentId } = row;
