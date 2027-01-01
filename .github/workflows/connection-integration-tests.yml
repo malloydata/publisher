@@ -572,12 +572,15 @@ jobs:
       # role with no TEMP privilege. The spec creates and drops its own database
       # and role. Also what a server answers while the Postgres of its extracts'
       # DuckLake catalog cannot be reached, through a relay the spec closes.
+      # And, with extracts read from this Postgres: when the warnings of an access
+      # rule over an extract reach the log, and a build after its connection was
+      # edited to lead to another database.
       - name: Run extract describe integration tests
         env:
           PUBLISHER_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/malloy_test
         run: |
           cd packages/server
-          bun test --timeout 100000 ./src/service/extracts/describe_extract_postgres.spec.ts ./tests/integration/extracts/extract_build_mark.integration.spec.ts ./tests/integration/extracts/extract_catalog_down.integration.spec.ts ./tests/integration/extracts/extract_access_rules.integration.spec.ts ./tests/integration/extracts/managed_text_comparison.integration.spec.ts
+          bun test --timeout 100000 ./src/service/extracts/describe_extract_postgres.spec.ts ./tests/integration/extracts/extract_build_mark.integration.spec.ts ./tests/integration/extracts/extract_catalog_down.integration.spec.ts ./tests/integration/extracts/extract_access_rules.integration.spec.ts ./tests/integration/extracts/extract_access_rule_logged_late.integration.spec.ts ./tests/integration/extracts/extract_access_rule_logged_once.integration.spec.ts ./tests/integration/extracts/extract_origin_changed.integration.spec.ts ./tests/integration/extracts/managed_text_comparison.integration.spec.ts
 
       # An extract from this job's Trino (its tpch and memory catalogs): the
       # describe by PREPARE and DESCRIBE OUTPUT, the staged read's rows read
