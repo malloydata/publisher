@@ -14,6 +14,7 @@ import { fieldsByName, isRealJoin } from "../../model/ir/fields";
 import { readPreparedQuery } from "../../model/ir/prepared_query";
 import type { Binding } from "../domain/binding";
 import type { ColumnContract } from "../domain/column_contract";
+import { capabilitiesOf } from "../domain/dialect";
 import type { TableRead } from "../domain/gate_policy";
 import {
    type InexactReads,
@@ -31,7 +32,12 @@ type Def = Record<string, unknown>;
 const columnOf = (path: readonly string[]) => path.join("__").toLowerCase();
 
 /** What is answered where the tables do not say what they hold. */
-const ALL: InexactReads = { gate: true, scope: true, query: true };
+const all = (output = true): InexactReads => ({
+   gate: true,
+   scope: true,
+   query: true,
+   output,
+});
 
 /** A stored source, with what its own table holds. */
 interface StoredSource {
@@ -59,10 +65,13 @@ export async function inexactMembersRead(
          sourceIDs: base === undefined ? (sourceIDs ?? []) : [base],
       };
    });
-   if (held.some(({ contract }) => !contract)) return ALL;
+   if (held.some(({ contract }) => !contract)) return all();
    if (held.every(({ contract }) => isRecordExact(contract!.dialect))) {
       return undefined;
    }
+   const asksOutput = held.some(
+      ({ contract }) => capabilitiesOf(contract!.dialect).answersInexactLive,
+   );
    try {
       const view = await readPreparedQuery(authorRunnable);
       const map = SourceMap.of(view.modelDef);
@@ -78,7 +87,7 @@ export async function inexactMembersRead(
             const isLeft = [...columns].some(
                ([name, isExact]) => !isExact && name.includes("__"),
             );
-            if (isLeft) return ALL;
+            if (isLeft) return all(asksOutput);
          }
          for (const def of defs) {
             const isExact = isRecordExact(contract!.dialect);
@@ -87,9 +96,9 @@ export async function inexactMembersRead(
          }
       }
       if (!stored.some(hasInexact)) return undefined;
-      return inexactMemberReads(view, storedMembers(stored));
+      return inexactMemberReads(view, storedMembers(stored), asksOutput);
    } catch {
-      return ALL;
+      return all(asksOutput);
    }
 }
 

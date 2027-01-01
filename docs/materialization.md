@@ -973,6 +973,10 @@ declared with a precision of 15 or less (`NUMBER(15,0)`). On any other, such as 
 `ROW_LEVEL_GATE` for a rule or a source's `where:`, and `COMPARISON_SEMANTICS` for the query's own.
 To answer such a condition from the table, declare the number as a dimension of the source itself
 (`dimension: tenant is accounts.tenant_id`) and compare that: it is stored as a column of its own.
+On Postgres the same holds for a query that reads such a number in any other way, as an output, a
+group or in an aggregate, and for a rollup's joined grain and a pair table: it is answered live, and
+the path report says `MISSING_FIELD`. Every other query still reads the table. A source with
+`freshness.fallback="refuse"` answers such a query live too.
 
 **Integers past 2^53.** A stored table's columns are declared to Malloy as plain numbers, which it
 reads through a JavaScript number, so 9007199254740993 would come back as 9007199254740992. A
@@ -2569,6 +2573,7 @@ Publisher decides what it may build, refresh and serve on a warehouse by one tab
 
 | Capability                      | `duckdb`             | `postgres`         | `standardsql` | `snowflake`      | `databricks` | `trino` | `presto` | `mysql` | `sqlserver` |
 | ------------------------------- | -------------------- | ------------------ | ------------- | ---------------- | ------------ | ------- | -------- | ------- | ----------- |
+| `answersInexactLive`            | no                   | **yes**            | no            | no               | no           | no      | no       | no      | no          |
 | `binary64Types`                 | **2 types**          | **1 type**         | none          | 6 types?         | none         | none    | none     | none    | none        |
 | `bytewiseStringCompare`         | yes?                 | yes?               | yes?          | yes?             | no           | no      | no       | no      | no          |
 | `caseBlindColumnNames`          | **yes**              | no                 | yes?          | no               | yes?         | yes?    | yes?     | yes?    | yes?        |

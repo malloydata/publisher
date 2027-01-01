@@ -235,9 +235,11 @@ const tiers: Tier[] = [
            {
               label: "database #(materialize), Postgres",
               env: {},
-              cases: [...duckdbCases, ...JOIN_CASES].filter(
-                 (c) => !c.duckdbOnly,
-              ),
+              cases: [
+                 ...duckdbCases.filter((c) => !c.duckdbOnly),
+                 // A joined bigint is answered live on Postgres.
+                 ...JOIN_CASES.map((c) => ({ ...c, live: true as const })),
+              ],
               rounds: true as const,
               scenario: async () => {
                  const pg = new PostgresConnection({

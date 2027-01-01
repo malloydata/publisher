@@ -120,7 +120,9 @@ ${leafMeasures("segs_dupkey")}
  * is NULL; `segs_dupkey` holds segment 3 twice, the same row, under flight 2.
  */
 function seed(schema: string): string[] {
-   const segs = `(1, 1, 40.0, 'a'), (2, 1, 260.0, NULL), (3, 2, 900.0, 'b'),
+   // A joined numeric is answered live on Postgres, from the table on DuckDB.
+   const miles = schema ? "40.0::float8" : "40.0";
+   const segs = `(1, 1, ${miles}, 'a'), (2, 1, 260.0, NULL), (3, 2, 900.0, 'b'),
          (4, 3, 300.0, 'a'), (5, 3, 350.0, 'c'), (6, 5, 120.0, NULL),
          (8, 6, 610.0, 'b'), (9, 8, 75.0, 'a'), (99, 99, 10.0, 'z')`;
    return [

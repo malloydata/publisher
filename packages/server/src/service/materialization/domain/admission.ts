@@ -164,6 +164,7 @@ export interface ReadFacts {
       readonly gate: boolean;
       readonly scope: boolean;
       readonly query: boolean;
+      readonly output: boolean;
    };
    /** The stored-side probes' answers, by comparison, as far as they were asked. */
    readonly probes?: Partial<Record<Comparison, ProbeAnswer>>;
@@ -195,7 +196,9 @@ export type AdmissionDecline =
    /** The caller's own filters compare a string a stored table does not compare as live. */
    | "query_filter_comparison"
    /** The result orders or groups by a string a stored table does not compare as live. */
-   | "result_order_comparison";
+   | "result_order_comparison"
+   /** The query reads a joined number that a stored table does not read back exactly. */
+   | "joined_number_inexact";
 
 export type AdmissionVerdict =
    | { readonly admit: true; readonly pastEntryPointGate: boolean }
@@ -418,6 +421,12 @@ export function admitRead(
       return decline(
          "query_filter_comparison",
          "the query compares a number that its stored table's record does not give exactly",
+      );
+   }
+   if (inexactMembers?.output) {
+      return decline(
+         "joined_number_inexact",
+         "the query reads a number that its stored table's record does not give exactly",
       );
    }
    const scope = rowScopeVerdict(leg, tables, facts);

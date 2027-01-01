@@ -340,7 +340,7 @@ const PAIR_SEED = (schema: string) => [
       (3, 'BB', 300, DATE '2026-11-03'), (4, 'BB', 50, DATE '2026-11-04')
     ) AS t(id, carrier, distance, updated_on)`,
    `CREATE TABLE ${schema}segs AS SELECT * FROM (VALUES
-      (10, 1, 2.0, DATE '2026-11-01'), (11, 1, 3.0, DATE '2026-11-02'),
+      (10, 1, 2.0::float8, DATE '2026-11-01'), (11, 1, 3.0, DATE '2026-11-02'),
       (12, 2, 4.0, DATE '2026-11-03'), (13, 3, 1.0, DATE '2026-11-04')
     ) AS t(seg_id, flight_id, w, loaded_on)`,
 ];

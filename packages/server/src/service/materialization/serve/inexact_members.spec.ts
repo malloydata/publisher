@@ -52,7 +52,7 @@ source: embeds_twice is duckdb.sql("""SELECT id FROM (%{ embeds_filter -> { sele
 source: embeds_small is duckdb.sql("""SELECT id FROM (%{ s -> { select: id, acc.small } }) q""")
 `;
 
-const NOTHING = { gate: false, scope: false, query: false };
+const NOTHING = { gate: false, scope: false, query: false, output: false };
 
 describe("the conditions that read an inexact number of a record", () => {
    const connection = new DuckDBConnection("duckdb", ":memory:");
@@ -207,6 +207,24 @@ describe("the conditions that read an inexact number of a record", () => {
       });
    }
 
+   it("asks what an output reads on Postgres alone", async () => {
+      const outputs = {
+         "run: s -> { select: acc.big }": true,
+         "run: s -> { select: acc.less }": true,
+         "run: s -> { aggregate: m is acc.big.max() }": true,
+         "run: s -> { aggregate: n is count(); nest: z is { group_by: acc.big } }": true,
+         "run: s -> { select: acc.small, acc.name, own }": false,
+      };
+      for (const [query, isRead] of Object.entries(outputs)) {
+         const onPostgres = await read(query, "postgres", "bigint");
+         expect([query, onPostgres]).toEqual([
+            query,
+            { ...NOTHING, output: isRead },
+         ]);
+         expect(await read(query)).toEqual(NOTHING);
+      }
+   });
+
    const FILTER = "run: s -> { where: acc.big = 1; select: id }";
    it("goes by the type and the dialect", async () => {
       for (const [dialect, type, isRead] of [
@@ -230,6 +248,11 @@ describe("the conditions that read an inexact number of a record", () => {
       expect(left).toEqual({ ...NOTHING, query: true });
       expect(await read(small, "snowflake", type)).toBeUndefined();
       const none = await read(small, "duckdb", type, { hasContract: false });
-      expect(none).toEqual({ gate: true, scope: true, query: true });
+      expect(none).toEqual({
+         gate: true,
+         scope: true,
+         query: true,
+         output: true,
+      });
    });
 });
