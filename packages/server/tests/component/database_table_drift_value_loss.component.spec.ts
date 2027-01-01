@@ -137,15 +137,24 @@ const tiers: Tier[] = [
       : []),
 ];
 
-const MODEL = `##! experimental { persistence givens }
-given: TENANT :: number
-given: ORG :: number
-source: raw is warehouse.sql("""
+/** Tables, for the sources with a gate: a rule over SQL is not answered from a stored one. */
+const TABLES = [
+   `CREATE TABLE raw AS
   SELECT * FROM (VALUES
     ('a', CAST(9.4 AS DECIMAL(10,1)), CAST(9007199254740993 AS DECIMAL(20,0))),
     ('b', CAST(2.5 AS DECIMAL(10,1)), CAST(9007199254740992 AS DECIMAL(20,0)))
-  ) AS t(cat, amt, big)
-""") extend {
+  ) AS t(cat, amt, big)`,
+   `CREATE TABLE gmat_raw AS
+  SELECT * FROM (VALUES
+    ('a', CAST(10.0 AS DECIMAL(10,1))),
+    ('b', CAST(10.4 AS DECIMAL(10,1)))
+  ) AS t(cat, org)`,
+];
+
+const modelOver = (schema: string) => `##! experimental { persistence givens }
+given: TENANT :: number
+given: ORG :: number
+source: raw is warehouse.table('${schema}.raw') extend {
   measure: top is amt.max()
 }
 
@@ -178,12 +187,7 @@ source: wmat_raw is warehouse.sql("""
   SELECT * FROM (VALUES ('a', CAST(1 AS INTEGER)), ('b', CAST(2 AS INTEGER))) AS t(cat, n)
 """)
 
-source: gmat_raw is warehouse.sql("""
-  SELECT * FROM (VALUES
-    ('a', CAST(10.0 AS DECIMAL(10,1))),
-    ('b', CAST(10.4 AS DECIMAL(10,1)))
-  ) AS t(cat, org)
-""")
+source: gmat_raw is warehouse.table('${schema}.gmat_raw')
 
 #(materialize)
 source: mat is mat_raw extend {
@@ -240,6 +244,7 @@ interface Fixture {
 }
 
 async function fixture(warehouse: unknown): Promise<Fixture> {
+   const { type } = warehouse as { type: string };
    const root = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), "drift-value-loss-")),
    );
@@ -247,7 +252,7 @@ async function fixture(warehouse: unknown): Promise<Fixture> {
    fs.mkdirSync(envPath);
    writePackageFiles(
       path.join(envPath, PKG),
-      { "m.malloy": MODEL },
+      { "m.malloy": modelOver(type === "postgres" ? "public" : "main") },
       { manifest: { name: PKG, description: "fixture" } },
    );
    const db = new DuckDBConnection(":memory:");
@@ -259,6 +264,9 @@ async function fixture(warehouse: unknown): Promise<Fixture> {
    );
    const repo = createDuckDBRepository(db);
    const env = await Environment.create(ENV, envPath, [warehouse as never], []);
+   for (const sql of TABLES) {
+      await (await env.getMalloyConnection("warehouse")).runSQL(sql);
+   }
    await env.addPackage(PKG);
    const pkg = await env.getPackage(parsePackageName(PKG), false);
    const service = serviceOverEnvironment(

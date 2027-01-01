@@ -42,14 +42,15 @@ const UNVERIFIED_COUNTS: Record<DialectName, number> = {
    // conformance probe can see (a describe that ran or created nothing
    // leaves no trace to assert on). naiveWatermarkExact and
    // bytewiseStringCompare: an incremental extract's bound, until an extract
-   // conformance probe lands.
-   duckdb: 3,
-   postgres: 3,
+   // conformance probe lands. realColumns, on each of four: the catalog's word,
+   // which `connections/real_columns.spec.ts` asks of DuckDB and Postgres.
+   duckdb: 4,
+   postgres: 4,
    // containerCatalog (F-03): a dataset's metadata, a schemata read; no
    // BigQuery or Snowflake runs in CI. describesWithoutRunning: the dry run.
    // nestedColumns: an ARRAY or STRUCT column read back as built.
-   standardsql: 18,
-   snowflake: 14,
+   standardsql: 19,
+   snowflake: 15,
    // naiveWatermarkExact: the extract build session's UTC pin, checked on
    // every build and by the opt-in live run, not by a conformance probe.
    databricks: 7,

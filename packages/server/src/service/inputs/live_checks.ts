@@ -117,7 +117,7 @@ export interface ToPermit extends Pick<PermitRequest, "asRead"> {
    connectionOf(connectionName: string): Promise<Connection>;
    /** Whether a relation is a table that Publisher built, which is no input. */
    isStored(connectionName: string, handle: string): boolean;
-   /** Whether a broken input is reported only, and refuses nothing. */
+   /** Whether a broken input is reported only, but for one that `refusesAlways`. */
    reportsBreaks?: boolean;
 }
 

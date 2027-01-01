@@ -32,6 +32,7 @@ import {
    readPreparedQuery,
    resolveStructRefSource,
 } from "../../model/ir/prepared_query";
+import { TablePath } from "../../core/quoting";
 import { queryTableReads } from "../../model/ir/source_reads";
 import type { ModelFacts } from "../../model/version_facts";
 import type { Snapshot } from "../domain/binding";
@@ -48,6 +49,7 @@ import { fieldPathsIn } from "../reads/gate_paths";
 import { holdColumn, stringPaths } from "../reads/string_paths";
 import { entryGates } from "../reads/gate_reads";
 import type { GateReads, ProbedTable } from "../reads/gate_reads_types";
+import { comparesAString } from "../reads/result_reads";
 import {
    type ConnectionCapability,
    fieldKey,
@@ -145,6 +147,13 @@ function callerNamesCollate(entry: Entry): boolean {
    return irSql(added).some((s) => COLLATE.test(s));
 }
 
+/** The tables the query reads; undefined with author SQL in it. */
+const tablesReadBy = ({ prepared, struct }: Entry) =>
+   queryTableReads(
+      prepared.compositeResolvedSourceDef ?? struct,
+      prepared.pipeline,
+   );
+
 /** A recorded field, or unknown. */
 function fieldOf(
    entry: Entry,
@@ -182,10 +191,7 @@ function bigqueryLookup(entry: Entry):
         catalog: RecordedBigQuery;
      } {
    const unknown = (why: string) => ({ known: false, why }) as const;
-   const tables = queryTableReads(
-      entry.prepared.compositeResolvedSourceDef ?? entry.struct,
-      entry.prepared.pipeline,
-   );
+   const tables = tablesReadBy(entry);
    // Author SQL (or a raw SQL expression): judged field by field.
    if (tables === undefined) return { known: false, authored: true };
    const catalog = connectionOf(entry)?.catalog;
@@ -524,6 +530,48 @@ function storedSide(
       return UNKNOWN("a COLLATE in a definition of the source's database");
    }
    return storedBinary(contract);
+}
+
+/**
+ * Whether the query compares text that its source may compare in another way
+ * than when a table was built, the build's own comparisons included: its
+ * source is in a DuckDB database with a default collation or a `COLLATE`, or
+ * where that was not read. SQL that is not read (an author's, a view's, a
+ * generated column's) counts as comparing text.
+ */
+export async function mayBeRecollated(
+   authorRunnable: QueryMaterializer,
+   kept: ModelFacts | undefined,
+): Promise<boolean> {
+   const entry = await entryOf(authorRunnable, kept);
+   // No author compile to read: not known, so it may.
+   if (typeof entry === "string") return true;
+   if (collationReaderOf(entry.dialect)?.scope !== "instance") return false;
+   const source = connectionOf(entry);
+   if (source?.noDefaultCollation && source.noCollateDefinitions) return false;
+   return readsUnseenSql(entry) || comparesAString(authorRunnable);
+}
+
+/**
+ * Whether the query reads SQL that is not read: an author's, a generated
+ * column's, or that of a relation not known to be a table or a data file.
+ */
+function readsUnseenSql(entry: Entry): boolean {
+   const tables = tablesReadBy(entry);
+   const connections = entry.capabilities?.connections;
+   return (
+      tables === undefined ||
+      tables.some(({ connectionName, table }) => {
+         const source = connections?.get(connectionName);
+         const real = source?.realTables?.get(table);
+         if (real === undefined || real === "every") return real === undefined;
+         const name = TablePath.parts(table, entry.dialect)?.at(-1);
+         return (
+            name === undefined ||
+            source?.computingTables?.has(name.toLowerCase()) !== false
+         );
+      })
+   );
 }
 
 /** The name the entry's model declares the source with ID `sourceID` under. */

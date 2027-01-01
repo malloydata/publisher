@@ -220,6 +220,12 @@ export interface Capabilities {
     */
    stringCollation: "binary" | "instance" | "column" | "dataset" | undefined;
    /**
+    * Whether its catalog is asked which columns a table holds as they were
+    * written (`connections/real_columns.ts`). `text_unproved`: a text column
+    * is one only once `TEXT_IS_PROVED` (`real_tables.ts`) says so.
+    */
+   realColumns: "read" | "text_unproved" | undefined;
+   /**
     * Whether its connector describes a SELECT's output without running it
     * or creating anything (`fetchSchemaForSQLStruct`): DuckDB's `DESCRIBE`,
     * Postgres's `LIMIT 0` row descriptor, BigQuery's dry run. Elsewhere a
@@ -381,6 +387,7 @@ const NONE: DialectRow = Object.freeze({
    passthroughNumericAsDouble: false,
    catalogHidesTables: false,
    stringCollation: undefined,
+   realColumns: undefined,
    describesWithoutRunning: false,
    ungroupableTypes: undefined,
    mixedBigintKeys: false,
@@ -420,6 +427,7 @@ export const CAPABILITIES: Record<DialectName, DialectRow> = {
       bytewiseStringCompare: true,
       leafBudget: 120,
       stringCollation: "instance",
+      realColumns: "read",
       describesWithoutRunning: true,
       mixedBigintKeys: true,
       binary64Types: ["DOUBLE", "FLOAT8"],
@@ -435,6 +443,7 @@ export const CAPABILITIES: Record<DialectName, DialectRow> = {
       naiveWatermarkExact: true,
       bytewiseStringCompare: true,
       stringCollation: "column",
+      realColumns: "read",
       describesWithoutRunning: true,
       passthroughNumericAsDouble: true,
       incrementalSourceRange: true,
@@ -492,6 +501,7 @@ export const CAPABILITIES: Record<DialectName, DialectRow> = {
       onlyBigIntegerType: "INT64",
       leafBudget: 120,
       stringCollation: "dataset",
+      realColumns: "read",
       describesWithoutRunning: true,
       containerCatalog: "dataset",
       ungroupableTypes: {
@@ -504,6 +514,7 @@ export const CAPABILITIES: Record<DialectName, DialectRow> = {
       orphanStatements: "query_tag",
       nativeQueryTag: true,
       containerCatalog: "schemata",
+      realColumns: "text_unproved",
       naiveWatermarkExact: true,
       bytewiseStringCompare: true,
       decodedTablePath: true,

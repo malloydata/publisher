@@ -192,6 +192,8 @@ interface GateCase {
    kind: string;
    source: string;
    callers: [Caller, Caller];
+   /** Its gate computes its field: a stored table never answers it. */
+   computed?: true;
    /** A query grouping by the gate's (public) field, to check each row. */
    byGateField?: {
       malloy: string;
@@ -226,6 +228,7 @@ const CASES: GateCase[] = [
    {
       kind: "a computed dimension",
       source: "by_computed",
+      computed: true,
       callers: [
          {
             name: "EAST",
@@ -248,6 +251,7 @@ const CASES: GateCase[] = [
    {
       kind: "a truncation",
       source: "by_truncation",
+      computed: true,
       callers: [
          {
             name: "jan 1",
@@ -313,6 +317,7 @@ function expectLive(run: R4Run): void {
 
 // G3: only a base's own gates are kept.
 const cases = CASES.filter((c) => c.source !== "by_inherited");
+const servedCases = cases.filter((c) => !c.computed);
 describe("R4: gated queries on rollups (G3)", () => {
    let restore: () => void;
    let fixture: R4Fixture;
@@ -332,7 +337,8 @@ describe("R4: gated queries on rollups (G3)", () => {
    });
 
    for (const c of cases) {
-      it(`answers two callers through ${c.kind} from the rollup, each equal to live and to its own rows`, async () => {
+      const expectPath = c.computed ? expectLive : expectRollup;
+      it(`answers two callers through ${c.kind} ${c.computed ? "live" : "from the rollup"}, each equal to live and to its own rows`, async () => {
          // Interleaved and repeated: A, B, A, B.
          for (const caller of [...c.callers, ...c.callers]) {
             const run = await fixture.run({
@@ -341,7 +347,7 @@ describe("R4: gated queries on rollups (G3)", () => {
                givens: caller.givens,
                truthSql: truthByCategory(caller),
             });
-            expectRollup(run);
+            expectPath(run);
             expect(rowDifference(run.truth ?? [], run.served)).toBeUndefined();
             expect(run.served.length).toBeGreaterThan(0);
             const grand = await fixture.run({
@@ -349,7 +355,7 @@ describe("R4: gated queries on rollups (G3)", () => {
                malloy: `run: ${c.source} -> { aggregate: total }`,
                givens: caller.givens,
             });
-            expectRollup(grand);
+            expectPath(grand);
          }
       });
       if (c.byGateField) {
@@ -361,7 +367,7 @@ describe("R4: gated queries on rollups (G3)", () => {
                   malloy: g.malloy,
                   givens: caller.givens,
                });
-               expectRollup(run);
+               expectPath(run);
                expect(run.served.length).toBeGreaterThan(0);
                for (const row of run.served) {
                   expect(row[g.column]).toBe(g.value(caller));
@@ -390,7 +396,7 @@ describe("R4: gated queries on rollups (G3)", () => {
          );
          return { audit, result };
       };
-      for (const c of cases) {
+      for (const c of servedCases) {
          const malloy = `run: ${c.source} -> { group_by: category; aggregate: total }`;
          const caller = c.callers[0];
          fixture.setBindings([]);
@@ -420,7 +426,7 @@ describe("R4: gated queries on rollups (G3)", () => {
    it("names no grain for a gated rollup, used or skipped: a gate's fields are grain dimensions", async () => {
       fixture.setBindings(fixture.bindings);
       const reports = [];
-      for (const c of cases) {
+      for (const c of servedCases) {
          const { path } = await fixture.runAsIs(
             `run: ${c.source} -> { group_by: category; aggregate: total }`,
             c.callers[0].givens,
@@ -674,7 +680,7 @@ describe("R4: gated queries on rollups (G3)", () => {
    });
 
    it("reads the rollup, not the origin: answers survive the origin table emptied", async () => {
-      const queries = cases.map((c) => ({
+      const queries = servedCases.map((c) => ({
          c,
          malloy: `run: ${c.source} -> { group_by: category; aggregate: total }`,
       }));

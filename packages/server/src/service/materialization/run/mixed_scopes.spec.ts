@@ -713,11 +713,7 @@ describe("versions that declare different scopes", () => {
       gate: string,
    ): string => `##! experimental { persistence givens }
 given: GROUPS :: string[]
-source: base is warehouse.sql("""
-  SELECT * FROM (VALUES
-    ('x', 'y', 'z', 1), ('y', 'z', 'x', 2), ('z', 'x', 'y', 3), ('x', 'x', 'x', 4)
-  ) AS t(one, two, three, n)
-""")
+source: base is warehouse.table('gated_rows')
 ${gate}
 #(materialize)
 source: gated is base -> { group_by: one, two, three; aggregate: total is n.sum() }
@@ -780,6 +776,11 @@ source: live is base -> { group_by: one, two, three; aggregate: total is n.sum()
       ],
    ] as const) {
       it(`a ${kind} source: each caller gets what live gives, whichever version built the table`, async () => {
+         // A table: a stored one does not answer a row filter over SQL.
+         await warehouseSQL(
+            "CREATE TABLE gated_rows AS SELECT * FROM (VALUES ('x', 'y', 'z', 1), " +
+               "('y', 'z', 'x', 2), ('z', 'x', 'y', 3), ('x', 'x', 'x', 4)) AS t(one, two, three, n)",
+         );
          for (const [i, [version, scope]] of GATED.entries()) {
             await publish(version, gatedModel(gates[i]), scope, "explicit");
          }

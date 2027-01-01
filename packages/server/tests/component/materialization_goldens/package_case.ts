@@ -70,6 +70,8 @@ export interface GoldenCase {
    title: string;
    /** The package's files (models, data, `publisher.json`). */
    files: Record<string, string>;
+   /** The sources whose rows a data file holds, not SQL (rows_as_files.ts). */
+   rowsInFiles?: readonly string[];
    /** The model queries run in by default. */
    entry: string;
    queries: GoldenQuery[];
@@ -114,6 +116,7 @@ export async function runCase(c: GoldenCase): Promise<CaseGoldens> {
    try {
       run = await runPackageCase({
          package: c.files,
+         rowsInFiles: c.rowsInFiles,
          queries: c.queries.map((q) => ({
             ...q,
             model: q.model ?? c.entry,

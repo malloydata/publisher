@@ -180,7 +180,10 @@ describe("given-scoped joins on the served copy", () => {
          env: {},
       }).restore;
       await freshLoadPool();
-      loader = await loadFixture({ "m.malloy": MODEL });
+      loader = await loadFixture(
+         { "m.malloy": MODEL },
+         { rowsInFiles: ["raw", "grants_raw"] },
+      );
       for (const [name, q, callers] of QUERIES) {
          for (const [i, g] of callers.entries()) {
             live.set(`${name}#${i}`, await loader.run("m.malloy", q, g));

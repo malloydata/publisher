@@ -8,6 +8,8 @@
  * the host named; one that a server captured itself is a candidate.
  */
 
+import type { Finding } from "./judge";
+
 /** The values of `inputs.policy`. */
 export type InputsPolicy = "standalone" | "host" | "require";
 
@@ -35,6 +37,13 @@ export function breakRefuses(on: {
    if (!on.refuseOnDrift) return false;
    return on.policy !== "host" || on.contract === "named";
 }
+
+/**
+ * Whether `finding` refuses whatever {@link breakRefuses} says: a version is
+ * compiled for one kind of database, and its SQL is for no other.
+ */
+export const refusesAlways = ({ kind }: Pick<Finding, "kind">): boolean =>
+   kind === "dialect_changed";
 
 /**
  * Whether a request that returns rows is refused for want of a contract (424

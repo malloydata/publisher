@@ -408,6 +408,7 @@ export function incrementalEntriesOf(
          ...(entry.upstreamSchemas
             ? { upstreamSchemas: entry.upstreamSchemas }
             : {}),
+         ...(entry.contract ? { contract: entry.contract } : {}),
       });
    }
    return out;

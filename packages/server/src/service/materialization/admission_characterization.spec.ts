@@ -531,28 +531,37 @@ describe("read admission at the router, per leg, table read and gate shape", () 
    }
 });
 
-/** shape -> "where the collation is not binary, table read" -> outcome, served leg, gated sources off. */
+/**
+ * shape -> "where the collation is not binary, table read" -> outcome, served
+ * leg, gated sources off. The author's source is its own SQL, which counts as
+ * comparing text where its instance may collate.
+ */
 const COLLATION: Record<string, Record<string, string>> = {
    "row filter, number": {
-      "author instance nocase, database": "used, past the gate",
+      "author instance nocase, database":
+         "skipped does_not_answer (served_copy_result_order_comparison)",
       "stored table nocase, database": "used, past the gate",
    },
    "row filter, string equality": {
-      "author instance nocase, database": "skipped row_level_gate",
+      "author instance nocase, database":
+         "skipped does_not_answer (served_copy_result_order_comparison)",
       "stored table nocase, database": "skipped row_level_gate",
    },
    "row filter, string ordering": {
-      "author instance nocase, database": "skipped row_level_gate",
+      "author instance nocase, database":
+         "skipped does_not_answer (served_copy_result_order_comparison)",
       "stored table nocase, database": "skipped row_level_gate",
    },
    // A gate on a boolean computed by ordering a string is judged as the
    // string gates above are: both collation probes run.
    "row filter, boolean over a string": {
-      "author instance nocase, database": "skipped row_level_gate",
+      "author instance nocase, database":
+         "skipped does_not_answer (served_copy_result_order_comparison)",
       "stored table nocase, database": "skipped row_level_gate",
    },
    "no gate, a where: on a float column": {
-      "author instance nocase, database": "used",
+      "author instance nocase, database":
+         "skipped does_not_answer (served_copy_result_order_comparison)",
       "stored table nocase, database": "used",
    },
    // An ungated scope on a database table is judged by the stored side's
@@ -722,10 +731,14 @@ const QUERY_FILTERS: Record<string, Record<string, string>> = {
       "binary, rollup, database": "used",
       "binary, view, database": "used",
       "binary, query, database": "used",
-      "author instance nocase, served, database": "used",
-      "author instance nocase, rollup, database": "used",
-      "author instance nocase, view, database": "used",
-      "author instance nocase, query, database": "used",
+      "author instance nocase, served, database":
+         "skipped does_not_answer (served_copy_result_order_comparison): the query compares text, and its source may compare it in another way than when a table was built",
+      "author instance nocase, rollup, database":
+         "skipped does_not_answer (rollup_result_order_comparison): the query compares text, and its source may compare it in another way than when a table was built",
+      "author instance nocase, view, database":
+         "skipped does_not_answer (view_result_order_comparison): the query compares text, and its source may compare it in another way than when a table was built",
+      "author instance nocase, query, database":
+         "skipped does_not_answer (query_result_order_comparison): the query compares text, and its source may compare it in another way than when a table was built",
       "stored table nocase, served, database": "used",
       "stored table nocase, rollup, database": "used",
       "stored table nocase, view, database": "used",
@@ -1195,6 +1208,10 @@ function handFacts(args: {
       compositeRowFilter: f.composite === true,
       reads: { scoped: f.scoped === true, gated },
       columnsListed: false,
+      // The author's SQL counts as comparing text where its instance may collate.
+      ...(args.authorCollation === "nocase" && args.tables.length > 0
+         ? { resultOrder: { applies: true, reads: "recollated", tables } }
+         : {}),
       probes: {
          // A database table is on the author's instance (see routed).
          scope: {

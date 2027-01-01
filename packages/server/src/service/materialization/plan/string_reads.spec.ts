@@ -115,16 +115,22 @@ describe("what a database is asked of a source's strings", () => {
       expect(written.reads!.probes![0]!.fields).toContainEqual(["loud"]);
    });
 
-   it("is nothing of a DuckDB source but its connection's settings, and nothing at all where every string compares alike", async () => {
+   it("is only the tables of a DuckDB source and its connection's settings, and only the tables of a Snowflake one", async () => {
       const duckdb = await asked("duckdb", "orders");
       expect(Object.keys(duckdb.reads!).sort()).toEqual([
          "connection",
          "dialect",
          "reached",
          "sourceID",
+         "tables",
       ]);
       const snowflake = await asked("snowflake", "orders");
-      expect(snowflake.reads).toBeUndefined();
+      expect(snowflake.reads).toMatchObject({
+         dialect: "snowflake",
+         tables: ["s.orders", "s.shops"],
+      });
+      const trino = await asked("trino", "orders");
+      expect(trino.reads).toBeUndefined();
       expect([duckdb.compiles, snowflake.compiles]).toEqual([0, 0]);
    });
 });

@@ -131,14 +131,16 @@ const RAW = ROWS.map(
       `(${id}, '${g}', ${amt}, ${big}::BIGINT, TIMESTAMPTZ '2024-0${id}-02 03:04:05+00', ${UNCARRIED.map((u) => u.value(Number(id))).join(", ")})`,
 ).join(",\n    ");
 
-const EXOTIC_MODEL = `##! experimental { persistence givens }
-given: REGIONS :: string[]
-
-source: raw is duckdb.sql("""
+const RAW_ROWS = `
   SELECT * FROM (VALUES
     ${RAW}
   ) AS t(id, g, amt, big, ts, ${UNCARRIED.map((u) => u.column).join(", ")})
-""")
+`;
+
+const EXOTIC_MODEL = `##! experimental { persistence givens }
+given: REGIONS :: string[]
+
+source: raw is duckdb.sql("""${RAW_ROWS}""")
 
 #(materialize) name="r4lo_exotic"
 source: exotic is raw -> { select: * } extend {
@@ -161,8 +163,13 @@ describe("R4: a database #(materialize) table holding MAP, BLOB, INTERVAL, UUID 
    let r4: R4Fixture;
    beforeAll(async () => {
       r4 = await buildScenario({
-         files: { "m.malloy": EXOTIC_MODEL },
-         seedSql: [],
+         files: {
+            "m.malloy": EXOTIC_MODEL.replace(
+               `duckdb.sql("""${RAW_ROWS}""")`,
+               "duckdb.table('raw_rows')",
+            ),
+         },
+         seedSql: [`CREATE TABLE raw_rows AS ${RAW_ROWS}`],
          materialize: true,
       });
    });

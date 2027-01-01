@@ -79,6 +79,7 @@ import { nativeSchemaNotices } from "./serve/native_schema_notices";
 import type { BoundVersion } from "./bind_version";
 import {
    type AskedStrings,
+   connectionsAsked,
    type StringAnswer,
    stringCapabilitiesFrom,
    stringQuestions,
@@ -96,6 +97,8 @@ import type {
 } from "./domain/freshness_facts";
 import { tableFreshnessStatus } from "./freshness_status";
 import { getMaterializationSchedulerConfig } from "../../config";
+import { recordedRealColumns } from "./domain/column_contract";
+import { accessWarnings, extractRuleWarnings } from "./access_warnings";
 import * as warnings from "./package_warnings";
 import type { IncrementalCheckState } from "./package_warnings";
 import type { IncrementalCheckFinding } from "./domain/incremental";
@@ -427,6 +430,8 @@ export class PackageMaterialization {
          ? Object.freeze({ ...bound.snapshot, models: written })
          : this.binding.servedSnapshot();
       const rollups = rollupAddressesOf(bound?.plan?.plan ?? null);
+      // No list (no stored plan of the version): its queries answer live.
+      const gateGivens = this.version?.stored?.gateGivens ?? null;
       policy.setServingResolvers({
          snapshot: () => snapshot,
          preaggregateEntityIds: () => rollups,
@@ -434,6 +439,7 @@ export class PackageMaterialization {
          reportIncompatible: (handles) => this.binding.onIncompatible(handles),
          versionId: () => this.owner.versionId(),
          inputContract: () => this.owner.inputContract?.(),
+         givensOfGates: () => gateGivens,
       });
    }
 
@@ -1347,6 +1353,7 @@ export class PackageMaterialization {
          ...this.binding.databaseTableUnreadWarnings(),
          ...this.servedCopyWarnings(),
          ...this.gateJoinFreshnessWarnings(),
+         ...this.accessWarnings(),
          ...this.repeatedJoinOneKeyWarnings(),
          ...this.lateRowWarnings(),
          ...this.simulationManifestWarnings(),
@@ -1550,6 +1557,31 @@ export class PackageMaterialization {
       return warnings.dataInliningWarnings(this.plan.buildPlan, (name) =>
          facts.dataInliningLimit?.(name),
       );
+   }
+
+   /** See access_warnings.ts. */
+   private accessWarnings(): ApiPackageWarning[] {
+      const { stored, bound, strings } = this.version ?? {};
+      if (!stored || stored.access.length === 0) return [];
+      const refused = this.refusedNow();
+      const connections = strings && connectionsAsked(strings);
+      const { contracts, entries = {} } = bound?.snapshot ?? {};
+      const realTablesOf = (name: string) => connections?.get(name)?.realTables;
+      const ofExtracts = extractRuleWarnings(
+         stored.access,
+         this.extractPlanSoFar(),
+         realTablesOf,
+      );
+      const ofTables = accessWarnings(stored.access, {
+         isPlanned: (id) => id in stored.plan.tables && !refused.has(id),
+         isBound: (id) => {
+            const planned = bound?.plan?.plan?.sources?.[id];
+            return (planned?.sourceEntityId ?? "") in entries;
+         },
+         realTablesOf,
+         built: recordedRealColumns(contracts?.values() ?? []),
+      });
+      return [...ofTables, ...ofExtracts];
    }
 
    /** Memo for {@link gateJoinFreshnessWarnings}, by the plan it judged. */

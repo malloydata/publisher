@@ -232,7 +232,8 @@ each check, and a change of one refuses the input though the rest was not read.
 - **Finding** (`LoadFinding`, [`binding_check.ts`](./binding_check.ts)): a
   check's result per input, codes in inputs.md Appendix A. The mode is
   `enforce` (an error finding refuses the input) or `observe` (only
-  reported, but for a source with an access rule), from the `refuseOnDrift` setting.
+  reported, but for a source with an access rule, and for a connection that
+  became another kind of database), from the `refuseOnDrift` setting.
 - **Verdict** ([`verdict.ts`](./verdict.ts), `InputVerdict`): `bound` or
   `refused`, with a `BindingReason` (`fixture`, `provider`, `environment`,
   `runtime-default`, `refused`, `healed`) and the findings that refused it.

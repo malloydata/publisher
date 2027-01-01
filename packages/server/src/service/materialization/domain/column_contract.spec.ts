@@ -9,6 +9,7 @@ import {
    deriveContract,
    keyCheckPassed,
    mergesSpellings,
+   recordedRealColumns,
    parseContract,
    contractKeyName,
    keyUniquenessOfContract,
@@ -757,6 +758,30 @@ describe("compatible: a type spelled another way by another release", () => {
             columns: [{ name: "c", nativeType: "TIMESTAMPTZ" }],
          }),
       ).toEqual({ ok: false, code: "column_retyped", columns: ["c"] });
+   });
+});
+
+describe("recordedRealColumns", () => {
+   const of = (dialect: string, collation: string | null, real?: object) => {
+      const compare = collation === null ? "none" : "exact";
+      return recordedRealColumns([
+         parseContract({
+            v: 1,
+            dialect,
+            columns: [{ name: "c", nativeType: "STRING", collation, compare }],
+            ...(real && { realColumns: real }),
+         })!,
+      ]);
+   };
+
+   it("is what the build recorded, and of an older BigQuery build unknown where its text may merge", () => {
+      const real = { t: ["c"] };
+      expect(of("standardsql", "und:ci", real)).toEqual([real]);
+      expect(of("standardsql", "binary")).toEqual([]);
+      expect(of("standardsql", "und:ci")).toEqual(["unknown"]);
+      expect(of("standardsql", null)).toEqual(["unknown"]);
+      expect(of("duckdb", null)).toEqual([]);
+      expect(of("snowflake", null)).toEqual([]);
    });
 });
 

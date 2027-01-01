@@ -30,11 +30,13 @@ import { EnvironmentStore } from "../server_root/environment_store";
 import { holdVersions } from "./server_versions";
 
 /**
- * What 0.31.0 to 0.32.2 write in the row: their own listings, and the key of a
- * model file as it was made then (`changes`).
+ * What 0.31.0 to 0.32.2 write in the row: their own plan of stored tables and
+ * listings, and the key of a model file as it was made then (`changes`).
  */
 const OF_EARLIER = outputsOf({
    ...stated,
+   storedTables:
+      "bc3d8792f6fc0da08184b9742e679e985f477abbd386ac8299d2fd7c1027d071",
    changes: stated.changes.slice(0, 1),
    listings: "38af39aed097b5b7a2786a7bdf439a3af282407123bb5bf9903892d51bfbe51b",
 }).versionOutput;

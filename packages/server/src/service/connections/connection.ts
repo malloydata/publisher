@@ -134,6 +134,7 @@ import {
    withSessionScope,
 } from "../sessions/scope";
 import { buildSnowflakeConnection } from "./snowflake_connection";
+import "./databricks_driver";
 import { extendBigQueryRequestTimeout } from "./bigquery_request_timeout";
 import { guardBigQueryTruncation } from "./bigquery_truncation";
 import { guardMySQLSessionSetup } from "./mysql_session_guard";
@@ -144,6 +145,7 @@ import {
 import { gcpImpersonationOverlay } from "./gcp_impersonation";
 import { assertGoogleCredentialsIsNotADirectory } from "./google_credentials";
 import {
+   dialectOfConnectionType,
    isManagedConnection,
    managedReadSchemas,
    managedSchemasOf,
@@ -1316,6 +1318,12 @@ class DuckLakeConnection extends DuckDBConnection {
 export type EnvironmentMalloyConfig = {
    malloyConfig: MalloyConfig;
    apiConnections: InternalConnection[];
+   /**
+    * The dialect that connection `name` has: by its type, or, for a `publisher` proxy, by
+    * its remote's, as it said when it was opened. Undefined for a proxy that these settings
+    * have not opened, and for a name that is not configured. Opens nothing.
+    */
+   dialectNow: (name: string) => string | undefined;
    /** A newer generation replaces this one, which now only drains: its lookups no longer list a held-down connection. */
    retire: () => void;
    // Releases both core-managed connections and Publisher wrapper-managed
@@ -2937,6 +2945,7 @@ export function buildEnvironmentMalloyConfig(
          ? defaultConnectionName
          : undefined;
 
+   const openedDialects = new Map<string, string>();
    malloyConfig.wrapConnections(
       (base: LookupConnection<Connection>): LookupConnection<Connection> => {
          const resolveConnection = async (
@@ -3196,6 +3205,9 @@ export function buildEnvironmentMalloyConfig(
                // Its configured type, and whether it is `managed`, which a
                // build's eligibility reads (a dialect does not tell DuckDB
                // from DuckLake, nor a managed catalog from another).
+               if (name !== undefined) {
+                  openedDialects.set(name, connection.dialectName);
+               }
                return withConfiguredIdentity(connection, metadata);
             },
          };
@@ -3259,6 +3271,12 @@ export function buildEnvironmentMalloyConfig(
    return {
       malloyConfig,
       apiConnections: assembled.apiConnections,
+      dialectNow: (name) => {
+         const type = assembled.metadata.get(name)?.apiConnection.type;
+         return (
+            type && (dialectOfConnectionType(type) ?? openedDialects.get(name))
+         );
+      },
       retire: () => {
          retired = true;
       },
