@@ -177,7 +177,7 @@ it("answer the stored tables' part, marked, start no planning, and answer the wh
    expect(failed()).toBe(1);
 
    // What a query on the extract asks of the package, which plans again.
-   pkg.storedUpstreamRefusal("lake.orders_x");
+   pkg.storedUpstreamRefusals()("lake.orders_x");
    expect(planned).toHaveBeenCalledTimes(1);
    await until(async () => !(await read()).extractsUnplanned);
    const whole = await read();

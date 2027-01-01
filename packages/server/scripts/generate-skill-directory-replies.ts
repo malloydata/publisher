@@ -8,6 +8,8 @@
  *
  *   bun scripts/generate-skill-directory-replies.ts <out-dir>
  */
+// An environment has the holder that a spec's has.
+import "../src/test_helpers/held_by_default";
 import fs from "fs";
 import path from "path";
 import { skillDirectoryReplies } from "../src/test_helpers/skill_directory_replies";

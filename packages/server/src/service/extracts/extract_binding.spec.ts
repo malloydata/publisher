@@ -5773,7 +5773,9 @@ query: x is copy -> { extend: { join_one: far on id = far.id } group_by: id, k i
          const manifest = manifestOf(binder);
          let planned: ReturnType<typeof withStoredUpstreams> = [];
          // As the package tells its binder.
-         binder.setUpstreamRefusals((target) => withheldFrom(planned, target));
+         binder.setUpstreamRefusals(
+            () => (target) => withheldFrom(planned, target),
+         );
          const bound = (await binder.lookup(
             "credible",
          )) as ExtractBoundConnection;
@@ -6052,8 +6054,8 @@ describe("an extract compared with its live query", () => {
                ...(undecided ? { undecided } : {}),
             },
          };
-         binder.setUpstreamRefusals((target) =>
-            withheldFrom([refused], target),
+         binder.setUpstreamRefusals(
+            () => (target) => withheldFrom([refused], target),
          );
          const failure = await failureOf(read());
          expect((failure as Error).message).toContain("the reason");
@@ -6491,7 +6493,9 @@ ${Object.entries(OWN)
             },
          },
       });
-      binder.setUpstreamRefusals((target) => withheldFrom(planned, target));
+      binder.setUpstreamRefusals(
+         () => (target) => withheldFrom(planned, target),
+      );
       return { binder, manifest, planned };
    }
    const extracts = (compile: boolean) =>
@@ -6596,7 +6600,7 @@ ${Object.entries(OWN)
          detail: "for the author",
          fixedBy: "author" as const,
       };
-      binder.setUpstreamRefusals(() => refusal);
+      binder.setUpstreamRefusals(() => () => refusal);
       expect(await findingOf()).toMatchObject({
          code: EXTRACT_UPSTREAM_REFUSED,
          fixedBy: "author",
