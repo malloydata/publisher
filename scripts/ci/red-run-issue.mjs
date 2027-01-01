@@ -42,8 +42,9 @@
 // label; a reopen or an update leaves the labels as they are.
 //
 // The issue's state follows the workflow's newest counted run, read from its
-// run history rather than from the run that woke this script, so runs that
-// finish out of order cannot close an issue a newer red run opened.
+// run history rather than from the run that woke this script, so runs, or
+// attempts of one run, that finish out of order cannot close an issue a newer
+// red one opened.
 //
 // GitHub calls go through scripts/release/github.mjs with GH_TOKEN (or
 // GITHUB_TOKEN).
@@ -167,17 +168,22 @@ export function colour(conclusion) {
  * The workflow's state from its counted runs (any order, the woken run among
  * them): `green` with the newest run, or `red` with the newest red run, the
  * first red run of the streak, the streak's length, whether the history ran
- * out inside the streak, and the last green run before it.
+ * out inside the streak, and the last green run before it. Of a run listed
+ * more than once, its newest red or green attempt counts, so a late event for
+ * an older attempt changes nothing.
  */
 export function summarize(runs, repository) {
-  const seen = new Set();
-  const history = runs
-    .filter((run) => {
-      if (seen.has(run.id)) return false;
-      seen.add(run.id);
-      return counted(run, repository) && colour(run.conclusion) !== null;
-    })
-    .sort((a, b) => b.run_number - a.run_number);
+  const byId = new Map();
+  for (const run of runs) {
+    if (!counted(run, repository) || colour(run.conclusion) === null) continue;
+    const kept = byId.get(run.id);
+    if (!kept || (run.run_attempt ?? 1) > (kept.run_attempt ?? 1)) {
+      byId.set(run.id, run);
+    }
+  }
+  const history = [...byId.values()].sort(
+    (a, b) => b.run_number - a.run_number,
+  );
   if (history.length === 0) return { state: "none" };
   const newest = history[0];
   if (colour(newest.conclusion) === "green") return { state: "green", newest };
