@@ -461,6 +461,8 @@ export interface ExtractEnvironment {
       answered(connection: Connection): Connection;
       /** A model that an extract's query was compiled in. */
       compiled(model: ModelDef): void;
+      /** What `read` answers. What it could not read is said of no target that is being read. */
+      ofNoTarget<T>(read: () => T): T;
    };
    describe?(
       origin: Connection,
@@ -5534,8 +5536,11 @@ export class ExtractBinder {
          // it goes over the same extracts bound apart, with predictions of their own.
          const apart = { ...scan };
          this.boundApart.add(apart);
+         const compare = () =>
+            inOneOperation(() => this.refusedIn(apart, () => true, false));
+         const { capture } = this.env;
          found = predictingNow.exit(() =>
-            inOneOperation(() => this.refusedIn(apart, () => true, false)),
+            capture ? capture.ofNoTarget(compare) : compare(),
          );
          this.comparedNow.set(scan, found);
       }

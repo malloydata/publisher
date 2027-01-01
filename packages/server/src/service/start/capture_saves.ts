@@ -131,6 +131,7 @@ export async function captureSaves(
          capture: {
             answered: (connection) => capture.answered(connection),
             compiled: (model) => capture.compiled(model),
+            ofNoTarget: (read) => capture.ofNoTarget(read),
          },
       },
       async (config) => {

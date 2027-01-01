@@ -54,6 +54,8 @@ let destination: DuckDBConnection;
 let managed: DuckDBConnection;
 let origin: DuckDBConnection;
 let destinations: MalloyConfig;
+/** An origin that does not answer. */
+let away: Connection;
 
 beforeAll(async () => {
    destination = new DuckDBConnection("lake", path.join(tmp, "dest.duckdb"));
@@ -88,6 +90,11 @@ beforeAll(async () => {
    await origin.runSQL(
       "CREATE TABLE src_orders (id INTEGER, amount DOUBLE, note VARCHAR)",
    );
+   const refuses = () => Promise.reject(new Error("connection refused"));
+   away = withSchemaReads<Connection>(
+      new DuckDBConnection("away", path.join(tmp, "away.duckdb")),
+      { tables: refuses, sql: refuses },
+   );
    for (const [name, text] of Object.entries(FILES)) {
       fs.writeFileSync(path.join(tmp, name), text);
    }
@@ -97,6 +104,7 @@ afterAll(async () => {
    await managed?.close();
    await destination?.close();
    await origin?.close();
+   await away?.close();
    fs.rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -129,8 +137,10 @@ async function capture(
             ] as never,
          destinationConfig: () => destinations,
          capture: captured,
+         comparedLater: true,
       },
-      async (name) => (name === "credible" ? managed : pg),
+      async (name) =>
+         name === "credible" ? managed : name === "away" ? away : pg,
    );
    const bound = binder.connectionsFor(await binder.scan());
    const result = await captureVersion({
@@ -142,7 +152,7 @@ async function capture(
          folder: tmp,
          directory: fs.mkdtempSync(path.join(tmp, "saves-")),
          paths,
-         connections: ["credible", "pg"].map((name) => ({
+         connections: ["credible", "pg", "away"].map((name) => ({
             name,
             dialect: "duckdb",
          })),
@@ -321,8 +331,15 @@ it("gives a run what the origin answers, whatever its copy has", async () => {
       columns: ["id", "amount"],
       asked: 0,
    });
-   // It answers, and what the extract's query reads is no longer there.
-   const changed = withSchemaReads<Connection>(origin, {
+   expect(await overCopy(withoutAmount(), true)).toEqual({
+      columns: undefined,
+      asked: 0,
+   });
+});
+
+/** The origin answers, and what the extract's query reads is no longer there. */
+const withoutAmount = () =>
+   withSchemaReads<Connection>(origin, {
       tables: async (tables, options) => {
          const read = await origin.fetchSchemaForTables(tables, options);
          for (const schema of Object.values(read.schemas)) {
@@ -334,8 +351,57 @@ it("gives a run what the origin answers, whatever its copy has", async () => {
       },
       sql: () => Promise.reject(new Error("read a text")),
    });
-   expect(await overCopy(changed, true)).toEqual({
-      columns: undefined,
-      asked: 0,
-   });
+
+/** With another extract, whose origin does not answer: all are compared when one has no columns. */
+async function besideOneAway<T>(ask: () => Promise<T>): Promise<T> {
+   const file = path.join(tmp, "beside.malloy");
+   fs.writeFileSync(
+      file,
+      `#(extract) into="credible.beside"
+query: beside_extract is away.table('main.others') -> { select: id }
+`,
+   );
+   try {
+      return await ask();
+   } finally {
+      fs.rmSync(file);
+   }
+}
+
+it.each([
+   ["a run", true],
+   ["a load", false],
+])(
+   "gives %s what it gives of an extract alone, where the origin of another does not answer",
+   async (_, isRun) => {
+      const ask = (pg: Connection) => besideOneAway(() => overCopy(pg, isRun));
+      expect(await ask(withoutAmount())).toEqual({
+         columns: undefined,
+         asked: 0,
+      });
+      expect(await ask(origin)).toEqual({
+         columns: ["id", "amount"],
+         asked: 0,
+      });
+   },
+);
+
+it("refuses a publish for what each extract itself lacks, where the origin of another does not answer", async () => {
+   const publish = (pg: Connection) =>
+      besideOneAway(() => capture(pg, undefined, ["reader.malloy"])).then(
+         () => [],
+         (error: Error) =>
+            (
+               JSON.parse(error.message) as {
+                  why: string;
+                  detail: { table: string };
+               }[]
+            ).map(({ detail, why }) => [detail.table, why]),
+      );
+   const other = ["main.others", expect.stringContaining("connection refused")];
+   expect(await publish(origin)).toEqual([other]);
+   expect(await publish(withoutAmount())).toEqual([
+      other,
+      ["orders", expect.stringContaining("'amount' is not defined")],
+   ]);
 });
