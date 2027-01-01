@@ -877,7 +877,8 @@ run starts, and the build plan is made again, so the host reads it and instructs
 names. A run that such an edit overtakes fails, and writes none of the other database's rows, even
 when the connection was set back before it ended. A standalone or scheduled run makes the plan again
 itself, then builds the new address. Once the plan is made again, instructions that still name the
-earlier address answer 400 `BUILD_INSTRUCTIONS_INVALID`. While it cannot be made, because a database
+earlier address answer 400 `BUILD_INSTRUCTIONS_INVALID`. After that 400, the 409, or a run that failed
+with `extract-origin-changed`, the host reads the build plan again. While it cannot be made, because a database
 does not answer, the build plan keeps the earlier address, and each run that names it answers 409
 and tries to make the plan again.
 
