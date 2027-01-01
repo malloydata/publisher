@@ -123,7 +123,7 @@ describe("the inherited-filter guard's reason classes", () => {
          }) as never;
       const reasonOf = (p: never) => {
          try {
-            assertProvenInOwnCompile(anchor, condition, p);
+            assertProvenInOwnCompile(declaration, anchor, condition, p);
          } catch (err) {
             return inheritedFilterReasonOf((err as Error).message);
          }

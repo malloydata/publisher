@@ -63,7 +63,7 @@ const CANONICAL_ENCODERS: Record<string, Allowed> = {
    "service/governance/filter_binding_guard.ts": {
       count: 1,
       reason:
-         "scrubs a filter's IR for comparison, sorting only a record literal's argument names; not hashed",
+         "scrubs a filter's IR for comparison, its keys in one order; not hashed",
    },
    "service/materialization/plan/materialize_plan.ts": {
       count: 2,
