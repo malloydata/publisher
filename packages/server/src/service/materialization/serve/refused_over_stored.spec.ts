@@ -25,11 +25,11 @@ import { unrecordedAudit } from "../../governance/access_record";
 const AGAIN = "extend { except: a } extend { dimension: a is 100 }";
 
 /** `s` is stored and good. The others are built over it, and their plan refuses each. */
-const model = (fallback: string) => {
+const model = (fallback: string, base: string) => {
    const KEYS = `freshness.window=1h freshness.fallback=${fallback}`;
    return `##! experimental { persistence }
 source: d is duckdb.table("d") extend { primary_key: k }
-#(materialize) inline=["d"] freshness.window=1h
+#(materialize) inline=["d"] freshness.window=1h freshness.fallback=${base}
 source: s is duckdb.sql("SELECT * FROM f") extend {
   primary_key: id
   join_one: d with k
@@ -101,14 +101,18 @@ describe("a table refused over a good one", () => {
       await database.runSQL(
          "CREATE TABLE d AS SELECT * FROM (VALUES (1, 10), (2, 11)) t(k, v)",
       );
-      for (const fallback of ["refuse", "live"]) {
-         const at = path.join(root, fallback);
+      for (const [name, fallback, base] of [
+         ["refuse", "refuse", "live"],
+         ["live", "live", "live"],
+         ["both refuse", "refuse", "refuse"],
+      ]) {
+         const at = path.join(root, name);
          const made = await makeVersion(
             {
                folder: path.join(at, "files"),
                directory: path.join(at, "saves"),
             },
-            { "m.malloy": model(fallback) },
+            { "m.malloy": model(fallback, base) },
             database,
          );
          const plan = made.storedTables.plan.plan!;
@@ -118,12 +122,19 @@ describe("a table refused over a good one", () => {
          expect(new Set(refused.map((r) => r.reason as string))).toEqual(
             new Set(["upstream_table_unusable", "unreadable_measure"]),
          );
-         served[fallback] = await servedVersion(
+         served[name] = await servedVersion(
             made,
             {
                s: "SELECT f.*, v AS own, q AS a, q + 1 AS b, d.k AS d__k, d.v AS d__v FROM f LEFT JOIN d USING (k)",
             },
-            { entries: { s: { dataAsOf: new Date().toISOString() } } },
+            {
+               entries: {
+                  s: {
+                     dataAsOf: new Date().toISOString(),
+                     freshnessFallback: base as "refuse" | "live",
+                  },
+               },
+            },
          );
       }
    }, 60_000);
@@ -153,9 +164,10 @@ describe("a table refused over a good one", () => {
       });
 
    for (const [what, query] of Object.entries(LIVE))
-      it(`${what} is answered live under both`, async () => {
+      it(`${what} is answered live under both, also where the stored source says refuse`, async () => {
          expect(await answer("refuse", query)).toBe("live");
          expect(await answer("live", query)).toBe("live");
+         expect(await answer("both refuse", query)).toBe("live");
       });
 
    it("the good table still answers what it can, also on a refused extension of its source", async () => {
