@@ -575,6 +575,10 @@ source: elsewhere is other.sql("SELECT 1 AS id")
    await environment().addPackage("dev");
    const pkg = await environment().getPackage(parsePackageName("dev"));
    expect(await refusals(pkg)).toEqual([undefined]);
+   const [{ inputs, ...planned }] = pkg.getExtractPlan();
+   expect(inputs).toHaveLength(1);
+   // While every connection is as it was, what it reads need not be told.
+   expect(await pkg.extractBuildRefusal(planned)).toBeUndefined();
 
    const own = environment().checkedConnections.bind(environment());
    let edits = 1_000;
@@ -609,8 +613,6 @@ source: elsewhere is other.sql("SELECT 1 AS id")
       edits++;
       return refusals(pkg);
    };
-   const [{ inputs, ...planned }] = pkg.getExtractPlan();
-   expect(inputs).toHaveLength(1);
 
    expect(
       await after({ name: "warehouse", type: "ducklake", destination: "q" }),

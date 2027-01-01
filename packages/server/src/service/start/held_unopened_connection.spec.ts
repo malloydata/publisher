@@ -10,7 +10,7 @@
 import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { internalErrorToHttpError } from "../../errors";
+import { InputCheckPendingError, internalErrorToHttpError } from "../../errors";
 import { PackageController } from "../../controller/package.controller";
 import { logger } from "../../logger";
 import { registerExecuteQueryTool } from "../../mcp/tools/execute_query_tool";
@@ -376,6 +376,24 @@ it("tells a query why its connection did not open, and quotes no address and no 
       json: { reason: "CONNECTION_FAILED" },
    });
    expect(JSON.stringify(unreachable)).not.toContain("127.0.0.1");
+}, 60_000);
+
+it("has the build of what reads it wait, and no other, and throws nothing at a run", async () => {
+   await open();
+   const pkg = await now();
+   const build = (source: string) =>
+      withModel(pkg, `${source}.malloy`, async (model) => {
+         const modelDef = model!.getModelDef()!;
+         return pkg.buildRefusal(source, modelDef.contents[source], modelDef);
+      });
+   connect("");
+   // The second is told by what the first found.
+   for (const refusal of [await build("there"), await build("there")]) {
+      expect(refusal).toBeInstanceOf(InputCheckPendingError);
+   }
+   expect(await build("here")).toBeUndefined();
+   connect("good");
+   expect(await build("there")).toBeUndefined();
 }, 60_000);
 
 /** What a load can find refused: the first is as it was before the second was told of. */

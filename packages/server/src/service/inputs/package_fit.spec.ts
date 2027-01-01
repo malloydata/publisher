@@ -127,6 +127,19 @@ describe("a package with no version", () => {
       });
    });
 
+   it("gives no reason of earlier settings, where an edit comes while it waits", async () => {
+      open = async () => {
+         edit({ type: "publisher" });
+         throw new Error("It was down.");
+      };
+      edit({ type: "publisher" });
+      expect(await ask()).toEqual({
+         waiting: true,
+         unread: "input",
+         failed: undefined,
+      });
+   });
+
    it("is judged by what an extract reads beside what its query shows", async () => {
       onProject("q");
       const build = (...inputs: string[]) =>
