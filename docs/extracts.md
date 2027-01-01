@@ -382,6 +382,9 @@ origin, as an extract over no stored table is:
   [docs/materialization.md](materialization.md)), in an output, an aggregate or a filter;
 - a stored field that reads a name which an extension declares again.
 
+The same holds where the extract reads a stored table that the plan refused for such a field, or one
+that reads that table: it reads that source as it is written.
+
 The build runs the extract's own query, so each `where:` and filter of it applies, and no stored
 table is read in any part of it. It reads the origin's rows, so it can take longer and cost more,
 and the login of the connection must be able to read them. This is so where the source says

@@ -115,7 +115,7 @@ export class RedeclaredFields {
             [...this.fieldsOf(source)].flatMap(([name, def]) => {
                const now = there.get(name);
                const isChanged = now
-                  ? !isSameField(def, now)
+                  ? !isSameMeaning(def, now)
                   : this.added.has(name);
                return isChanged ? [name] : [];
             }),
@@ -187,6 +187,28 @@ export const isSameField = (a: Obj | undefined, b: Obj | undefined): boolean =>
    a !== undefined &&
    b !== undefined &&
    (a === b || definitionOf(a) === definitionOf(b));
+
+/**
+ * Whether `a` and `b` say the same of one name, written in one place or in two: what a
+ * scalar's text reads is compared by itself. A join is compared by its place too, as its
+ * text does not say what it joins.
+ */
+const isSameMeaning = (a: Obj, b: Obj): boolean =>
+   isSameField(a, b) ||
+   (a.e !== undefined &&
+      !isRealJoin(a) &&
+      !isRealJoin(b) &&
+      textOf(a) === textOf(b));
+
+/** What a scalar says, less where each part of it is written. */
+const textOf = ({ name, e }: Obj): string =>
+   canonicalJson(
+      JSON.parse(
+         JSON.stringify([name, e], (key, value) =>
+            key === "at" ? undefined : value,
+         ),
+      ),
+   );
 
 const definitionOf = ({ name, e, onExpression, location }: Obj): string =>
    canonicalJson({ name, e, onExpression, location });

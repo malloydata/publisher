@@ -984,6 +984,12 @@ any depth, has another value there, so a query that reads it is answered live, a
 says `MISSING_FIELD`. The fields that do not read the name, and the new field itself, are still
 answered from the table, and so is a source where the name is only left out.
 
+A stored table, view, query or rollup whose own build would read such a field from the other
+source's table is not built (`upstream_table_unusable`, whose message names the field), nor is a
+stored table that reads that one. Each is answered live, or, with `freshness.fallback="refuse"`,
+with 409 `SOURCE_REFUSED` until the model changes. To have it built, declare the field that the
+message names again as well, in the same extension, or give the new definition a name of its own.
+
 **Integers past 2^53.** A stored table's columns are declared to Malloy as plain numbers, which it
 reads through a JavaScript number, so 9007199254740993 would come back as 9007199254740992. A
 column whose field Malloy types as a big integer (a DuckDB `BIGINT`, `HUGEINT` or `UBIGINT`, a
