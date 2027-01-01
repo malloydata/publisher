@@ -373,6 +373,36 @@ built, carried, or was handed in its `referenceManifest`): the served copy re-ro
 `#(materialize)` source onto its table, and a rollup, persisted view or persisted query answers
 through its leg, as a query would be answered. The extract is built from that answer's SQL.
 
+There is one exception. Where the stored table is there and current, and holds a field that the
+extract's query reads as that query does not give it live, the whole extract is built from its
+origin, as an extract over no stored table is:
+
+- a number of an `inline=` join that the table does not give back exactly (a `bigint`, a `numeric`
+  with decimals, a `real`, or a number of a domain,
+  [docs/materialization.md](materialization.md)), in an output, an aggregate or a filter;
+- a stored field that reads a name which an extension declares again.
+
+The build runs the extract's own query, so each `where:` and filter of it applies, and no stored
+table is read in any part of it. It reads the origin's rows, so it can take longer and cost more,
+and the login of the connection must be able to read them. This is so where the source says
+`freshness.fallback="refuse"` too: that keeps queries off the origin, and a build is no query.
+
+- **How to recognise it:** the extract's manifest entry has no `extract.upstreams`, its `dataAsOf` is
+  the start of its own build, and the server's log has the warning "Extract is built from its
+  origin", with the extract's target.
+- **Column types.** Each column has the type that it has in an extract over no stored table: on
+  Postgres a `numeric(10,2)` is a `DECIMAL(10,2)`, an `integer` an `INTEGER` and a `bigint` a
+  `BIGINT`. A copy built over the stored table can hold the same column as a `DOUBLE`, so the type of
+  a column can change from one generation to the next. Each full generation is a table of its own, so
+  no column is altered. To Malloy each of these is a `number`. A tool that reads the target itself
+  sees the new type.
+- **Always a full generation.** An extract over a stored source is never built as a delta, and that
+  holds here too.
+
+In every other case the build is over the stored table, or it fails: a table that is not there, that
+is past its freshness bound or whose age is unknown, text that the table compares in another way, a
+grain that no table holds.
+
 - Its plan entry's build-graph node depends on each stored table it reads, a level after them, so
   a host builds them first.
 - Its manifest entry records each table it read as an `extract.upstreams` entry of kind `stored`

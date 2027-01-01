@@ -250,6 +250,12 @@ export interface StoredRead {
       builtAt?: string;
       dataAsOf: string;
    }[];
+   /**
+    * Set where its stored tables do not give what its query gives live (a joined number
+    * that a record does not hold exactly): the SQL is the live query's, as an extract
+    * over no stored table is built.
+    */
+   isFromOrigin?: true;
 }
 
 /** One generation as this run wrote it, for the chained builds after it. */
@@ -620,7 +626,7 @@ async function buildOne(
                  generation: u.generation,
               })),
            }
-         : stored
+         : stored && !stored.isFromOrigin
            ? {
                 upstreams: stored.upstreams.map((u) => ({
                    kind: "stored" as const,
@@ -642,7 +648,10 @@ async function buildOne(
    };
 }
 
-/** What an extract over stored tables reads, or its refusal: never its origin. */
+/**
+ * What an extract over stored tables reads, or its refusal: its origin only where a
+ * table could answer and does not give what live does ({@link StoredRead.isFromOrigin}).
+ */
 async function storedReadOf(
    order: ExtractBuildOrder,
    context: ExtractBuildContext,
@@ -653,7 +662,7 @@ async function storedReadOf(
       );
    }
    const read = await context.storedRead(order);
-   if (read.upstreams.length === 0) {
+   if (read.upstreams.length === 0 && !read.isFromOrigin) {
       throw new ExtractBuildRefusedError(
          "its query read no stored table, where it reads one: it is never built from the origin's raw rows",
       );
