@@ -105,6 +105,7 @@ import {
 import { type KeptVerdicts, LIVE_CHECK } from "../extracts/extract_live_check";
 import type { ExtractOwnQueries } from "../extracts/own_query";
 import { OriginChecks } from "../extracts/origin_checks";
+import { ConnectionsEndedError } from "../core/unless_aborted";
 import { SAVED_TARGET_SCHEMA, savedTargetPath } from "../core/saved_target";
 import {
    plannedExtractGenerationBound,
@@ -7723,6 +7724,8 @@ export class Package implements LoadGatedPackage {
       extracts?: { packageName: string; environment: ExtractEnvironment },
       /** Closes the sandbox while nothing uses it, unless this says it is needed. */
       sandboxIsNeeded?: () => boolean,
+      /** Whether the work that it is for is over: nobody would close a sandbox built after it. */
+      hasEnded?: () => boolean,
    ): MalloyConfig {
       let unbound: ((name?: string) => Promise<Connection>) | undefined;
       const binder = extracts
@@ -7810,6 +7813,7 @@ export class Package implements LoadGatedPackage {
                   // A closed sandbox (a model still holding a released package)
                   // is rebuilt, as Malloy's managed lookup did after its close.
                   if (!sandbox || isDuckDBConnectionClosed(sandbox)) {
+                     if (hasEnded?.()) throw new ConnectionsEndedError();
                      // In this package's isolation scope, by its configured path: two packages never share a sandbox, even through a symlink.
                      const built = withDuckDBIsolationScope(
                         {
@@ -7991,14 +7995,19 @@ export class Package implements LoadGatedPackage {
       environment: ExtractEnvironment,
       run: (config: MalloyConfig) => Promise<R>,
    ): Promise<R> {
+      let hasEnded = false;
       const config = Package.buildPackageMalloyConfig(
          packagePath,
          connections,
          { packageName, environment },
+         undefined,
+         () => hasEnded,
       );
       try {
          return await run(config);
       } finally {
+         // Work that was stopped can have reads left that wait for their turn.
+         hasEnded = true;
          await closeMalloyConfig(config);
       }
    }

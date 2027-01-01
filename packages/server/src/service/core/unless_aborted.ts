@@ -24,3 +24,11 @@ export function unlessAborted<T>(
       signal.removeEventListener("abort", onAbort!),
    );
 }
+
+/** A lookup came after the work that its connections were for. */
+export class ConnectionsEndedError extends Error {
+   constructor() {
+      super("The connections of this work have ended: it opens no other.");
+      this.name = "ConnectionsEndedError";
+   }
+}
