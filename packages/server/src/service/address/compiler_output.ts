@@ -84,15 +84,25 @@ export const COMPILER_OUTPUT = outputs.compilerOutput;
 /** In the key of each version. */
 export const VERSION_OUTPUT = outputs.versionOutput;
 
+/** What judged an author's SQL in 0.32.3 to 0.32.7. */
+const EARLIER_SQL_RULES: (typeof stated)["sqlRules"] = {
+   ...stated.sqlRules,
+   "duckdb/duckdb_introspection.ts":
+      "a569130d6a640ce0cbef815b17ff25f9d7f8fd0b5bc1e964f8a399729d5a338f",
+   "duckdb/duckdb_lockdown.ts":
+      "f3124a4e73d8d821ed2529f542cec54c4575ceb2edc7c52e7203afbca84ab6ef",
+};
+
 /**
  * What earlier releases state where this file differs from theirs in nothing that is in
  * a model's key: the plan of stored tables of 0.32.3 to 0.32.5, and that of 0.32.6 and
- * 0.32.7, with their listings. None before: the key of a model file changed after 0.32.2
- * (`changes`), so the models of those releases are made again.
+ * 0.32.7, with their listings and what judged an author's SQL then, which each start
+ * judges again. None before: the key of a model file changed after 0.32.2 (`changes`), so
+ * the models of those releases are made again.
  */
 const EARLIER: readonly Pick<
    typeof stated,
-   "storedTables" | "listings" | "planChanges"
+   "storedTables" | "listings" | "planChanges" | "sqlRules"
 >[] = [
    {
       storedTables:
@@ -100,6 +110,7 @@ const EARLIER: readonly Pick<
       listings:
          "982c54b8e99214b5f235bc5d37d310ce0a6c7dda63994445335490cb2fee47e8",
       planChanges: [],
+      sqlRules: EARLIER_SQL_RULES,
    },
    {
       storedTables:
@@ -107,6 +118,7 @@ const EARLIER: readonly Pick<
       listings:
          "982c54b8e99214b5f235bc5d37d310ce0a6c7dda63994445335490cb2fee47e8",
       planChanges: [],
+      sqlRules: EARLIER_SQL_RULES,
    },
 ];
 

@@ -165,8 +165,16 @@ const STATEMENT_REFUSED_NAMES: ReadonlySet<string> = new Set([
    "import_database",
 ]);
 
-/** Refused only as a call: a column or alias named `query` is common. */
-const CALL_ONLY_NAMES: ReadonlySet<string> = new Set(["query"]);
+/** Refused only as a call, since each can be a column's name. */
+const CALL_ONLY_NAMES: ReadonlySet<string> = new Set([
+   "query",
+   "histogram_values",
+   "duckdb_table_sample",
+   "checkpoint",
+   "force_checkpoint",
+   "sleep_ms",
+   "pg_sleep",
+]);
 
 /**
  * The functions the extensions of attached databases register: raw SQL reads
@@ -295,7 +303,7 @@ export function attachedSystemSchemaIn(sql: string): string | undefined {
  * reads (a table reference, or a `SHOW`/`DESCRIBE` of one), as
  * `catalog.schema`, or undefined.
  */
-export function attachedSystemSchemaOfNode(
+function attachedSystemSchemaOfNode(
    node: Record<string, unknown>,
 ): string | undefined {
    const { catalog_name: catalog, schema_name: schema } = node;
@@ -304,6 +312,18 @@ export function attachedSystemSchemaOfNode(
    }
    const [c, s] = [catalog.toLowerCase(), schema.toLowerCase()];
    return isAttachedSystemSchema(c, s) ? `${c}.${s}` : undefined;
+}
+
+/**
+ * Whether a node of DuckDB's serialized parse is `histogram(…)` read as a table,
+ * not the aggregate. Only the parse tells them apart.
+ */
+function isHistogramOfTable(node: Record<string, unknown>): boolean {
+   const call = node.function as { function_name?: unknown } | null | undefined;
+   return (
+      node.type === "TABLE_FUNCTION" &&
+      String(call?.function_name).toLowerCase() === "histogram"
+   );
 }
 
 /** Whether `word` (lowercased) is a refused introspection name. */
@@ -377,7 +397,7 @@ export function introspectionIn(
  * or an attached database's Postgres system schema it reads (as
  * `catalog.schema`). Undefined when there is none.
  */
-function introspectionCallInParse(parsed: unknown): string | undefined {
+export function introspectionCallInParse(parsed: unknown): string | undefined {
    let found: string | undefined;
    const walk = (node: unknown): void => {
       if (found || node === null || typeof node !== "object") return;
@@ -387,6 +407,10 @@ function introspectionCallInParse(parsed: unknown): string | undefined {
       }
       found = attachedSystemSchemaOfNode(node as Record<string, unknown>);
       if (found) return;
+      if (isHistogramOfTable(node as Record<string, unknown>)) {
+         found = "histogram";
+         return;
+      }
       for (const [key, value] of Object.entries(node)) {
          if (typeof value === "string") {
             const name = value.toLowerCase();
