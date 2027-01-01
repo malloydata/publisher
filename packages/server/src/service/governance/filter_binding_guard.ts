@@ -862,8 +862,7 @@ function noteWriter(
       ownLevelNotes(value.annotations).includes(note),
    );
    if (isThisCompilesFile(at.url, modelDef)) return local;
-   const sibling = resolveSibling?.(canonicalUrl(at.url));
-   if (sibling) {
+   if (resolveSibling?.(canonicalUrl(at.url))) {
       const writer = findSiblingAnnotationDeclaringSource(note, resolveSibling);
       if (writer) {
          // This compile's own copy of the writer, when it imported it.
@@ -874,7 +873,7 @@ function noteWriter(
       // That file's compile holds no note here: this compile read another
       // text of it (a served copy's or a rollup's rewrite). The writer is
       // read from the local holder's namesake there.
-      return local ? namesakeWriter(local, note, sibling) : undefined;
+      return local ? namesakeWriter(local, note, resolveSibling) : undefined;
    }
    // No compile of that file (a Model outside a Package): the earliest local
    // holder, only when it provably did not take the note from its base.
@@ -883,22 +882,26 @@ function noteWriter(
 
 /**
  * The writer of `note` for a holder in a rewritten text of its file, where
- * positions no longer line up: `struct`'s namesake in `fileModelDef` (that
- * file's own compile, where every source the file declares is present), and
- * the earliest source there holding the namesake's note of the same text.
- * `struct` itself when that is the namesake; undefined when there is no
+ * positions no longer line up. `struct`'s namesake is read from the own compile of
+ * the file that declares it, which its `sourceID` names and its `location` may not: a
+ * plain rename (`source: here is again`) keeps the location of what it renames, in
+ * whatever file that is. The namesake's note of the same text says where it was
+ * written, and the writer is the earliest source that holds it in the own compile of
+ * that file. `struct` itself when that is the namesake; undefined when there is no
  * namesake or no such note.
  */
 function namesakeWriter(
    struct: SourceDef,
    note: NoteLike,
-   fileModelDef: ModelDef,
+   resolveSibling: SiblingModelDefResolver,
 ): SourceDef | undefined {
    // By the name the source was DECLARED under in its own file, never the
    // key this compile holds it under: an importer may alias a derivation to
    // the name of the source that wrote its filter.
-   const name = declaredName(struct);
-   const twin = name === undefined ? undefined : fileModelDef.contents[name];
+   const declared = parseSourceID(struct.sourceID);
+   const twin =
+      declared &&
+      resolveSibling(canonicalUrl(declared.url))?.contents[declared.name];
    if (
       !twin ||
       !isSourceDef(twin) ||
@@ -907,41 +910,18 @@ function namesakeWriter(
    ) {
       return undefined;
    }
-   const url = canonicalUrl(twin.location.url);
-   const same = ownLevelNotes(twin.annotations).filter(
-      (own) => own.text === note.text,
-   );
-   if (same.length === 0) {
-      // The rewrite wrote on its source a note the namesake only inherits
-      // (a rollup variant writes every entry-point gate on the source it
-      // redeclares): its writer is the source the namesake inherits it from,
-      // in that file's compile, as live resolves it.
-      const inherited = allAnnotationNotes(twin.annotations).filter(
-         (n) => n.text === note.text,
-      );
-      const at = inherited.length === 1 ? inherited[0].at : undefined;
-      if (!at) return undefined;
-      return earliestSource(fileModelDef, canonicalUrl(at.url), (value) =>
-         ownLevelNotes(value.annotations).includes(inherited[0]),
-      );
-   }
+   const ofText = (notes: NoteLike[]) =>
+      notes.filter(({ text }) => text === note.text);
+   const own = ofText(ownLevelNotes(twin.annotations));
+   // None: the rewrite wrote on its source a note the namesake only inherits
+   // (a rollup variant writes every entry-point gate on the source it
+   // redeclares). Its writer is the source the namesake inherits it from.
+   const same =
+      own.length > 0 ? own : ofText(allAnnotationNotes(twin.annotations));
    // Two notes of the same text on one source cannot be told apart.
    if (same.length !== 1) return undefined;
-   const writer = earliestSource(fileModelDef, url, (value) =>
-      ownLevelNotes(value.annotations).includes(same[0]),
-   );
+   const writer = findSiblingAnnotationDeclaringSource(same[0], resolveSibling);
    return writer === twin ? struct : writer;
-}
-
-/**
- * The name `struct` was declared under in its own file, read from its
- * `sourceID` (`name@url`); undefined when it carries none.
- */
-function declaredName(struct: SourceDef): string | undefined {
-   const id = struct.sourceID;
-   const url = struct.location?.url;
-   if (!id || !url) return undefined;
-   return sourceNameIn(id, url) || undefined;
 }
 
 /**
