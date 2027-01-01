@@ -228,6 +228,96 @@ source: reads_deep is lake.table('deep_x') extend { measure: n is count() }`,
    });
 }, 60_000);
 
+/** The refusal that an extract's text alone gives is taken away while `run` runs. */
+async function withoutTextRefusal<T>(run: () => Promise<T>): Promise<T> {
+   type Scan = { declarations: { callerDependent?: string }[] };
+   const binder = ExtractBinder.prototype as unknown as {
+      assertLoadOutcomes(scan: Scan): Promise<unknown>;
+   };
+   const own = binder.assertLoadOutcomes;
+   const spy = spyOn(binder, "assertLoadOutcomes").mockImplementation(function (
+      this: typeof binder,
+      scan: Scan,
+   ) {
+      for (const d of scan.declarations) delete d.callerDependent;
+      return own.call(this, scan);
+   });
+   try {
+      return await run();
+   } finally {
+      spy.mockRestore();
+   }
+}
+
+const perCaller = (query: string) => ({
+   "m.malloy": `##! experimental.givens
+given: ROLE :: string
+given: LOW_ID :: number is 1
+#(authorize) 'admin' = $ROLE
+source: gated is origin.table('main.src')
+source: joins_gated is origin.table('main.src') extend { join_one: g is gated on id = g.id }
+source: derived is gated extend { dimension: twice is id * 2 }
+source: low is origin.table('main.src') extend { where: id >= $LOW_ID }
+source: joins_low is origin.table('main.src') extend { join_one: l is low on id = l.id }
+#(extract) into="lake.x_x"
+query: x_x is ${query}`,
+});
+
+it.each([
+   ["a joined source", "joins_gated -> { group_by: gid is g.id }", "g"],
+   ["an extended source", "derived -> { select: twice }", "derived"],
+])(
+   "refuses an extract that reads the gate of %s by its text, and the job's own check agrees with a load's",
+   async (_name, query, reads) => {
+      const files = perCaller(query);
+      await expect(publish(files)).rejects.toThrow(
+         "[extract-caller-dependent]",
+      );
+      await withoutTextRefusal(async () => {
+         let found: unknown;
+         const inJob = async () => {
+            await publish(files);
+            found = await refusals();
+         };
+         expect(await comparedWhile(inJob)).toBe(0);
+         expect(found).toEqual({
+            x_x: [
+               "extract-caller-dependent",
+               expect.stringContaining(`x_x reads ${reads}, `),
+            ],
+         });
+         await changeFile(({ liveCheck: _, ...file }) => file);
+         await stand.restart({ captures: false });
+         let again: unknown;
+         const inLoad = async () => (again = await refusals());
+         expect(await comparedWhile(inLoad)).toBeGreaterThan(0);
+         expect(again).toEqual(found);
+      });
+   },
+   60_000,
+);
+
+it("refuses an extract that reads a joined source's given by its text, and else leaves it to each load, which refuses it", async () => {
+   const files = perCaller("joins_low -> { group_by: k is l.id }");
+   await expect(publish(files)).rejects.toThrow("[extract-caller-dependent]");
+   await withoutTextRefusal(async () => {
+      await publish(files);
+      // Its query does not compile outside its file, so the job has no verdict.
+      for (const _load of ["first", "after a restart"]) {
+         let found: unknown;
+         const load = async () => (found = await refusals());
+         expect(await comparedWhile(load)).toBeGreaterThan(0);
+         expect(found).toEqual({
+            x_x: [
+               "extract-origin-incompatible",
+               "x_x cannot be built now: it does not compile",
+            ],
+         });
+         await stand.restart({ captures: false });
+      }
+   });
+}, 60_000);
+
 const OWN_SQL = `source: raw is origin.table('main.src')
 #(extract) into="lake.same_x"
 query: same_x is raw -> { select: id, amount }

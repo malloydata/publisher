@@ -35,6 +35,7 @@ import {
    ExtractPlanWaits,
    NotAskedYetError,
 } from "../../../src/service/extracts/extract_plan_waits";
+import { ExtractBinder } from "../../../src/service/extracts/extract_binding";
 import { Package } from "../../../src/service/package/package";
 import type { StartingEnvironment } from "../../../src/service/environment/environment";
 import { bindAtStart } from "../../../src/service/start/bind_at_start";
@@ -235,6 +236,39 @@ describe.skipIf(!URL)("a held version with an extract", () => {
             failure.code ?? "failed",
          ]),
       ]);
+   };
+
+   /** The version of `name`, as a start of the server finds it. */
+   const startAgain = async (name: string) => {
+      held.release({
+         environmentName: "e1",
+         packageName: name,
+         versionId: KEY[1],
+      });
+      unloadVersion(x.environment, name, KEY[1]);
+      const own = x.environment.atStart();
+      const { started } = await startVersions({
+         hold: checks.hold,
+         environments: [
+            {
+               ...own,
+               ...told,
+               versions: async () =>
+                  (await own.versions()).filter(
+                     ({ packageName }) => packageName === name,
+                  ),
+            },
+         ],
+         inStore: undefined,
+         directory,
+         maker: new VersionMaker(pool),
+         workers: 1,
+         bind: bindAtStart,
+         progress: () => {},
+      });
+      expect(started).toMatchObject([{ state: "loaded" }]);
+      held.hold(started[0]);
+      return started[0];
    };
 
    it("answers from the copy that its run made, and keeps it once the origin changed", async () => {
@@ -903,37 +937,69 @@ source: reader is credible.table('lost_copy') extend { measure: revenue is amoun
          },
       };
       dropSaves();
-      held.release({
-         environmentName: "e1",
-         packageName: LOST,
-         versionId: KEY[1],
-      });
-      unloadVersion(x.environment, LOST, KEY[1]);
       try {
-         const { started } = await startVersions({
-            hold: checks.hold,
-            environments: [
-               {
-                  ...own,
-                  ...told,
-                  versions: async () =>
-                     (await own.versions()).filter(
-                        ({ packageName }) => packageName === LOST,
-                     ),
-               },
-            ],
-            inStore: undefined,
-            directory,
-            maker: new VersionMaker(pool),
-            workers: 1,
-            bind: bindAtStart,
-            progress: () => {},
-         });
-         expect(started).toMatchObject([{ state: "loaded", isCompiled: true }]);
-         held.hold(started[0]);
+         expect(await startAgain(LOST)).toMatchObject({ isCompiled: true });
          expect(await answers()).toEqual(before);
       } finally {
          told = {};
+      }
+   }, 300_000);
+
+   it("binds extracts that were built, and starts with them again, without comparing one on the main thread", async () => {
+      const MANY = "many";
+      const compared = spyOn(
+         ExtractBinder.prototype as unknown as {
+            liveMismatch(): Promise<unknown>;
+         },
+         "liveMismatch",
+      );
+      try {
+         await publish(
+            `#(extract) into="credible.many_first"
+query: copied is pg.table('public.own') -> { select: id, amount }
+#(extract) into="credible.many_chained"
+query: chained is credible.table('many_first') -> { select: amount }
+source: reads_first is copied extend { measure: revenue is amount.sum() }
+source: reads_chained is credible.table('many_chained') extend { measure: top is amount.max() }
+#(materialize)
+source: kept is pg.table('public.own') -> { group_by: id; aggregate: n is count() }`,
+            KEY[1],
+            MANY,
+         );
+         expect(await build(MANY)).toEqual({
+            copied: "built",
+            chained: "built",
+            kept: "built",
+         });
+         const answers = async () => [
+            await ask("run: reads_first -> { aggregate: revenue }", MANY),
+            await ask("run: reads_chained -> { aggregate: top }", MANY),
+            await ask("run: kept -> { select: *; order_by: id }", MANY),
+         ];
+         const before = await answers();
+         expect(before).toMatchObject([
+            { rows: [expect.stringContaining("30")], ...FROM_COPY },
+            { rows: [expect.stringContaining("20")], ...FROM_COPY },
+            {
+               rows: [expect.anything(), expect.anything()],
+               servedFrom: "database",
+            },
+         ]);
+         await held.rebind({
+            environmentName: "e1",
+            packageName: MANY,
+            versionId: KEY[1],
+         });
+         expect(await answers()).toEqual(before);
+         // With its compiled models, and with none.
+         await startAgain(MANY);
+         expect(await answers()).toEqual(before);
+         dropSaves();
+         expect(await startAgain(MANY)).toMatchObject({ isCompiled: true });
+         expect(await answers()).toEqual(before);
+         expect(compared).not.toHaveBeenCalled();
+      } finally {
+         compared.mockRestore();
       }
    }, 300_000);
 
