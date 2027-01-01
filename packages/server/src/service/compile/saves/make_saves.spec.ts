@@ -24,6 +24,7 @@ import {
 import { withSteadyNames } from "../../../test_helpers/steady_names";
 import { PackageLoadPool } from "../../package/load/package_load_pool";
 import { compileURL } from "../../core/compile_root";
+import { FileImports } from "../../model/file_imports";
 import { mkSourceID } from "../../core/source_identity";
 import { StoredTablesPlanner } from "../../materialization/plan/stored_tables";
 import { modelReadsOf } from "../../inputs/model_reads";
@@ -1213,6 +1214,7 @@ query: q is wh.table('shop.orders') -> { select: id }`;
                const { _modelDef } = await new Runtime({
                   urlReader: files.urlReader,
                   connections,
+                  cacheManager: new FileImports({ connections }),
                })
                   .loadModel(compileURL(file))
                   .getModel();

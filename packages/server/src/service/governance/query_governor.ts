@@ -20,6 +20,7 @@ import {
    fullModelIndex,
    type FullModelIndex,
 } from "./surface_view";
+import { fileKey } from "../core/overlay_key";
 import type { QueryBoundaryPolicy } from "../model/model_policy";
 import {
    GivenValue,
@@ -2725,6 +2726,8 @@ export class QueryGovernor {
             if (url) urls.add(url);
          }
       }
+      // The model writes an import's URL decoded, and a location's as it is read.
+      for (const url of [...urls]) urls.add(fileKey(url));
       this.authorUrlsMemo = urls;
       return urls;
    }

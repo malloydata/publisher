@@ -28,7 +28,7 @@ contract design of the same release; [part 15](#15-where-this-meets-the-contract
 > save never compiles.
 >
 > A start makes every save that is missing, then reports ready. After ready, only content that is new to the
-> server compiles: two jobs at once at most, each on a worker.
+> server compiles: `packageLoad.jobsAfterReady` jobs at once at most, two by default, each on a worker.
 
 A "compiled model" is what Malloy makes of one text. For example, `orders.malloy` gives one. The same file rewritten
 to read a stored table gives another.
@@ -196,8 +196,8 @@ author's SQL gets its schema, all files of the version compile again.
 | **Records** | one for each version, always                                                                                                                                | main thread, from rows and version files |
 | **Start**   | make what is missing, bind, report ready                                                                                                                    |                                          |
 
-**There is one kind of worker, the load worker.** It compiles: two jobs at once at most after ready, and as many as
-`packageLoad.workers` says before it, and never more than that after it. That is one by default, and there is no formula. The publishes that a start makes from the
+**There is one kind of worker, the load worker.** It compiles: as many jobs at once as `packageLoad.workers` says before
+ready, and after it the smaller of that and `packageLoad.jobsAfterReady`. The first is one by default and the second two, and there is no formula. The publishes that a start makes from the
 config file honour the setting for their compiles too. In 0.30.0 they go one after another.
 
 **A save is read on the main thread, in steps,** and other requests get their turn after each step. Reads never use the load

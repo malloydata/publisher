@@ -11,6 +11,7 @@ import {
    diskFile,
    inCompileFolder,
    inPackageFolder,
+   spelledAsImported,
    valueInPackageFolder,
 } from "./compile_root";
 
@@ -98,6 +99,23 @@ describe("the compile folder", () => {
       // A number before a URL that is not its length stays.
       const line = `3:${compileURL("m.malloy").href}`;
       expect(inPackageFolder(line, folder)).toBe(`3:${href("m.malloy")}`);
+   });
+
+   it("is spelled as an import for a stored key, its own model's as it is", () => {
+      const own = compileURL("a é.malloy").href;
+      expect(spelledAsImported(`orders@${own}`, "a é.malloy")).toBe(
+         `orders@${own}`,
+      );
+      expect(spelledAsImported(`orders@${own}`, "m.malloy")).toBe(
+         `orders@${decodeURI(own)}`,
+      );
+      const given = (url: string) => `given/1:G,${url.length}:${url}`;
+      expect(spelledAsImported(given(own), "m.malloy")).toBe(
+         given(decodeURI(own)),
+      );
+      expect(spelledAsImported("a like '%20'", "m.malloy")).toBe(
+         "a like '%20'",
+      );
    });
 
    it("turns back a value's strings and keys, and leaves the value as it is", () => {

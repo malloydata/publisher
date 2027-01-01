@@ -14,8 +14,7 @@
  */
 
 import {
-   CacheManager,
-   InMemoryModelCache,
+   type CacheManager,
    Malloy,
    Runtime,
    type Connection,
@@ -34,6 +33,7 @@ import { COMPILE_ROOT, compileFile } from "../../core/compile_root";
 import { logger } from "../../../logger";
 import { errMessage, importOutsidePackageProblem } from "../../../utils";
 import { withheldFatalMessage } from "../../../duckdb_fatal";
+import { FileImports } from "../../model/file_imports";
 import { importReadOrder } from "../../model/import_order";
 import { modelDefOfModel } from "../../model/ir/compiled_model";
 import {
@@ -742,7 +742,7 @@ class Maker {
                written.get(overlayKey(url)) ?? readURL(url),
          },
          connections,
-         cacheManager: new SavedImports(own, async (url) =>
+         cacheManager: new SavedImports({ connections }, own, async (url) =>
             (await this.readsOneOf(written, url))
                ? undefined
                : this.savedImport(url),
@@ -776,9 +776,11 @@ class Maker {
    /** The saved model of the import at `url`. Undefined: Malloy compiles its text. */
    private async savedImport(url: string): Promise<ModelDef | undefined> {
       const path = this.files.pathOf(new URL(url));
-      // Malloy asks by the decoded URL. Where that is another spelling, the
-      // saved model names its file in a way its importers do not.
-      if (path === undefined || this.files.urlOf(path).href !== url) {
+      // An import can name a package's file by a folder outside the compile's: the reader refuses it.
+      if (
+         path === undefined ||
+         this.files.urlOf(path).href !== overlayKey(url)
+      ) {
          return undefined;
       }
       const key = await this.keys.ofFile(path);
@@ -838,23 +840,22 @@ async function modelOf(
 }
 
 /** Hands a compile the saved models of its imports, never its own, and keeps nothing. */
-class SavedImports extends CacheManager {
+class SavedImports extends FileImports {
    constructor(
+      over: FileImports["over"],
       private readonly own: string | undefined,
       private readonly modelOf: (url: string) => Promise<ModelDef | undefined>,
    ) {
-      super(new InMemoryModelCache());
+      super(over);
    }
 
    override async getCachedModelDef(
-      ...[, url]: Parameters<CacheManager["getCachedModelDef"]>
+      ...[reader, url]: Parameters<CacheManager["getCachedModelDef"]>
    ): ReturnType<CacheManager["getCachedModelDef"]> {
       const modelDef = url === this.own ? undefined : await this.modelOf(url);
-      return modelDef && { modelDef, invalidationKeys: {} };
-   }
-
-   override async setCachedModelDef(): Promise<boolean> {
-      return false;
+      return modelDef
+         ? { modelDef, invalidationKeys: {} }
+         : super.getCachedModelDef(reader, url);
    }
 }
 

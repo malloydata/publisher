@@ -553,7 +553,7 @@ export interface LoadPackageResult {
    refreshedSchemaKeys?: string[];
    /**
     * The sha256 of every `file:` text this load's compiles read, failed
-    * compiles' included, by normalized URL (`job_files.ts` `urlKey`). A
+    * compiles' included, by normalized URL (`overlay_key.ts` `fileKey`). A
     * reload keeps a file's last good model only when every file that model
     * read is unchanged since it compiled, so a recompile that fails on an
     * author's edit is never mistaken for one that failed on a dropped table.

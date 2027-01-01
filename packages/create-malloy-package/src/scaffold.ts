@@ -1954,6 +1954,7 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--memory-stuck-readiness-after-ms",
    "--memory-stuck-exit-after-ms",
    "--package-load-workers",
+   "--package-load-jobs-after-ready",
    "--package-load-job-timeout-ms",
    "--package-load-timeout-ms",
    "--package-load-schema-cache-bytes",

@@ -140,6 +140,10 @@ const COMPILE_SITES: Record<
       ["extends", "a saved model over stored tables, for a query"],
    "service/materialization/serve/served_copy_serve.ts#ServedCopyServe.passLoader _loadModelFromModelDef":
       ["extends", "a served copy just compiled"],
+   "service/model/file_imports.ts#FileImports.compiled Malloy.compile": [
+      "compiles",
+      "an import of a file that one of these compiles, which Malloy would compile there",
+   ],
    "service/model/model_runtime.ts#createModelRuntime new Runtime": [
       "compiles",
       "a model file on the main thread",

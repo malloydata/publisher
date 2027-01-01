@@ -3,7 +3,8 @@
 
 /**
  * How many jobs a server's load workers run at once: as many as it has workers until
- * it is ready, and from then on two, whatever is asked of it together.
+ * it is ready, and from then on two, or as many as `packageLoad.jobsAfterReady` says,
+ * whatever is asked of it together.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -32,7 +33,10 @@ describe("the jobs of the load workers", () => {
    const jobsFile = path.join(root.dir, "jobs");
    let server: SpawnedServer | undefined;
 
-   const start = async (config?: unknown): Promise<void> => {
+   const start = async (
+      config?: unknown,
+      env: Record<string, string> = {},
+   ): Promise<void> => {
       server = await spawnServer({
          serverRoot: root.dir,
          preload: path.join(import.meta.dir, "preload", "count_jobs.ts"),
@@ -40,6 +44,7 @@ describe("the jobs of the load workers", () => {
             ...STORED_ENV,
             JOBS_FILE: jobsFile,
             PUBLISHER_PACKAGE_LOAD_WORKERS: String(WORKERS),
+            ...env,
          },
          ...(config ? { config } : {}),
       });
@@ -138,5 +143,13 @@ describe("the jobs of the load workers", () => {
       expect(jobs.length).toBeGreaterThan(NAMES.length);
       expect(jobs.filter((running) => running > 2)).toEqual([]);
       expect(Math.max(...jobs)).toBe(2);
+   }, 300_000);
+
+   it("run as many at once as packageLoad.jobsAfterReady says", async () => {
+      await server!.stop();
+      await start(undefined, { PUBLISHER_PACKAGE_LOAD_JOBS_AFTER_READY: "3" });
+      jobsNow();
+      await publishAll("4.0.0");
+      expect(Math.max(...jobsNow())).toBe(3);
    }, 300_000);
 });

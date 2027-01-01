@@ -20,6 +20,24 @@ export function overlayKey(url: URL | string): string {
    }
 }
 
+/** {@link overlayKey}, or `url` as it is where it is no URL. */
+export function fileKey(url: string): string {
+   try {
+      return overlayKey(url);
+   } catch {
+      return url;
+   }
+}
+
+/**
+ * Whether two URLs name one file. Malloy keeps the URL of the file it compiles as
+ * given and writes that of an import decoded, and `new URL` and `pathToFileURL` escape
+ * different characters (`~`, `[`, `]`), so the texts alone do not say.
+ */
+export function sameFileURL(a: string, b: string): boolean {
+   return a === b || fileKey(a) === fileKey(b);
+}
+
 /** {@link overlayKey} of the file at absolute path `filePath`. */
 export function overlayKeyOfPath(filePath: string): string {
    return pathToFileURL(filePath).href;
