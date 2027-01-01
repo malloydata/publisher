@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { ServiceUnavailableError } from "../../errors";
 import { logger } from "../../logger";
 import * as metrics from "../../package_load_metrics";
-import type { ListingJob } from "./version_listing";
+import { authorSqlVerdictOf, type ListingJob } from "./version_listing";
 import {
    __setPackageLoadPoolForTests,
    PackageLoadPool,
@@ -134,6 +134,62 @@ describe("a version listed on a load worker", () => {
          "describing the compiled package ran past twice packageLoad.jobTimeoutMs",
       );
       expect(error.message).not.toContain("compile ran past");
+   });
+
+   it("stops the check of the authors' SQL at the job's limit, and lists the next", async () => {
+      await withPool({ jobTimeoutMs: 50 });
+      const check = spyOn(
+         Package as unknown as { authorSqlVerdict(): Promise<unknown> },
+         "authorSqlVerdict",
+      );
+      try {
+         const error = await failure(Package.listOnWorker(job("asks")));
+         expect(error.name).toBe("PackageLoadTimeoutError");
+         // The signal is the job's own: this caller gave none.
+         expect(
+            await failure(check.mock.results[0]!.value as Promise<unknown>),
+         ).toBe(error);
+         const next = await Package.listOnWorker(job("fine"));
+         expect(next.refusals).toEqual([]);
+      } finally {
+         check.mockRestore();
+      }
+   });
+
+   it("ends at the job's limit after the check was answered, and lists the next", async () => {
+      await withPool({ jobTimeoutMs: 1_000 });
+      const check = spyOn(
+         Package as unknown as { authorSqlVerdict(): Promise<unknown> },
+         "authorSqlVerdict",
+      );
+      try {
+         const listed = failure(Package.listOnWorker(job("asked")));
+         await until(() => check.mock.calls.length === 1);
+         expect(await check.mock.results[0]!.value).toEqual({
+            refusals: "",
+            warned: [],
+         });
+         expect((await listed).name).toBe("PackageLoadTimeoutError");
+         const next = await Package.listOnWorker(job("fine"));
+         expect(next.refusals).toEqual([]);
+      } finally {
+         check.mockRestore();
+      }
+   });
+
+   it("takes only a whole answer to the check of the authors' SQL", () => {
+      const warning = { code: "raw-sql-minus-before-argument", message: "m" };
+      const whole = { refusals: "", warned: [["m.malloy", warning]] };
+      expect(authorSqlVerdictOf(whole)).toEqual(whole as never);
+      for (const answer of [
+         undefined,
+         {},
+         { refusals: [], warned: [] },
+         { refusals: "" },
+         { refusals: "", warned: [["m.malloy"]] },
+      ]) {
+         expect(() => authorSqlVerdictOf(answer)).toThrow("no valid answer");
+      }
    });
 
    it("ends with its signal's reason when that aborts", async () => {
