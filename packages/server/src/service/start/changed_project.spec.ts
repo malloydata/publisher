@@ -14,6 +14,9 @@ import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import { answerTo } from "../../test_helpers/every_query";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
 import { writePackageFiles } from "../../test_helpers/temp_package";
+import { SaveStore } from "../compile/saves/save_store";
+import { VersionFiles } from "../compile/saves/version_file";
+import type { VersionRecord } from "../compile/saves/version_record";
 import { managedSchemas } from "../connections/connection_type";
 import { parsePackageName } from "../core/identity";
 import type { StartingEnvironment } from "../environment/environment";
@@ -102,6 +105,13 @@ async function publish() {
    });
 }
 
+const REFUSED = {
+   refused: {
+      name: "SourceRefusedError",
+      message: expect.stringContaining("leads to another table now"),
+   },
+};
+
 const ask = async () => {
    const { loaded } = (await stand.server.environment
       .getVersionService()!
@@ -127,6 +137,44 @@ it("refuses what reads the table until the project is set back", async () => {
    project = "p";
    expect(await ask()).toMatchObject({ rows: ['{"n":2}'] });
 }, 60_000);
+
+it("makes a lost save again at the place in the contract, under its key, and captures nothing", async () => {
+   await publish();
+   await stand.restart();
+   const contract = () =>
+      stand.server.store.getWholeVersionContract!(...STORED);
+   const before = { contract: await contract(), key: keyHeld() };
+   const save = (key: string) => new SaveStore(stand.directory).get(key);
+
+   project = "q";
+   for (const loseMore of [false, true]) {
+      const { files } = versionHeld();
+      await new SaveStore(stand.directory).delete(files[0]!.key!);
+      // As in an environment that never held the version: it has the contract alone.
+      if (loseMore) {
+         await new VersionFiles(stand.directory).store.delete(keyHeld());
+      }
+      expect(await stand.restart()).toBe(1);
+      expect(await ask()).toMatchObject(REFUSED);
+      expect(keyHeld()).toBe(before.key);
+      expect((await save(files[0]!.key!)).found).toBe(true);
+      expect(await contract()).toEqual(before.contract);
+   }
+
+   project = "p";
+   expect(await ask()).toMatchObject({ rows: ['{"n":2}'] });
+}, 60_000);
+
+const versionHeld = () => {
+   const [version] = stand.held.all();
+   if (version?.state !== "loaded") throw new Error(JSON.stringify(version));
+   return (version.record as VersionRecord).current.compiled!.version;
+};
+const keyHeld = () => {
+   const [version] = stand.held.all();
+   if (version?.state !== "loaded") throw new Error(JSON.stringify(version));
+   return (version.record as VersionRecord).current.compiled!.key;
+};
 
 /**
  * Serves `files` as a package with no version, over `d.users` of 2 rows in `p`, and of 5
@@ -220,13 +268,6 @@ async function servedWithNoVersion(
       },
    };
 }
-
-const REFUSED = {
-   refused: {
-      name: "SourceRefusedError",
-      message: expect.stringContaining("leads to another table now"),
-   },
-};
 
 it("refuses it in a package with no version, until the project is set back or the package is reloaded", async () => {
    const { ask, told, reload, restore } = await servedWithNoVersion({

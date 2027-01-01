@@ -4099,12 +4099,6 @@ export class Package implements LoadGatedPackage {
       | undefined {
       const name =
          planned.sourceName ?? planned.runTargetSource ?? planned.queryName;
-      // A plan that was made since an edit reads where the names lead now.
-      const elsewhere = this.permits?.refusalOfPlan(
-         this.lackingInputs(planned) ?? [],
-         name,
-      );
-      if (elsewhere) return elsewhere;
       const unread = this.extractInputRefusal(name, planned);
       if (unread) return unread;
       if (planned.refusal?.undecided) {
@@ -4155,7 +4149,6 @@ export class Package implements LoadGatedPackage {
                   isStored: (_, handle) =>
                      compiled?.tables?.has(handle) === true,
                   readsWhole: true,
-                  isCompiledAgain: compiled !== undefined,
                   writesTo: {
                      connectionName: planned.connection,
                      table: planned.target,

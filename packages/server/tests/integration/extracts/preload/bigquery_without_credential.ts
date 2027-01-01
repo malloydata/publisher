@@ -9,4 +9,4 @@
 
 import { askedWithoutCredential } from "../../../../src/test_helpers/bigquery_over_http";
 
-askedWithoutCredential();
+askedWithoutCredential(process.env.BIGQUERY_EMULATOR_HOST!);

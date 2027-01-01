@@ -121,8 +121,6 @@ interface QueryToPermit extends ToPermit {
 interface BuildToPermit extends ToPermit {
    /** Where an extract writes: a connection that the step reads nothing of, maybe. */
    writesTo?: Written;
-   /** What is built was compiled since the version was: {@link ConnectionFit.misfit}. */
-   isCompiledAgain?: boolean;
    forms: Parameters<typeof readsOfBuild>[0];
 }
 
@@ -212,7 +210,6 @@ export class LiveChecks {
       { reached, inputs }: Pick<LiveReads, "reached" | "inputs">,
       isStored: ToPermit["isStored"],
       writesTo?: BuildToPermit["writesTo"],
-      isCompiledAgain = false,
    ): { input: VersionInput; finding: Finding } | "waiting" | undefined {
       const found = this.fit.misfit(environmentId, compiledFor, {
          reached,
@@ -221,7 +218,6 @@ export class LiveChecks {
          ),
          isStored,
          writesTo,
-         isCompiledAgain,
       });
       if (typeof found !== "object") return found;
       const { connectionName, handle, finding } = found;
@@ -250,30 +246,6 @@ export class LiveChecks {
       const broken = this.wereBroken.get(key) ?? new Set();
       broken.add(inputKey(input.connectionName, input.handle));
       this.wereBroken.set(key, broken);
-   }
-
-   /**
-    * Why nothing may be built that reads `relations` (by `inputKey`), which a plan names
-    * and the contract does not hold: a name of the version leads there since an edit.
-    */
-   misfitOfPlan(
-      version: VersionKey,
-      relations: readonly string[],
-   ): { kind: "input"; input: VersionInput; finding: Finding } | undefined {
-      const contract = this.held.of(version);
-      if (!contract || relations.length === 0) return undefined;
-      const found = this.misfit(
-         version,
-         this.compiledFor.get(versionKeyOf(version)),
-         contract,
-         { reached: new Set(relations), inputs: [] },
-         () => false,
-         undefined,
-         true,
-      );
-      return typeof found === "object"
-         ? { kind: "input", ...found }
-         : undefined;
    }
 
    /**
@@ -445,8 +417,7 @@ export class LiveChecks {
          reportsBreaks,
          asRead,
          writesTo,
-         isCompiledAgain,
-      }: ToPermit & Pick<BuildToPermit, "writesTo" | "isCompiledAgain">,
+      }: ToPermit & Pick<BuildToPermit, "writesTo">,
       runs: boolean,
       readsBy: (
          contract: Parameters<typeof liveReads>[1],
@@ -513,7 +484,6 @@ export class LiveChecks {
                reads,
                isStored,
                writesTo,
-               isCompiledAgain,
             );
             return typeof found === "object"
                ? { kind: "input", ...found }

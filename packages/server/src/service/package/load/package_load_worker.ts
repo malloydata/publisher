@@ -589,7 +589,13 @@ class ProxyConnection {
       );
       const schemas: Record<string, TableSourceDef> = { ...answer.schemas };
       const errors: Record<string, string> = { ...answer.errors };
-      for (const [key, path, { handle, extractTarget }] of held) {
+      for (const [key, path, at] of held) {
+         if ("refused" in at) {
+            if (this.inputs) this.inputs.readPastContract = true;
+            errors[key] = at.refused;
+            continue;
+         }
+         const { handle, extractTarget } = at;
          this.inputs?.noteAnsweredAt(this.name, handle, path, extractTarget);
          const stored = contract.answerTable(
             this.name,

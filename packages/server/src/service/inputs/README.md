@@ -272,7 +272,11 @@ passes or a host's record says so.
   on transient failures; [`contract_schemas.ts`](./contract_schemas.ts)
   (`ContractSchemas`) answers a compile's schema fetches from the stored
   contract, only for exactly the read asked for, so a served version
-  compiles as it did at capture.
+  compiles as it did at capture. It finds a table by the name asked for, at the
+  place that the version file records, or else that the settings say
+  (`where_read.ts`), or else one that the contract has. It trusts the
+  contract there, so no lookup may go without the check of `asked_names.ts`,
+  which every query and build asks.
 - **Check:** [`binding_check.ts`](./binding_check.ts) compares an inferred
   contract column by column with the live schema, read past the schema
   cache without writing it

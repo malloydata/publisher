@@ -55,7 +55,6 @@ export interface VersionPermitsParts
       LiveChecks,
       | "permit"
       | "permitToBuild"
-      | "misfitOfPlan"
       | "noteRejected"
       | "check"
       | "standing"
@@ -95,8 +94,6 @@ interface Asker {
    readsWhole?: boolean;
    /** Where an extract writes. */
    writesTo?: Parameters<LiveChecks["permitToBuild"]>[0]["writesTo"];
-   /** What is built is a run's own compile, by the settings of now. */
-   isCompiledAgain?: boolean;
 }
 
 export class VersionPermits {
@@ -241,14 +238,7 @@ export class VersionPermits {
     */
    async refusalToBuild(
       forms: Parameters<LiveChecks["permitToBuild"]>[0]["forms"],
-      {
-         sourceName,
-         modelPath,
-         isStored,
-         readsWhole,
-         writesTo,
-         isCompiledAgain,
-      }: Asker,
+      { sourceName, modelPath, isStored, readsWhole, writesTo }: Asker,
    ): Promise<SourceRefusedError | InputCheckPendingError | undefined> {
       const answer = await this.parts.checks.permitToBuild({
          ...this.asked(modelPath, forms.written, isStored),
@@ -257,7 +247,6 @@ export class VersionPermits {
             : this.asReadBy(forms.written, modelPath),
          forms,
          writesTo,
-         isCompiledAgain,
       });
       if ("permit" in answer) return undefined;
       if ("waiting" in answer) {
@@ -270,24 +259,6 @@ export class VersionPermits {
          undefined,
          false,
          "input" in refused ? refused.input.contract : undefined,
-      );
-   }
-
-   /** As {@link refusalToBuild}, by what a plan reads that the contract does not hold (`LiveChecks.misfitOfPlan`). */
-   refusalOfPlan(
-      relations: readonly string[],
-      sourceName: string,
-   ): SourceRefusedError | undefined {
-      const { checks, version } = this.parts;
-      const refused = checks.misfitOfPlan(version, relations);
-      // No source of a model is asked for: the finding names none of its fields.
-      const unread = { query: undefined, contents: {}, givens: undefined };
-      return (
-         refused &&
-         new SourceRefusedError(
-            sourceName,
-            this.finding(refused, unread, sourceName),
-         )
       );
    }
 

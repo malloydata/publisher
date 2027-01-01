@@ -406,6 +406,7 @@ export class Capture {
          const answer = <S extends TableSourceDef | SQLSourceDef>(
             kind: "table" | "sql",
             asked: string,
+            unread?: { refused: string; unfinished?: true },
          ) =>
             this.#answer<S>(
                connection,
@@ -418,11 +419,15 @@ export class Capture {
                           : BECAME_ANOTHER_KIND,
                        unfinished: true,
                     }
-                  : undefined,
+                  : unread,
             );
          return {
-            table: (path) =>
-               held?.table(path) ?? answer<TableSourceDef>("table", path),
+            table: (path) => {
+               const found = held?.table(path);
+               return found && !("unfinished" in found)
+                  ? found
+                  : answer<TableSourceDef>("table", path, found);
+            },
             sql: async (text) =>
                (await held?.sql(text)) ?? answer<SQLSourceDef>("sql", text),
          };

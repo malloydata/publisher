@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A save is lost, and what the version is made from gives another key now: its contract
- * holds the table under two projects, and the connection is configured for the other one.
+ * A save is lost, and what the version is made from gives another key now: it has another
+ * contract, which holds the table in the other project, as the connection reads it since.
  * The version is made again once, and from then on it is found under its new key.
  */
 
@@ -73,28 +73,34 @@ async function seedProjects({ server: { warehouse } }: HeldServer) {
    }
 }
 
-/** `contract`, of the one table that was read, with that table under both projects. */
-function underBoth<C extends Pick<VersionContract, "inputs">>(contract: C): C {
-   const [users, ...rest] = contract.inputs;
-   expect(rest).toEqual([]);
-   const under = (name: string) => {
+/** `contract`, of the one table that was read, with that table under each of `projects`. */
+function under<C extends Pick<VersionContract, "inputs">>(
+   projects: readonly string[],
+   contract: C,
+): C {
+   const [users] = contract.inputs;
+   const at = (name: string) => {
       const handle = `${name}.d.users`;
       const schema = { ...(users!.schema as object), tablePath: handle };
       return { ...users!, handle, schema };
    };
-   return { ...contract, inputs: [under("p"), under("q")] };
+   return { ...contract, inputs: projects.map(at) };
 }
 
-async function publishUnderTwoProjects(to: HeldServer) {
+async function publish(to: HeldServer, projects = ["p"]) {
    await seedProjects(to);
-   const { server } = to;
-   await server.publish(FILES);
+   await to.server.publish(FILES);
+   await holdUnder(projects, to);
+}
+
+/** Gives the version another contract, which holds the table under `projects`. */
+async function holdUnder(projects: readonly string[], { server }: HeldServer) {
    const contract = await server.contract();
    const { contentHash } = (await rowOf(server))!;
    await server.store.deleteVersionContract(...STORED);
    await server.store.putCapturedVersionContract(...STORED, {
       contentHash,
-      contract: JSON.stringify(underBoth(contract)),
+      contract: JSON.stringify(under(projects, contract)),
    });
 }
 
@@ -118,9 +124,13 @@ async function publishInPart(to: HeldServer) {
          (staged) => fs.promises.cp(source, staged, { recursive: true }),
          { sourceLocation: source, promotion: "on-publish", accepted: true },
       );
+   await holdPartUnder("p", to);
+}
+
+async function holdPartUnder(at: string, { server }: HeldServer) {
    const { store } = server;
    const requests = JSON.parse((await store.getCaptureRequests!(...STORED))!);
-   requests.part.contract = underBoth(requests.part.contract);
+   requests.part.contract = under([at], requests.part.contract);
    const { contentHash } = (await rowOf(server))!;
    expect(
       await store.putCaptureRequests!(
@@ -156,15 +166,30 @@ const lose = ({ directory }: HeldServer, key: string) =>
 const hasSave = async ({ directory }: HeldServer, key: string) =>
    (await new SaveStore(directory).get(key)).found;
 
+it("makes a lost save again under its key, where the contract holds the table under two projects", async () => {
+   await publish(stand, ["p", "q"]);
+   await stand.restart();
+   const before = held(stand);
+
+   project = "q";
+   await lose(stand, before.save);
+   expect(await stand.restart()).toBe(1);
+   expect(held(stand)).toEqual(before);
+   expect(await hasSave(stand, before.save)).toBe(true);
+   // At the place that was recorded (that the name leads elsewhere is not asked here).
+   expect(await rows(stand)).toMatchObject({ rows: ['{"n":2}'] });
+}, 60_000);
+
 describe("a lost save that gets another key", () => {
    it("is made once by a start, and found by the next ones", async () => {
-      await publishUnderTwoProjects(stand);
+      await publish(stand);
       expect(await stand.restart()).toBe(1);
       expect(await stand.restart()).toBe(0);
       expect(await rows(stand)).toMatchObject({ rows: ['{"n":2}'] });
       const before = held(stand);
 
       project = "q";
+      await holdUnder(["q"], stand);
       await lose(stand, before.save);
       expect(await stand.restart()).toBe(1);
       const after = held(stand);
@@ -183,6 +208,7 @@ describe("a lost save that gets another key", () => {
       const before = held(stand);
 
       project = "q";
+      await holdPartUnder("q", stand);
       await lose(stand, before.save);
       expect(await stand.restart()).toBe(1);
       const after = held(stand);
@@ -206,10 +232,11 @@ describe("a lost save that gets another key", () => {
    }, 60_000);
 
    it("is not made under the old key by a query, which is told to try again until the version is loaded anew", async () => {
-      await publishUnderTwoProjects(stand);
+      await publish(stand);
       await stand.restart();
       const before = held(stand);
       project = "q";
+      await holdUnder(["q"], stand);
       await lose(stand, before.save);
 
       const asked = [rows(stand), rows(stand)];
@@ -231,7 +258,7 @@ describe("a lost save that gets another key", () => {
          isNameUnchecked: true,
       });
       try {
-         await publishUnderTwoProjects(other);
+         await publish(other);
          expect(await other.restart()).toBe(1);
          expect(held(other)).toEqual(before);
          expect(await rows(other)).toMatchObject({ rows: ['{"n":2}'] });
@@ -242,10 +269,11 @@ describe("a lost save that gets another key", () => {
    }, 60_000);
 
    it("is made no second time by a query where the version could not be loaded anew, and is loaded by a later round", async () => {
-      await publishUnderTwoProjects(stand);
+      await publish(stand);
       await stand.restart();
       const before = held(stand);
       project = "q";
+      await holdUnder(["q"], stand);
       await lose(stand, before.save);
       isStoreDown = true;
       const ask = async () =>
@@ -279,9 +307,10 @@ describe("a lost save that gets another key", () => {
    ] as const)(
       "%s",
       async (_, why, loads) => {
-         await publishUnderTwoProjects(stand);
+         await publish(stand);
          await stand.restart();
          project = "q";
+         await holdUnder(["q"], stand);
          await lose(stand, held(stand).save);
          const prepare = spyOn(stand.held, "prepare").mockRejectedValue(
             new NotMadeError("It cannot be.", {

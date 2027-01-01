@@ -27,7 +27,11 @@ import {
    extractAddressesOf,
 } from "../extracts/extract_binding";
 import type { VersionContract } from "./contract";
-import { ContractSchemas, type ConnectionReads } from "./contract_schemas";
+import {
+   ContractSchemas,
+   type ConnectionReads,
+   type ReadAt,
+} from "./contract_schemas";
 import { withSchemaReads } from "./schema_reader";
 import { type HeldSchemas, type OnMiss, schemaAnswers } from "./schema_source";
 
@@ -94,8 +98,10 @@ interface HeldByContract extends HeldSchemas {
  */
 export function heldByContract(
    contract: VersionContract,
+   /** As for {@link ContractSchemas}. */
+   readAt?: readonly ReadAt[],
 ): (connection: InfoConnection, bigQueryProject?: string) => HeldByContract {
-   const schemas = new ContractSchemas(contract);
+   const schemas = new ContractSchemas(contract, readAt);
    return (connection, bigQueryProject) => {
       const project =
          bigQueryProject ??
@@ -113,6 +119,9 @@ export function heldByContract(
          text,
          table: (path) => {
             const at = schemas.heldTable(on, path);
+            if (at && "refused" in at) {
+               return { refused: at.refused, unfinished: true };
+            }
             return (
                at &&
                schemas.answerTable(

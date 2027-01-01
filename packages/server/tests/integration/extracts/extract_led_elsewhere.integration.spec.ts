@@ -3,10 +3,9 @@
 
 /**
  * An extract over BigQuery whose connection is edited to lead to another project: a run
- * plans it again, over the table that its name leads to now, and builds nothing of it
- * until the project is set back, whether or not the server refuses on drift.
+ * builds nothing of it until the project is set back, whether or not the server refuses on drift.
  *
- * A server process over a DuckLake catalog in Postgres and a BigQuery on this machine.
+ * A server process over a DuckLake catalog in Postgres and a local stand-in for BigQuery.
  * The destination's schema is left out of the catalog: a run that may build fails there,
  * before it reads BigQuery's rows, which only the real one could give. Opt-in: set
  * PUBLISHER_TEST_POSTGRES_URL to a server the test may create databases on.
@@ -172,6 +171,7 @@ describe.skipIf(!url).each(["true", "false"])(
             },
             env: {
                BIGQUERY_EMULATOR_HOST: bigQuery.host,
+               NO_GCE_CHECK: "true",
                PUBLISHER_REFUSE_ON_DRIFT: refuseOnDrift,
             },
             preload: path.join(

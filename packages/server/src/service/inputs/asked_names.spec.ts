@@ -66,6 +66,17 @@ describe("a version's names against the connections as they are now", () => {
       ).toMatchObject({ asked: "d.t" });
    });
 
+   it("refuses a table that a name was recorded at, where the settings move no name", () => {
+      const names = over(
+         {
+            readAt: [{ connection: "pg", asked: "d.t", held: "other.t" }],
+            dialects: [],
+         },
+         { name: "pg", connectionType: "postgres", dialect: "postgres" },
+      );
+      expect(names.table("pg", "other.t", never)).toMatchObject({ now: "d.t" });
+   });
+
    it("refuses no table where the settings cannot say", () => {
       expect(over(COMPILED, onBigQuery()).table("bq", "p.d.t", never)).toBe(
          "undetermined",

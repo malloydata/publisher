@@ -30,6 +30,13 @@ import {
    type DialectedConnectionType,
 } from "./types/types";
 
+/**
+ * The connection every package gets of its own: an in-memory DuckDB sandbox,
+ * so nothing built in it survives a restart. The name is reserved: a
+ * destination or environment connection may not take it.
+ */
+export const PACKAGE_SANDBOX_CONNECTION = "duckdb";
+
 const recorded = new WeakMap<object, string>();
 /** The remote connection type of each `publisher` proxy ({@link remoteConnectionTypeOf}). */
 const remoteTypes = new WeakMap<object, string>();
@@ -315,13 +322,7 @@ export function underBigQueryProject(
    path: string,
 ): string | undefined {
    const dialect = getDialect("standardsql");
-   const decoded = decodeDottedTablePath(path, {
-      quoteChar: "`",
-      escapeStyle: "backslash",
-      bareIdentRegex: dialect.tablePathBareIdentRegex,
-      dialectName: "BigQuery",
-   });
-   if (!decoded.ok || decoded.segments.length !== 2) return undefined;
+   if (bigQuerySegments(path)?.length !== 2) return undefined;
    // No project holds a backtick, and none can be quoted with one in it.
    if (project.includes("`")) return undefined;
    const bare = dialect.tablePathBareIdentRegex.exec(project);
@@ -330,6 +331,29 @@ export function underBigQueryProject(
          ? project
          : dialect.sqlQuoteIdentifier(project);
    return `${written}.${path}`;
+}
+
+function bigQuerySegments(path: string): string[] | undefined {
+   const decoded = decodeDottedTablePath(path, {
+      quoteChar: "`",
+      escapeStyle: "backslash",
+      bareIdentRegex: getDialect("standardsql").tablePathBareIdentRegex,
+      dialectName: "BigQuery",
+   });
+   return decoded.ok ? decoded.segments.map(({ value }) => value) : undefined;
+}
+
+/** Whether `full` is the table that `path`, a dataset and a table, names in some project. */
+export function isInSomeBigQueryProject(full: string, path: string): boolean {
+   const [dataset, table, ...more] = bigQuerySegments(path) ?? [];
+   const [, ...rest] = bigQuerySegments(full) ?? [];
+   return (
+      table !== undefined &&
+      more.length === 0 &&
+      rest.length === 2 &&
+      rest[0] === dataset &&
+      rest[1] === table
+   );
 }
 
 /**

@@ -32,9 +32,11 @@ import {
 
 /** The schemas held for one connection. Undefined is a miss; `refused` is an answer. */
 export interface HeldSchemas {
-   table(
-      path: string,
-   ): { schema: TableSourceDef } | { refused: string } | undefined;
+   table(path: string):
+      | { schema: TableSourceDef }
+      /** `unfinished`: another setting of the connection may let it answer. */
+      | { refused: string; unfinished?: true }
+      | undefined;
    sql(selectStr: string): HeldText | Promise<HeldText>;
 }
 

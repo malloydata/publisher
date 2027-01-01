@@ -738,9 +738,20 @@ managed connection with a storage destination reads it where it moves to on that
 compiled read names that path, so the contract holds the input under it, and the check reads the
 table again as the model wrote it, so the connection resolves it as the compile did. A column
 dropped or retyped there, or the table dropped, refuses the sources that read it (`SOURCE_REFUSED`,
-with `load-type-field-*` or `load-table-missing`), and its siblings keep serving. Under enforce, such a
-table compiles against the contract's schema, which answers only at the path the connection itself
-reads it at (derived from the connection, never from the contract). A table that is gone from the
+with `load-type-field-*` or `load-table-missing`), and its siblings keep serving. A
+compile finds such a table in the contract by the name that the model writes, at the path where it was
+read, also where a changed setting leads the name elsewhere since: then nothing compiles again and nothing
+is captured, and what reads the table [is refused](#when-a-connection-no-longer-fits-a-version). Where a
+BigQuery connection names no project, the table is the one that the contract holds for the name under a
+project.
+If it holds the name under several, the model file that reads it does not answer, its other sources
+included, until the connection names one of those projects, or a new version is published. On a `publisher` connection, whose settings cannot say where a name
+leads, the table is captured again instead. A contract from before 0.31.0 names one path of each table. Where it holds a BigQuery
+table under another project than the one the connection names, and does not say that the shorter name
+was read there too, that table is taken for the one that was read, and a source that uses the shorter name
+is refused, and with it one that names that table in full. If such a contract holds the table in full under both projects, the source is refused even when
+the project did not change. Publish a new version, whose contract names every path, or set the project back
+if it changed. A table that is gone from the
 destination is refused as missing (`load-table-missing`), not left unchecked. An extract's target, which an extract-bound connection answers at one of its
 extract addresses, is no input: the generation bound to it is read at a fixed
 snapshot, so a later change to its table is not read. What its build reads is checked before it writes
@@ -864,8 +875,8 @@ input that this check cannot read, as when its warehouse does not answer, fails 
 input that only gained columns or widened, a refusal only a host's binding record set, and a break that is
 only reported: with `refuseOnDrift` off, or under [`inputs.policy`](#2-contracts) `host` while the host has
 not named the contract. The last has three exceptions, where a break stops the build all the same: a source
-with an access rule, a connection that became another kind of database, and, for a build of a stored
-table, a table name that leads to another table ([§6](#when-a-connection-no-longer-fits-a-version)). In 0.30.0 this held for one mismatch: a column whose new type is one DuckDB 2.0 itself makes of
+with an access rule, a connection that became another kind of database, and a table name that leads to
+another table ([§6](#when-a-connection-no-longer-fits-a-version)). In 0.30.0 this held for one mismatch: a column whose new type is one DuckDB 2.0 itself makes of
 the type the version was published with (`TIMESTAMP` to `TIMESTAMP WITH TIME ZONE`, `DOUBLE` to
 `HUGEINT`), named in the finding's `detail.retypedByRelease`, and an input still waiting for its
 first check after such an upgrade ([§4](#4-the-binding-check), after each load). From 0.31.0 a build is
@@ -1076,6 +1087,11 @@ There are two ways out.
 
 Stored tables and extracts of the new version are built again where the new connection leads.
 
+**One contract for two environments** (`contractLocation`) fits both only where their connections lead each
+table name to the same table. Where the default project or the storage destination differs, the second
+environment refuses what reads the table, and leaves the contract as it is. Name a contract for each, captured
+there.
+
 **A package with no version** has nothing to publish. Set the connection back, and it answers again
 with no reload. Or change its files as above, and reload it (`?reload=true`, or `reload_package`). Until
 then it is not loaded again by itself, a build of what is refused fails, and `/status` lists it under
@@ -1092,9 +1108,19 @@ access token, say, with what to do.
 **What is not noticed.** Another default schema, database or search path on Postgres, MySQL,
 Snowflake, Databricks, Trino or SQL Server; another database behind the same kind of connection; and
 another credential on a BigQuery connection that names no project, or a BigQuery connection that
-names one since, or no longer does; and a table name inside the text of a `connection.sql()`, which
+names one since; a BigQuery name that is written whole in one pair of backticks
+(`` `dataset.table` ``), of which the contract does not say the project; an edit on the remote server of a
+`publisher` connection that leads a name to another table; and a table name inside the text of a `connection.sql()`, which
 the database resolves. Only the columns are compared there, and a table with the same columns
-answers. For a package with no version, nothing is.
+answers. For a package with no version, nothing is. After such an edit, publish a new
+version, or reload a package that has none.
+
+**One name under two projects.** A contract can hold one BigQuery name, `dataset.table`, under two projects. A server that
+starts without the version's compiled files then reads the name in the project that the connection names now,
+if it is one of the two, and refuses nothing.
+An extract that reads such a name follows an edit of the project once its build plan is made again, also
+where the compiled files are in place: the next build then reads the table there. Publish a new version,
+whose contract holds the name under one project.
 
 ### A contract captured by another release
 
@@ -1103,7 +1129,8 @@ and native type, and a record's members. Since 0.26.0 it also records that relea
 `capturedBy`: `publisher`, the Publisher version, and `malloy`, the Malloy
 version whose connections read the schema. `formatVersion` stays 1. A contract captured before
 0.26.0 has no `capturedBy` and is read, checked and honoured exactly as one that has it; the field
-is informational and never a reason to refuse a contract.
+is informational and never a reason to refuse a contract. It also says whether the contract
+names every path that a table was read by, as one from 0.31.0 on does.
 
 A later release, or a rollback to an earlier 0.26.0 or later one, can read an unchanged table
 with another spelling (a rollback to 0.25.x has none of what follows, and refuses as 0.25.x did): a catalog reader that reports `TIMESTAMP WITH TIME ZONE` where another reported

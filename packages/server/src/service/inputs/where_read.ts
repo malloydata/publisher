@@ -6,19 +6,32 @@
  * Pure: no connection is asked, and no contract.
  */
 
-import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import {
    inOwnCatalog,
+   PACKAGE_SANDBOX_CONNECTION,
    underBigQueryProject,
 } from "../connections/connection_type";
-import { destinationTablePath } from "../materialization/domain/destination_table_path";
-import type { ConnectionReads } from "./contract_schemas";
+import {
+   destinationTablePath,
+   type DestinationMove,
+} from "../materialization/domain/destination_table_path";
 
 /**
  * A connection as a package reads through it. With `movesTo`, as one that is bound for
  * extracts there: another package reads the connection's own tables.
  */
-export type ReadsThrough = Omit<ConnectionReads, "extractAddresses">;
+export interface ReadsThrough {
+   name: string;
+   connectionType?: string;
+   /**
+    * On a BigQuery connection, the project its configuration names for a table
+    * written without one (`bigQueryDefaultProject`). Absent on any other, and
+    * where only the credential says it.
+    */
+   bigQueryProject?: string;
+   /** How it moves an ordinary table to its storage destination, when it does. */
+   movesTo?: DestinationMove;
+}
 
 type Place =
    | { at: string }

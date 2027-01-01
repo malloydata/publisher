@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A BigQuery for specs, on this machine: Google's own client asks it in place of the
+ * A local stand-in for BigQuery, for specs: Google's own client asks it in place of the
  * real one wherever `BIGQUERY_EMULATOR_HOST` is its address. It knows `tables`, each
  * with the one column `id`, describes them, and dry-runs a query over them. A query that
  * is to run is refused: the spec reads in `ran` that it was sent.
@@ -31,13 +31,25 @@ const failed = (status: number, reason: string) =>
       { status },
    );
 
-/** Google's client asks without a credential, for the project `p-0`, until the result is called. */
-export function askedWithoutCredential(): () => void {
+/**
+ * Google's client asks `host` without a credential, for the project `p-0`, until the
+ * result is called. Nor does it look for the machine of a Google cloud.
+ */
+export function askedWithoutCredential(host: string): () => void {
    const google = GoogleAuth.prototype;
    const { authorizeRequest, getProjectId } = google;
    google.authorizeRequest = async (request) => request;
    google.getProjectId = (async () => "p-0") as typeof getProjectId;
-   return () => Object.assign(google, { authorizeRequest, getProjectId });
+   const before = { ...process.env };
+   const names = { BIGQUERY_EMULATOR_HOST: host, NO_GCE_CHECK: "true" };
+   Object.assign(process.env, names);
+   return () => {
+      Object.assign(google, { authorizeRequest, getProjectId });
+      for (const name of Object.keys(names)) {
+         if (before[name] === undefined) delete process.env[name];
+         else process.env[name] = before[name];
+      }
+   };
 }
 
 /** `tables`: as `project.dataset.table`. */
