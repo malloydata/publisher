@@ -62,9 +62,13 @@ source: yq is xq extend { except: c }
 source: yi is xi extend { except: amount }
 source: yd is xd extend { except: amount }
 source: z is yd extend { dimension: twice is id * 2 }
-source: over_rows is rows extend { dimension: twice is c * 2 }
 source: count_halves is per_half -> { aggregate: halves is count() }
 source: y_rows is xd -> { group_by: id }
+`,
+      // Of the sources here, only `over_rows` is made from `sq`.
+      "d.malloy": `import "b.malloy"
+source: ys is x extend { except: amount }
+source: over_rows is rows extend { dimension: twice is c * 2 }
 `,
       "y.malloy": `import { y } from "c.malloy"\n`,
       "renamed.malloy": `import { mine is y } from "c.malloy"\n`,
@@ -81,11 +85,11 @@ source: over is z extend { where: id < 9 }
 `,
       "yi_and_s.malloy": `import { yi } from "c.malloy"\nimport { s } from "a.malloy"\n`,
       "in_place_and_s.malloy": `import { in_place } from "alone.malloy"\nimport { s } from "a.malloy"\n`,
-      "over_rows.malloy": `import { over_rows } from "c.malloy"\n`,
-      "over_rows_and_sq.malloy": `import { over_rows } from "c.malloy"\nimport { sq } from "a.malloy"\n`,
-      // It has a model over the tables, for `y`, that does not read the one of `sq`.
-      "whole.malloy": `import "c.malloy"\n`,
-      "whole_and_sq.malloy": `import "c.malloy"\nimport { sq } from "a.malloy"\n`,
+      "over_rows.malloy": `import { over_rows } from "d.malloy"\n`,
+      "over_rows_and_sq.malloy": `import { over_rows } from "d.malloy"\nimport { sq } from "a.malloy"\n`,
+      // It has a model over the tables, for `ys`, that does not read the one of `sq`.
+      "whole.malloy": `import "d.malloy"\n`,
+      "whole_and_sq.malloy": `import "d.malloy"\nimport { sq } from "a.malloy"\n`,
       "count_halves.malloy": `import { count_halves } from "c.malloy"\n`,
       "count_halves_and_s.malloy": `import { count_halves } from "c.malloy"\nimport { s } from "a.malloy"\n`,
       "q_and_s.malloy": `import { q } from "b.malloy"\nimport { s } from "a.malloy"\n`,
@@ -110,6 +114,7 @@ const QUERIES = {
    eq: "run: eq -> { group_by: amount, m }",
    oeq: "run: oeq -> { group_by: amount, m, k }",
    ooeq: "run: ooeq -> { group_by: amount, m, k2 }",
+   req: "run: req -> { select: m }",
    count_halves_and_s: "run: count_halves -> { select: halves }",
 };
 /** In their files nothing leads to the table: each needs the stored source beside it. */
@@ -120,7 +125,6 @@ const ALONE = {
    over_rows: "run: over_rows -> { select: twice }",
    whole: "run: over_rows -> { select: twice }",
    count_halves: "run: count_halves -> { select: halves }",
-   req: "run: req -> { select: m }",
 };
 
 const TABLES = {

@@ -386,7 +386,9 @@ source: over is refused extend { dimension: over_id is id }
 
 describe("the warning", () => {
    const told = ({ message }: { message?: string }) =>
-      [...message!.matchAll(/`([^`]+)`/g)].slice(1).map(([, name]) => name);
+      [...message!.split(" written over ")[0]!.matchAll(/`([^`]+)`/g)]
+         .slice(1)
+         .map(([, name]) => name);
    const warningsOf = (fallback: Fallback) =>
       made[fallback].storedTables.warnings.filter(
          ({ code }) => code === REFUSE_THROUGH_FILES_CODE,
