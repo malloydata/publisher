@@ -13,8 +13,13 @@ import { withSpan } from "../../telemetry";
 import { isRuntimeGivenError } from "../governance/givens";
 import {
    EMPTY_BUILD_MANIFEST,
+   Malloy as MalloyRun,
    MalloyError,
+   type Connection,
+   type LookupConnection,
+   type PreparedResult,
    type QueryMaterializer,
+   type RunSQLOptions,
    type Result,
 } from "@malloydata/malloy";
 import {
@@ -182,6 +187,41 @@ export async function compiledSQL(
    return shown(prepared);
 }
 
+/**
+ * SPIKE for the 0.35.0 brief (docs/plans/0.35.0-brief.md, "Before the plan"):
+ * Malloy compiled `prepared`, and Publisher runs its SQL. Malloy's own
+ * `run()` looks the connection up and calls its `runSQL` with the compiled
+ * text. Here Publisher looks the connection up and hands Malloy a connection
+ * that runs one text, the one `prepared` compiled to, once. Malloy only wraps
+ * the rows in its `Result`.
+ */
+async function runCompiled(
+   connections: LookupConnection<Connection>,
+   prepared: PreparedResult,
+   options: RunSQLOptions,
+): Promise<Result> {
+   const target = await connections.lookupConnection(prepared.connectionName);
+   let ran = false;
+   const once = {
+      runSQL(sql: string, runOptions?: RunSQLOptions) {
+         if (ran || sql !== prepared.sql) {
+            throw new Error(
+               "Internal error: a compiled statement runs once, as compiled.",
+            );
+         }
+         ran = true;
+         // Malloy passes the options it was given, which carry the row limit.
+         // eslint-disable-next-line no-restricted-syntax
+         return target.runSQL(sql, runOptions);
+      },
+   };
+   return MalloyRun.run({
+      connection: once as unknown as Connection,
+      preparedResult: prepared,
+      options,
+   });
+}
+
 /** {@link prepareAndRun}'s body, on the runnable behind the brand. */
 async function prepareAndRunUntraced(
    runnable: QueryMaterializer,
@@ -230,12 +270,22 @@ async function prepareAndRunUntraced(
    const execute = () => {
       // Inside the run's timing, so each hold it takes is measured as it ends.
       ticket?.watch();
-      return runnable.run({
+      // SPIKE: Malloy compiled `prepared` above; Publisher runs its SQL.
+      const runOptions = {
          rowLimit,
-         ...options,
          abortSignal: run.abortSignal,
          queryMetadata,
-      });
+      };
+      const runtime = (
+         runnable as unknown as {
+            runtime?: { connections: LookupConnection<Connection> };
+         }
+      ).runtime;
+      // SPIKE only: a spec's stand-in for a runnable has no Malloy runtime
+      // behind it and models `run()`. Every real runnable has one.
+      if (runtime === undefined)
+         return runnable.run({ ...options, ...runOptions });
+      return runCompiled(runtime.connections, prepared, runOptions);
    };
    try {
       let result: Result;
