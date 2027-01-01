@@ -90,6 +90,11 @@ type OpenedVariant = CompiledVariant & {
 export const UNREAD_DETAIL =
    "the model that reads its stored result could not be loaded; the next query tries again";
 
+/** A saved model is not of what is bound. Its message names no source, so a log may carry it. */
+export class SavedCopyMismatchError extends Error {
+   override name = "SavedCopyMismatchError";
+}
+
 /** What a saved model is opened with: the package's folder and its connections. */
 interface OpenedOver {
    packagePath: string;
@@ -158,7 +163,9 @@ export function servedCopyOf(
    const bound = (handle: string): Binding => {
       const binding = byHandle.get(handle);
       if (!binding) {
-         throw new Error("A saved model reads a table that is not bound.");
+         throw new SavedCopyMismatchError(
+            "A saved model reads a table that is not bound.",
+         );
       }
       return binding;
    };
@@ -209,14 +216,15 @@ function readAs(
    builtZones: Compiled["builtZones"],
    authorIDOf: (id: string) => string,
 ): Binding[] {
+   const ofCopy = new Set(handles);
    const read = bindings.filter(
       ({ virtualHandle, sourceIDs = [] }) =>
-         handles.includes(virtualHandle) &&
+         ofCopy.has(virtualHandle) &&
          sourceIDs.some((id) => builtZones?.has(authorIDOf(id))),
    );
    const found = read.map(({ virtualHandle }) => virtualHandle).sort();
    if (found.join() !== [...handles].sort().join()) {
-      throw new Error(
+      throw new SavedCopyMismatchError(
          "A saved model and what is bound do not agree on the sources that read a table.",
       );
    }

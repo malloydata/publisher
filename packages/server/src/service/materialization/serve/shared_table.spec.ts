@@ -217,4 +217,31 @@ describe("sources that share one table", () => {
          warn.mockRestore();
       }
    });
+
+   it("is logged by its code alone where the save cannot be read for another reason", async () => {
+      const warn = spyOn(logger, "warn");
+      const form = spyOn(served.models, "form").mockRejectedValue(
+         Object.assign(new Error("near 'a value of a row'"), { code: "EIO" }),
+      );
+      try {
+         const model = await served.model("other.malloy");
+         await ask("other.malloy", "gamma", model);
+         const calls = warn.mock.calls as unknown as [string, object][];
+         const said = calls.filter(([text]) =>
+            text.startsWith("The saved model over the"),
+         );
+         expect(said).toHaveLength(1);
+         expect(said[0][0]).toEndWith(
+            "its materialized sources are not answered from their tables",
+         );
+         expect(said[0][1]).toMatchObject({
+            modelPath: "other.malloy",
+            reason: "EIO",
+         });
+         expect(JSON.stringify(calls)).not.toContain("a value of a row");
+      } finally {
+         form.mockRestore();
+         warn.mockRestore();
+      }
+   });
 });

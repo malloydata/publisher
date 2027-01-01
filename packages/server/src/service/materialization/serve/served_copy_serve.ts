@@ -112,7 +112,12 @@ import {
    storedMalloyType,
    TIMEFRAMES,
 } from "./served_copy";
-import { savedCopyOf, servedCopyOf, type SavedServedCopy } from "./saved_copy";
+import {
+   SavedCopyMismatchError,
+   savedCopyOf,
+   servedCopyOf,
+   type SavedServedCopy,
+} from "./saved_copy";
 import { type CopyReport, reportOf, rerootedIn } from "./copy_report";
 import { failingReroots, rerootKey } from "./served_copy_containment";
 import { logger } from "../../../logger";
@@ -1397,7 +1402,11 @@ export class ServedCopyServe {
             }
             return copy;
          } catch (error) {
-            this.logCopyUnread(errMessage(error));
+            this.logCopyUnread(
+               error instanceof SavedCopyMismatchError
+                  ? error.message
+                  : errorCodeOf(error),
+            );
             // The next query reads again what could not be read.
             return {
                ...lanes,
@@ -2624,13 +2633,13 @@ export class ServedCopyServe {
       return { materializer, servedDef, servedRuntime };
    }
 
-   /** The saved copy is not used, so none of the model's stored tables answers. */
+   /** Says once, for each reason, that the saved copy is not used. */
    private logCopyUnread(reason: string): void {
       if (this.saidUnread === reason) return;
       this.saidUnread = reason;
       const versionId = this.host.versionId?.();
       logger.warn(
-         "The saved model over the stored tables could not be used; no stored table answers its sources",
+         "The saved model over the stored tables could not be used; its materialized sources are not answered from their tables",
          {
             modelPath: this.host.modelPath(),
             ...(this.host.packageName && {
