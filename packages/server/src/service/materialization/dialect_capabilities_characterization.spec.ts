@@ -558,7 +558,8 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
       unknown_dialect: null,
    },
    databaseCastDecimal: {
-      duckdb: null,
+      // DuckLake's copy of a HUGEINT sum, read back as one (#3575).
+      duckdb: "HUGEINT",
       postgres: null,
       standardsql: null,
       snowflake: "decimal(38,0)",

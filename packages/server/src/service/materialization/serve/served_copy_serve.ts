@@ -1641,7 +1641,10 @@ export class ServedCopyServe {
          readSourceClassifications(def.fields as IrField[] | undefined),
          read.lane,
          (field, column) =>
-            bigIntegerReadOf(field, column, bigIntegerOptionsOf(def, binding)),
+            bigIntegerReadOf(field, column, {
+               ...bigIntegerOptionsOf(def, binding),
+               inRecord: true,
+            }),
          // The leaf's key check, as the build that wrote the table
          // recorded it in its contract (`pairLeafKeyChecksOf`), read only
          // while it checked the key the leaf declares now: nothing

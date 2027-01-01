@@ -331,6 +331,17 @@ describe.skipIf(!url)("Postgres conformance", () => {
       expect(CAN.castsToIntegerType).toBe(true);
    });
 
+   it("bigIntegerSumType: a sum of BIGINTs is numeric, and stays numeric with a bigint zero added", async () => {
+      const [row] = await rows(
+         `SELECT pg_typeof(s)::text AS t, pg_typeof(s + 0::bigint)::text AS r, (s + 0::bigint)::text AS v FROM (SELECT sum(v) AS s FROM (VALUES (9223372036854775807::bigint), (9223372036854775807::bigint)) AS x(v)) AS y`,
+      );
+      expect(row).toEqual({
+         t: CAN.bigIntegerSumType,
+         r: CAN.bigIntegerSumType,
+         v: "18446744073709551614",
+      });
+   });
+
    it("leafBudget: an identifier past 63 bytes is truncated, so a leaf has 63 less the build's 13", async () => {
       const long = "x".repeat(70);
       await run(`CREATE TABLE ${t(long)} AS SELECT 1 AS v`);

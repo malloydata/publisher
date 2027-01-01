@@ -137,6 +137,20 @@ export interface Capabilities {
     */
    onlyBigIntegerType: string | undefined;
    /**
+    * The type its tables hold a sum of BIGINTs in, with every digit, where
+    * Malloy reads that type as a float (Postgres's `numeric`; in DuckLake the
+    * `DECIMAL(38,0)` a build writes for a `HUGEINT`): a column of it is read
+    * as a big integer where live's field is one. Undefined: Malloy reads the
+    * type of such a sum as a `bigint` number, or none is known.
+    */
+   bigIntegerSumType: string | undefined;
+   /**
+    * The type a {@link bigIntegerSumType} column is cast to, which holds
+    * every value of it and which Malloy reads as a `bigint` number. Undefined
+    * where no type is both (Postgres): a `bigint` zero is added instead.
+    */
+   bigIntegerSumCast: string | undefined;
+   /**
     * Table names resolve case-insensitively, quoted or not (SQL Server under
     * its default collation). Not MySQL, where it depends on the server's
     * `lower_case_table_names`, which Publisher cannot see.
@@ -386,6 +400,8 @@ const NONE: DialectRow = Object.freeze({
    liveWritesFloat4Shortest: false,
    castsToIntegerType: false,
    onlyBigIntegerType: undefined,
+   bigIntegerSumType: undefined,
+   bigIntegerSumCast: undefined,
    foldsTableNameCase: false,
    decodedTablePath: false,
    utcSessions: false,
@@ -428,6 +444,8 @@ export const CAPABILITIES: Record<DialectName, DialectRow> = {
       tableOwnership: true,
       nestedColumns: true,
       driverKeepsBigIntegers: true,
+      bigIntegerSumType: "DECIMAL(38,0)",
+      bigIntegerSumCast: "HUGEINT",
       castsToIntegerType: true,
       foldsTableNameCase: true,
       decodedTablePath: true,
@@ -463,6 +481,7 @@ export const CAPABILITIES: Record<DialectName, DialectRow> = {
       transactionalSwap: true,
       relationProbe: true,
       tableOwnership: true,
+      bigIntegerSumType: "numeric",
       castsToIntegerType: true,
       liveRoundsBigIntegersMeasured: true,
       liveWritesFloat4Shortest: true,

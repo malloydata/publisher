@@ -46,5 +46,5 @@
    },
    "planChanges": [],
    "written": "aa9533a26da62176a4bb258f2e702b02a56f1de68e5a6e8688448dda6b952d66",
-   "writtenChanges": []
+   "writtenChanges": ["A stored sum of BIGINTs is read as a big integer."]
 }

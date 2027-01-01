@@ -989,11 +989,18 @@ value comes back with every digit and the field keeps live's `bigint` subtype; s
 grouping, filtering and aggregating it all stay served from the table, and a `primary_key:`,
 dimension or measure over it keeps compiling. Because the cast is to exactly the stored type, no
 value is narrowed: a DuckDB `UHUGEINT` past 2^127 − 1 is read as `UHUGEINT`, and SQL Server's
-`decimal(38,0)` as itself. A `count()` or a sum of 32-bit integers is an ordinary integer live too,
+`decimal(38,0)` as itself. A sum of `BIGINT`s can be stored as a type that Malloy reads as a float:
+Postgres stores it as `numeric`, and a build into DuckLake as `DECIMAL(38,0)`. Both hold every digit,
+and since 0.33.0 both are read as a big integer: the `numeric` with a `bigint` zero added, which
+Postgres still computes as `numeric`, and the `DECIMAL(38,0)` through `HUGEINT`. Before, such a
+column was left out, as below. A `numeric` column of an inlined join is still left out. A `count()` or a sum of 32-bit integers is an ordinary integer live too,
 and is not touched. A column no cast reads exactly is left out per query: a query that reads it is
-answered live, every other query still reads the table. That is a column stored as a float, whose
-digits are already gone; a database column whose warehouse type Malloy does not read as a big
-integer, such as the `numeric` Postgres stores a sum of `BIGINT`s as; a MySQL integer column, since
+answered live, every other query still reads the table. Where the model's own text names the column,
+as a measure of an extension does, the copy does not compile without it, and the whole source is left
+out with a `served-copy-not-served` warning: it is answered live, or refused under
+`freshness.fallback="refuse"`. Left out is a column stored as a float, whose
+digits are already gone; a database column of any other warehouse type that Malloy does not read as a big
+integer; a MySQL integer column, since
 MySQL's `CAST` names no integer type; and a database column whose type its build did not record (a
 table built before this, a manifest whose producer does not record it, or an unqualified table name
 the warehouse's `information_schema` finds in more than one schema, where the build cannot tell
@@ -1003,7 +1010,7 @@ serves. Either way the package reports the source as a warning with code
 `database-native-type-missing`, naming its columns and whether each is read as `INT64` or answered
 live; the next full rebuild records the types and clears it. Served never exceeds live where Malloy's dialect says live rounds: on a source whose live answer
 itself rounds such values (Postgres returns its rows through JSON), a database table reads it
-through Postgres's own `bigint` type, on live's own path ([known limitation
+as Postgres's own `bigint` or `numeric`, on live's own path ([known limitation
 12](materialization-v2-plan.md#known-limitations-to-revisit)). Snowflake's `NUMBER(p,0)` keeps every
 digit live as well as served (see "Snowflake: how live reads integers and timestamps" below).
 
@@ -1026,8 +1033,10 @@ cannot tell which it has. A plain DuckDB table keeps every digit. So:
   Such a column is left out at serve (a list or struct holding a big integer has no stored
   declaration, above), and a chained build never stacks on its table, so the rounding is never
   served; only the stored table holds it.
-- A database build on a `ducklake` connection still stores the 128-bit type, which is answered
-  live as above.
+- A column that a database build into a DuckLake catalog computes as a 128-bit integer, such as a
+  sum of `BIGINT`s, is stored as `DECIMAL(38,0)` since 0.27.0, and read back as a big integer since
+  0.33.0 (above). Only a value past 38 digits is still stored as the 128-bit type, and a table built
+  before 0.27.0 holds it until a full rebuild: those are answered live as above.
 
 **Snowflake: how live reads integers and timestamps.** Every Snowflake connection Publisher
 builds, password or key pair, reads its rows so that a live answer equals the served one:
@@ -2574,6 +2583,8 @@ Publisher decides what it may build, refresh and serve on a warehouse by one tab
 | Capability                      | `duckdb`             | `postgres`         | `standardsql` | `snowflake`      | `databricks` | `trino` | `presto` | `mysql` | `sqlserver` |
 | ------------------------------- | -------------------- | ------------------ | ------------- | ---------------- | ------------ | ------- | -------- | ------- | ----------- |
 | `answersInexactLive`            | no                   | **yes**            | no            | no               | no           | no      | no       | no      | no          |
+| `bigIntegerSumCast`             | **`HUGEINT`**        | none               | none          | none             | none         | none    | none     | none    | none        |
+| `bigIntegerSumType`             | **`DECIMAL(38,0)`**  | **`numeric`**      | none          | none             | none         | none    | none     | none    | none        |
 | `binary64Types`                 | **2 types**          | **1 type**         | none          | 6 types?         | none         | none    | none     | none    | none        |
 | `bytewiseStringCompare`         | yes?                 | yes?               | yes?          | yes?             | no           | no      | no       | no      | no          |
 | `caseBlindColumnNames`          | **yes**              | no                 | yes?          | no               | yes?         | yes?    | yes?     | yes?    | yes?        |

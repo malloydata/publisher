@@ -172,7 +172,10 @@ export function leftOutPhrase(
    );
 }
 
-/** {@link leftOutPhrase} for one of the re-root's stored columns. */
+/**
+ * {@link leftOutPhrase} for one of the re-root's stored columns, named with the
+ * type the warehouse holds it in (`BIGNUMERIC`) where its build captured one.
+ */
 export function leftOutPhraseOf(
    subject: RerootSubject,
    c: ServedColumn,
@@ -180,7 +183,7 @@ export function leftOutPhraseOf(
    return leftOutPhrase(
       subject.columnRef(c.name),
       subject.fieldsByName.get(c.name),
-      c.type,
+      nativeTypeLookup(subject.binding.nativeSchema)(c.name) ?? c.type,
    );
 }
 
@@ -422,7 +425,10 @@ export function materializedColumnsOf(
    for (const c of joined.leftOut) leaveOut(c.name, c.why);
    // A joined big-integer field is read through its native type in the
    // record; one no cast reads exactly is left out.
-   const readOptions = bigIntegerOptionsOf(def, binding);
+   const readOptions = {
+      ...bigIntegerOptionsOf(def, binding),
+      inRecord: true,
+   };
    inlinedJoins = joined.joins.flatMap((j) => {
       const fields = joinedFieldsAt(def.fields, [j.join]);
       const fieldOf = (name: string) =>
@@ -456,7 +462,11 @@ export function materializedColumnsOf(
          if (unread.has(c.column)) {
             leaveOut(
                c.name,
-               leftOutPhrase(ref(c.name), fieldOf(c.name), c.type),
+               leftOutPhrase(
+                  ref(c.name),
+                  fieldOf(c.name),
+                  readOptions.nativeTypeOf?.(c.column) ?? c.type,
+               ),
             );
             return [];
          }

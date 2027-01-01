@@ -503,9 +503,9 @@ const HALF_PAST_INT64 = 6000000000000000001n;
  * - DuckDB: a UHUGEINT past 2^127 - 1 is read as UHUGEINT, not HUGEINT.
  * - Postgres: a sum of BIGINTs is stored as `numeric`, which Malloy reads as
  *   a float. Casting it back to BIGINT failed with "bigint out of range" past
- *   2^63; it is now left out, so a query reading it answers live (equal to
- *   live, with live's own representation), and every other query still reads
- *   the table.
+ *   2^63, so it was left out and answered live, until #3575: it is now read
+ *   plus a `bigint` zero, which stays `numeric` in SQL and a `bigint` number
+ *   to Malloy, so the table answers with live's value and representation.
  */
 const narrowingTiers: {
    label: string;
@@ -595,7 +595,7 @@ source: s is pg.table('${schema}.v') -> {
               },
               cases: [
                  {
-                    name: "a query reading the sum answers live, equal to live",
+                    name: "a query reading the sum reads the table, equal to live",
                     malloy: "run: s -> { select: g, tot; order_by: g }",
                     expect: {
                        column: "tot",
@@ -603,7 +603,6 @@ source: s is pg.table('${schema}.v') -> {
                           BigInt(Number(BigInt(v))).toString(),
                        ),
                     },
-                    expectLive: true as const,
                  },
                  {
                     name: "a query not reading it still reads the table",

@@ -74,6 +74,9 @@ const DECIDED: Record<Flag, DialectName[]> = {
       "trino",
    ],
    onlyBigIntegerType: ["standardsql"],
+   // A sum of BIGINTs stored as a type Malloy reads as a float (#3575).
+   bigIntegerSumType: ["duckdb", "postgres"],
+   bigIntegerSumCast: ["duckdb"],
    foldsTableNameCase: ["databricks", "duckdb", "presto", "sqlserver", "trino"],
    utcSessions: ["duckdb"],
    naiveWatermarkExact: [

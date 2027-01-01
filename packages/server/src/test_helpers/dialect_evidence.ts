@@ -51,6 +51,8 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    liveWritesFloat4Shortest: false,
    castsToIntegerType: false,
    onlyBigIntegerType: undefined,
+   bigIntegerSumType: undefined,
+   bigIntegerSumCast: undefined,
    foldsTableNameCase: false,
    decodedTablePath: false,
    utcSessions: false,
@@ -133,6 +135,12 @@ export const EVIDENCE: Readonly<
       driverKeepsBigIntegers: duck(
          "driverKeepsBigIntegers: a BIGINT past 2^53 keeps every digit",
       ),
+      bigIntegerSumType: duck(
+         "bigIntegerSumType: a sum of BIGINTs fits DECIMAL(38,0), and casts back to HUGEINT with every digit",
+      ),
+      bigIntegerSumCast: duck(
+         "bigIntegerSumType: a sum of BIGINTs fits DECIMAL(38,0), and casts back to HUGEINT with every digit",
+      ),
       castsToIntegerType: duck("castsToIntegerType: CAST AS BIGINT"),
       foldsTableNameCase: duck(
          "foldsTableNameCase: a quoted name resolves case-insensitively",
@@ -212,6 +220,9 @@ export const EVIDENCE: Readonly<
       ),
       tableOwnership: pg(
          "tableOwnership: the ownership mark's comment reads back with its location",
+      ),
+      bigIntegerSumType: pg(
+         "bigIntegerSumType: a sum of BIGINTs is numeric, and stays numeric with a bigint zero added",
       ),
       castsToIntegerType: pg("castsToIntegerType: CAST AS BIGINT"),
       leafBudget: pg(
