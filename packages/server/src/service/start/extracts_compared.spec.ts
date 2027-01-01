@@ -23,6 +23,7 @@ import {
    type ExtractBoundConnection,
    extractBinderOf,
 } from "../extracts/extract_binding";
+import { LIVE_CHECK } from "../extracts/extract_live_check";
 import { withModel } from "../package/load_package";
 import { Package } from "../package/package";
 
@@ -160,6 +161,23 @@ it.each([
       (file: VersionFile): VersionFile => ({
          ...file,
          liveCheck: { check: 0, verdicts: file.liveCheck!.verdicts },
+      }),
+   ],
+   [
+      "says that it has verdicts, and has none",
+      (file: VersionFile): VersionFile => ({
+         ...file,
+         liveCheck: { check: LIVE_CHECK } as never,
+      }),
+   ],
+   [
+      "has an empty verdict",
+      (file: VersionFile): VersionFile => ({
+         ...file,
+         liveCheck: {
+            check: LIVE_CHECK,
+            verdicts: [...file.liveCheck!.verdicts, null as never],
+         },
       }),
    ],
 ])(
@@ -317,6 +335,74 @@ it("refuses an extract that reads a joined source's given by its text, and else 
       }
    });
 }, 60_000);
+
+/** `depth` copies, each of the one before, the first of `of`; each has a reader. */
+const copiesOf = (of: string, depth: number) =>
+   Array.from({ length: depth }, (_, i) => {
+      const name = `c${i + 1}_x`;
+      return `#(extract) into="lake.${name}"
+query: ${name} is lake.table('${i ? `c${i}_x` : of}') -> { select: * }
+source: reads_${name} is lake.table('${name}') extend { measure: n is count() }`;
+   })
+      // A reader, and a copy before what it copies: each is asked for first.
+      .reverse()
+      .join("\n");
+
+// One comparison that waits for itself ends at its own limit, which is longer than this.
+const STEP_MS = 25_000;
+
+it.each([
+   ["an extract without columns", 2, "not_there"],
+   ["an extract without columns", 3, "not_there"],
+   ["an extract without columns", 10, "not_there"],
+   ["a sound extract", 2, "id"],
+   ["a sound extract", 3, "id"],
+   ["a sound extract", 10, "id"],
+])(
+   "publishes, loads, runs and starts with copies of %s %i deep, and waits for nothing",
+   async (_name, depth, column) => {
+      const inTime = async <T>(step: () => Promise<T>): Promise<T> => {
+         const since = performance.now();
+         const done = await step();
+         expect(performance.now() - since).toBeLessThan(STEP_MS);
+         return done;
+      };
+      await inTime(() =>
+         publish({
+            "a.malloy": `source: base is origin.table('main.src') -> { select: id }`,
+            "b.malloy": `source: base is origin.table('main.src') -> { select: amount }`,
+            "m.malloy": `import { base } from "a.malloy"
+${copiesOf("first_x", depth)}
+#(extract) into="lake.first_x"
+query: first_x is base -> { select: ${column} }`,
+         }),
+      );
+      expect(compiled().version.files.map(({ state }) => state)).toEqual([
+         "saved",
+         "saved",
+         "saved",
+      ]);
+      const found = await inTime(refusals);
+      const names = Array.from({ length: depth }, (_, i) => `c${i + 1}_x`);
+      const isSound = column === "id";
+      const each = isSound
+         ? undefined
+         : ["extract-invalid", expect.any(String)];
+      expect(found).toEqual(
+         Object.fromEntries(["first_x", ...names].map((name) => [name, each])),
+      );
+      // The catalog of this stand keeps no copy: the run itself is what is timed.
+      await inTime(() => stand.server.build());
+      await inTime(() => stand.restart({ captures: false }));
+      expect(await inTime(refusals)).toEqual(found);
+      // And made again, as at a start that finds no file of the version.
+      const { store } = new VersionFiles(stand.directory);
+      for (const key of (await store.list()).keys()) await store.delete(key);
+      await inTime(() => stand.restart());
+      expect(await inTime(refusals)).toEqual(found);
+   },
+   200_000,
+);
 
 const OWN_SQL = `source: raw is origin.table('main.src')
 #(extract) into="lake.same_x"

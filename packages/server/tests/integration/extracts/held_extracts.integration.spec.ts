@@ -1003,6 +1003,44 @@ source: kept is pg.table('public.own') -> { group_by: id; aggregate: n is count(
       }
    }, 300_000);
 
+   it.each([2, 3, 10])(
+      "builds copies of an extract %i deep in one run, and starts with them",
+      async (depth) => {
+         const name = `deep${depth}`;
+         const at = (i: number) => `${name}_${i}`;
+         const copies = Array.from(
+            { length: depth },
+            (_, i) => `#(extract) into="credible.${at(i + 1)}"
+query: c${i + 1} is credible.table('${at(i)}') -> { select: * }`,
+         );
+         await publish(
+            `source: last is credible.table('${at(depth)}') extend { measure: revenue is amount.sum() }
+${copies.reverse().join("\n")}
+#(extract) into="credible.${at(0)}"
+query: c0 is pg.table('public.own') -> { select: id, amount }`,
+            KEY[1],
+            name,
+         );
+         const since = performance.now();
+         expect(await build(name)).toEqual(
+            Object.fromEntries(
+               Array.from({ length: depth + 1 }, (_, i) => [`c${i}`, "built"]),
+            ),
+         );
+         const answer = () => ask("run: last -> { aggregate: revenue }", name);
+         const expected = {
+            rows: [expect.stringContaining("30")],
+            ...FROM_COPY,
+         };
+         expect(await answer()).toMatchObject(expected);
+         await startAgain(name);
+         expect(await answer()).toMatchObject(expected);
+         // A comparison that waits for itself ends at its own limit, a longer one.
+         expect(performance.now() - since).toBeLessThan(30_000);
+      },
+      300_000,
+   );
+
    it("answers from no copy once its origin's connection leads elsewhere, until it is bound again", async () => {
       const SOLO = "solo";
       await publish(

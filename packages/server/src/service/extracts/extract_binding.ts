@@ -975,9 +975,6 @@ export const REFUSED_STAND_IN_COLUMN = "extract_refused";
 /** The extract tables whose predictions the current compile is inside. */
 const predictingNow = new AsyncLocalStorage<ReadonlySet<string>>();
 
-/** Set while a scan's extracts are compared because one of them has no columns. */
-const comparingNow = new AsyncLocalStorage<true>();
-
 /**
  * The parts a `.table()` path must name on a connection of `type`, and the
  * name of those it may leave out otherwise: a default schema, project or
@@ -5530,14 +5527,15 @@ export class ExtractBinder {
       d: ExtractDeclaration,
       scan: ExtractScan,
    ): Promise<ExtractRefusal | undefined> {
-      // A comparison asks for columns too, and would wait for itself.
-      if (!this.env.comparedLater || comparingNow.getStore()) return undefined;
+      if (!this.env.comparedLater) return undefined;
       let found = this.comparedNow.get(scan);
       if (!found) {
-         found = comparingNow.run(true, () =>
-            predictingNow.exit(() =>
-               inOneOperation(() => this.refusedIn(scan, () => true, false)),
-            ),
+         // A compile of `scan` waits for this. So that this waits for none of them,
+         // it goes over the same extracts bound apart, with predictions of their own.
+         const apart = { ...scan };
+         this.boundApart.add(apart);
+         found = predictingNow.exit(() =>
+            inOneOperation(() => this.refusedIn(apart, () => true, false)),
          );
          this.comparedNow.set(scan, found);
       }
@@ -5552,6 +5550,9 @@ export class ExtractBinder {
       ExtractScan,
       Promise<RefusedAlone>
    >();
+
+   /** The scans of {@link refusedNow}: their connections share nothing with another's, and never ask it. */
+   private readonly boundApart = new WeakSet<ExtractScan>();
 
    /** The declarations {@link liveMismatch} found to match. */
    private readonly matchesLive = new WeakSet<ExtractDeclaration>();
@@ -6707,7 +6708,9 @@ export class ExtractBinder {
          byKey = new Map();
          this.bound.set(managed, byKey);
       }
-      const known = byKey.get(key);
+      const isApart = this.boundApart.has(s);
+      const boundKey = isApart ? `apart ${key}` : key;
+      const known = byKey.get(boundKey);
       if (known) return remember(known);
       // Its own preimage, kept: a connection digest the compiler's BuildID reads.
       const digest = `extract:${short(
@@ -6732,7 +6735,7 @@ export class ExtractBinder {
          digest,
          predictor: this.predictor,
          compile: (d) => this.compile(d, s),
-         refusedNow: (d) => this.refusedNow(d, s),
+         ...(!isApart && { refusedNow: (d) => this.refusedNow(d, s) }),
          originDialect: async (connection) =>
             (await this.base(connection).catch(() => undefined))?.dialectName,
          // A load that describes nothing leaves it to the check.
@@ -6746,7 +6749,7 @@ export class ExtractBinder {
          copyCheck: (declared) => this.copyChecks(declared),
          originFindings: (address) => this.originFindings.get(address),
       });
-      byKey.set(key, bound);
+      byKey.set(boundKey, bound);
       // Addresses are computable from the model, so naming them leaks
       // nothing; isolation rests on the scope checks, not on the name.
       for (const t of targets.values()) {

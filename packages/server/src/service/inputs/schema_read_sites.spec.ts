@@ -118,13 +118,17 @@ const COMPILE_SITES: Record<
          "compiles",
          "the files as written: an extract's outputs, and its live query",
       ],
-   "service/extracts/own_query.ts#ownTextModel _loadModelFromModelDef": [
+   "service/extracts/own_query.ts#compiledModel _loadModelFromModelDef": [
       "extends",
-      "the definitions that extracts share, with one extract's query",
+      "the definitions that extracts share, or a file as written, with one extract's query",
    ],
    "service/extracts/own_query.ts#ownTextRuntime new Runtime": [
       "compiles",
       "an extract's own query: for its target's columns in the job, and for the texts written",
+   ],
+   "service/extracts/own_query.ts#writtenFile new Runtime": [
+      "compiles",
+      "a file as written, for an extract's live query: the compile of ExtractBinder.writtenFiles, moved into the worker's job, over its inputs and with no connection. A save holds the file as rewritten",
    ],
    "service/governance/query_governor.ts#QueryGovernor.buildGraftedMaterializer _loadModelFromModelDef":
       ["extends", "a model with access conditions put in"],

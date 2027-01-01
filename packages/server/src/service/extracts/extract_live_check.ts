@@ -61,6 +61,22 @@ export interface KeptVerdicts {
    verdicts: readonly LiveVerdict[];
 }
 
+/** Whether `kept`, read from a disk, is whole: in part, it would say that an extract has no verdict. */
+export function isKeptVerdicts(kept: unknown): kept is KeptVerdicts {
+   const { check, verdicts } = (kept ?? {}) as Partial<KeptVerdicts>;
+   return (
+      typeof check === "number" &&
+      Array.isArray(verdicts) &&
+      verdicts.every(
+         (each: Partial<LiveVerdict> | null) =>
+            typeof each?.id === "string" &&
+            (each.mismatch === undefined ||
+               (typeof each.mismatch?.code === "string" &&
+                  typeof each.mismatch.message === "string")),
+      )
+   );
+}
+
 /** Why the extract `d` is refused where the two sides differ in `what`. */
 export function storedCopyInvalid(
    d: ComparedExtract,

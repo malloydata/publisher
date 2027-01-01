@@ -9,12 +9,18 @@ import { LIVE_CHECK } from "./extract_live_check";
 
 /** What compiles the two sides of a comparison, and what judges them. */
 const DECIDES = [
+   "core/annotations/annotations.ts",
    "extracts/extract_live_check.ts",
    "extracts/own_query.ts",
+   "governance/authorize.ts",
+   "governance/authorize_routes.ts",
    "governance/build_statement.ts",
    "governance/gate_plan.ts",
+   "governance/governed_runnable.ts",
    "materialization/domain/collation.ts",
+   "model/ir/fields.ts",
    "model/ir/prepared_query.ts",
+   "model/ir/source_graph.ts",
 ];
 
 /** What is done to an extract's texts between its verdict's id and their compile. */
@@ -48,6 +54,6 @@ it("keeps LIVE_CHECK with the code that decides a verdict: raise it if one can c
    expect({ LIVE_CHECK, decides: sha256Hex(sources.join("\n")) }).toEqual({
       LIVE_CHECK: 1,
       decides:
-         "d8c28c1e2178c47c0e83eefc4a41467d9354454c425874d69f3573f49f2abb7d",
+         "d09b071d456e14a6a652d46600f1e57a151a315f057c5cc9dc7e6c438e194cee",
    });
 });
