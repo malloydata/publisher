@@ -29,6 +29,7 @@ import type {
    recordEntitiesFindings,
    recordIndexUpstreamsUnknown,
 } from "../../package_load_metrics";
+import type { AuthorSqlWarning } from "../duckdb/duckdb_lockdown";
 import type { AuthorSqlInventory } from "../model/author_sql_inventory";
 import type { WorkflowsRead } from "./load/protocol";
 import type { PackageRetrievalSettings } from "./package_retrieval_settings";
@@ -195,6 +196,42 @@ export interface ListingJob
    targets: Readonly<ReturnType<ExtractBinder["queryTargets"]>>;
 }
 
+/** The SQL that each model file's authors wrote, by its path. */
+export type AuthorSqlOfModels = (readonly [
+   modelPath: string,
+   AuthorSqlInventory,
+])[];
+
+export interface AuthorSqlVerdict {
+   /** One a line. */
+   refusals: string;
+   /** What loads with a warning, by the file it was met in. */
+   warned: [modelPath: string, AuthorSqlWarning][];
+}
+
+export type JudgeAuthorSql = (
+   authorSql: AuthorSqlOfModels,
+) => Promise<AuthorSqlVerdict>;
+
+/** The verdict that the main thread answered. Throws for one of another shape. */
+export function authorSqlVerdictOf(answer: unknown): AuthorSqlVerdict {
+   const { refusals, warned } = (answer ?? {}) as Partial<AuthorSqlVerdict>;
+   if (
+      typeof refusals !== "string" ||
+      !Array.isArray(warned) ||
+      !warned.every(
+         (one: unknown) =>
+            Array.isArray(one) &&
+            typeof one[0] === "string" &&
+            typeof one[1]?.code === "string" &&
+            typeof one[1].message === "string",
+      )
+   ) {
+      throw new Error("The check of the authors' SQL gave no valid answer.");
+   }
+   return { refusals, warned };
+}
+
 /** What listing a version counts. The thread that has the metrics records it. */
 export type ListingCount =
    | ["discoveryMs", during: ReportDiscoveryDuring, ms: number]
@@ -216,7 +253,7 @@ export interface ListedVersion {
    /** Its manifest's, which this server may not be able to serve. */
    retrieval: PackageRetrievalSettings;
    /** By model file, for whoever knows the connections to judge. */
-   authorSql: [modelPath: string, AuthorSqlInventory][];
+   authorSql: AuthorSqlOfModels;
    /** What its manifest declares, for the package that serves the version. */
    workflowsRead: WorkflowsRead;
    counts: ListingCount[];

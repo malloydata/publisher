@@ -6,9 +6,9 @@
  * entry is boot/package_load_worker.ts, which starts it.
  *
  * Owns no native connection state: every connection lookup, schema fetch and
- * non-file URL read is proxied to the main thread over RPC, so only the Malloy
- * compiler runs here. DuckDB in particular cannot be loaded into a second
- * isolate of one process (Bun crash 0x20131).
+ * non-file URL read is proxied to the main thread over RPC, and so is the
+ * verdict on the authors' SQL, which DuckDB's parser reads. The entry refuses to
+ * open DuckDB (duckdb/no_duckdb_here.ts).
  *
  * Bundled apart from the server by `build.ts`, so `new Worker(...)` does not
  * load the whole server module graph.
@@ -2563,7 +2563,10 @@ type RunSavesJob = (
 ) => Promise<MakeSavesResult["answer"]>;
 
 /** Of a `ListingJob`, its `ListedVersion` (package/version_listing.ts). */
-type ListVersion = (job: object) => Promise<unknown>;
+type ListVersion = (
+   job: object,
+   judgeAuthorSql: (authorSql: unknown) => Promise<unknown>,
+) => Promise<unknown>;
 
 async function runMakeSaves(
    { requestId, packagePath, job }: MakeSavesRequest,
@@ -2595,7 +2598,7 @@ async function runMakeSaves(
          answer: workflows
             ? walkWorkflows(workflows)
             : await jobContext.run(context, () =>
-                 listing ? listVersion(listing) : runSavesJob(job, read),
+                 listing ? listVersion(listing, read) : runSavesJob(job, read),
               ),
       };
       port.postMessage(result);

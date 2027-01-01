@@ -60,9 +60,9 @@ beforeEach(async () => {
          ofLoads.push(packageLoadSignal());
          return makeSaves({
             ...request,
-            read: async (missing) => {
+            read: async (missing, stopped) => {
                await hangs;
-               return request.read(missing);
+               return request.read(missing, stopped);
             },
          });
       },

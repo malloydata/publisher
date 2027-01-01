@@ -241,10 +241,8 @@ import {
    notePackageSandboxBuilt,
    withPackageSandboxUse,
 } from "../duckdb/package_sandbox_use";
-import type { AuthorSqlInventory } from "../model/author_sql_inventory";
 import {
    authorSqlRefusals,
-   type AuthorSqlWarning,
    duckDBInstanceId,
    sandboxedDuckDBOptions,
 } from "../duckdb/duckdb_lockdown";
@@ -431,6 +429,9 @@ import {
 import { duckdbTablePathLiteral } from "../core/quoting";
 import { redactSecrets } from "../../redaction";
 import {
+   type AuthorSqlOfModels,
+   type AuthorSqlVerdict,
+   type JudgeAuthorSql,
    type ListedReport,
    type ListedVersion,
    type ListingCount,
@@ -2180,6 +2181,7 @@ export class Package implements LoadGatedPackage {
       inputs,
       dryRun = false,
       asPublishedBefore,
+      judgeAuthorSql = Package.authorSqlVerdict,
    }: VersionToList & {
       /**
        * A spec's alone: the package's own connections, over which a publish
@@ -2187,6 +2189,8 @@ export class Package implements LoadGatedPackage {
        * gives it.
        */
       asPublishedBefore?: MalloyConfig;
+      /** Asked of the main thread by a load worker, which opens no DuckDB. */
+      judgeAuthorSql?: JudgeAuthorSql;
    }): Promise<ListedVersion> {
       const config = asPublishedBefore ?? Package.toMalloyConfig(dialects);
       const { walked, ...packageMetadata } = await readPackageMetadata(
@@ -2349,7 +2353,7 @@ export class Package implements LoadGatedPackage {
          );
       }
       await yielder.maybeYield();
-      const refusals = await pkg.loadRefusals(stored, targets);
+      const refusals = await pkg.loadRefusals(stored, targets, judgeAuthorSql);
       await yielder.maybeYield();
       const listing = await pkg.listing(modelReads, yielder);
       const readWithRules = new Set<string>();
@@ -2420,6 +2424,12 @@ export class Package implements LoadGatedPackage {
       const asked = getPackageLoadPool().listVersion(
          { packageName, signal, background },
          job,
+         (authorSql, stopped) =>
+            Package.authorSqlVerdict(
+               authorSql as AuthorSqlOfModels,
+               undefined,
+               stopped,
+            ),
       ) as Promise<ListedVersion>;
       // The pool's own failure (a worker that exited, a pool that stops) is a
       // 503 to whoever waits, and is left as it is where nobody does, so that a
@@ -2447,10 +2457,11 @@ export class Package implements LoadGatedPackage {
       }
       told.counts.forEach(recordListingCount);
       const authorSql = connections
-         ? await Package.authorSqlRefusalText(
-              (name) => connections.connections.lookupConnection(name),
-              told.authorSql,
-           )
+         ? (
+              await Package.authorSqlVerdict(told.authorSql, (name) =>
+                 connections.connections.lookupConnection(name),
+              )
+           ).refusals
          : "";
       return {
          listing,
@@ -2859,6 +2870,7 @@ export class Package implements LoadGatedPackage {
    private async loadRefusals(
       stored: VersionToList["stored"],
       extractTargets: readonly ExtractQueryTarget[],
+      judgeAuthorSql: JudgeAuthorSql,
    ): Promise<string[]> {
       const planned = stored && !("failed" in stored) ? stored : undefined;
       const { materialization, scope } = this.packageMetadata;
@@ -2882,10 +2894,7 @@ export class Package implements LoadGatedPackage {
               this.mz.nearMissLines(),
            ).split("\n");
       const ceilings = await this.prepareCeilingQueries();
-      // Held to no scope: a connection's settings say that, and permits ask for it.
-      const authorSql = await this.judgeAuthorSql(
-         async () => ({}) as Connection,
-      );
+      const authorSql = await this.judgeAuthorSql(judgeAuthorSql);
       return [
          ...authorSql.split("\n"),
          ...this.formatExtractRefined(extractTargets),
@@ -5542,40 +5551,37 @@ export class Package implements LoadGatedPackage {
     * DuckDB connection, one line per refusal (duckdb_lockdown.ts).
     */
    public formatAuthorSqlRefusals(): Promise<string> {
-      return this.judgeAuthorSql((connectionName) =>
-         this.getMalloyConnection(connectionName),
+      return this.judgeAuthorSql((authorSql) =>
+         Package.authorSqlVerdict(authorSql, (connectionName) =>
+            this.getMalloyConnection(connectionName),
+         ),
       );
    }
 
-   /** The refusals over `connectionOf`; what it lets load with a warning it keeps. */
-   private async judgeAuthorSql(
-      connectionOf: (connectionName: string) => Promise<Connection>,
-   ): Promise<string> {
+   /** The refusals that `judge` gives; what it lets load with a warning is kept. */
+   private async judgeAuthorSql(judge: JudgeAuthorSql): Promise<string> {
       const warnings = new Map<string, ApiPackageWarning>();
       const modelPathOf = this.pathByImportUrl();
-      const refusals = await Package.authorSqlRefusalText(
-         connectionOf,
-         this.authorSqlOfModels(),
-         (modelPath, { at, code, message }) => {
-            // An imported query is named in its own file, once.
-            const written = (at && modelPathOf(at.url)) ?? modelPath;
-            const line = at && this.models.get(written)?.fileLine(at);
-            const where =
-               line === undefined ? written : `${written}, line ${line}`;
-            const text = `${where}: ${message}`;
-            warnings.set(text, {
-               model: written,
-               code,
-               severity: "warn",
-               message: text,
-            });
-         },
-      );
+      const { refusals, warned } = await judge(this.authorSqlOfModels());
+      for (const [modelPath, { at, code, message }] of warned) {
+         // An imported query is named in its own file, once.
+         const written = (at && modelPathOf(at.url)) ?? modelPath;
+         const line = at && this.models.get(written)?.fileLine(at);
+         const where =
+            line === undefined ? written : `${written}, line ${line}`;
+         const text = `${where}: ${message}`;
+         warnings.set(text, {
+            model: written,
+            code,
+            severity: "warn",
+            message: text,
+         });
+      }
       this.authorSqlWarnings = [...warnings.values()];
       return refusals;
    }
 
-   private authorSqlOfModels(): [string, AuthorSqlInventory][] {
+   private authorSqlOfModels(): AuthorSqlOfModels {
       return Array.from(this.models, ([modelPath, model]) => [
          modelPath,
          model.authorSqlInventory(),
@@ -5589,12 +5595,16 @@ export class Package implements LoadGatedPackage {
     * {@link formatAuthorSqlRefusals} over each model's author SQL inventory
     * (author_sql_inventory.ts), which the load worker reads.
     */
-   private static async authorSqlRefusalText(
-      connectionOf: (connectionName: string) => Promise<Connection>,
-      authorSql: readonly (readonly [string, AuthorSqlInventory])[],
-      warn?: (modelPath: string, warning: AuthorSqlWarning) => void,
-   ): Promise<string> {
+   private static async authorSqlVerdict(
+      authorSql: AuthorSqlOfModels,
+      // Held to no scope: a connection's settings say that, and permits ask for it.
+      connectionOf: (
+         connectionName: string,
+      ) => Promise<Connection> = async () => ({}) as Connection,
+      signal?: AbortSignal,
+   ): Promise<AuthorSqlVerdict> {
       const lines: string[] = [];
+      const warned: AuthorSqlVerdict["warned"] = [];
       // A connection the model compiled against resolves; one that no longer
       // does is held to the narrowest managed scope, failing closed.
       const schemasOf = (connectionName: string) =>
@@ -5623,12 +5633,13 @@ export class Package implements LoadGatedPackage {
                managedSchemas: schemasOf,
                extractScope,
                publisherSchemas,
-               warn: (warning) => warn?.(modelPath, warning),
+               warn: (warning) => warned.push([modelPath, warning]),
+               signal,
             })),
          );
       }
       // A definition each importer compiles is refused once.
-      return [...new Set(lines)].join("\n");
+      return { refusals: [...new Set(lines)].join("\n"), warned };
    }
 
    /** The async input of {@link formatCarriesCeilingLeaks}, prepared before a listing is judged. */

@@ -17,7 +17,11 @@ import { listingJob, toList } from "../compile/saves/version_to_list";
 import { packageFromFolder } from "../../test_helpers/package_from_folder";
 import { Package } from "./package";
 import { LLM_REQUIRED } from "./package_retrieval_settings";
-import type { ListedVersion, VersionListing } from "./version_listing";
+import type {
+   AuthorSqlVerdict,
+   ListedVersion,
+   VersionListing,
+} from "./version_listing";
 
 const EXAMPLES = path.resolve(import.meta.dir, "../../../../../examples");
 
@@ -251,8 +255,10 @@ describe("the listing of a version", () => {
       const directory = fs.mkdtempSync(path.join(root, "saves-"));
       const duckdb = new DuckDBConnection("duckdb", ":memory:", folder);
       const judged = spyOn(
-         Package as unknown as { authorSqlRefusalText: () => Promise<string> },
-         "authorSqlRefusalText",
+         Package as unknown as {
+            authorSqlVerdict: (...args: unknown[]) => Promise<AuthorSqlVerdict>;
+         },
+         "authorSqlVerdict",
       );
       try {
          const job = listingJob({
@@ -265,13 +271,15 @@ describe("the listing of a version", () => {
          // A start lists it, with what it needs written in the listing.
          const { listing } = await Package.listOnWorker(job);
          expect(listing.needsLlm).toBe(LLM_REQUIRED);
-         expect(judged).not.toHaveBeenCalled();
+         // Its worker asks this thread, and over no connection.
+         const overNone = (calls: unknown[][]) => calls.map(([, of]) => !of);
+         expect(overNone(judged.mock.calls)).toEqual([true]);
          // A publish is refused here, for this server has no LLM.
          const connections = connectionsOf(duckdb);
          expect(
             await refusalOf(Package.listOnWorker(job, { connections })),
          ).toContain(LLM_REQUIRED);
-         expect(judged).not.toHaveBeenCalled();
+         expect(overNone(judged.mock.calls)).toEqual([true, true]);
          // And with nothing to refuse, its authors' SQL is judged over them.
          const plain = written("judged-sql", WARNED);
          const plainJob = listingJob({
@@ -281,11 +289,16 @@ describe("the listing of a version", () => {
             directory,
             saves: await wholeSavesOf(plain, directory, duckdb),
          });
-         judged.mockResolvedValueOnce("q.malloy: refused here");
+         judged.mockClear();
+         judged.mockResolvedValueOnce({ refusals: "", warned: [] });
+         judged.mockResolvedValueOnce({
+            refusals: "q.malloy: refused here",
+            warned: [],
+         });
          const published = await Package.listOnWorker(plainJob, {
             connections,
          });
-         expect(judged).toHaveBeenCalledTimes(1);
+         expect(overNone(judged.mock.calls)).toEqual([true, false]);
          expect(published.refusals).toEqual(["q.malloy: refused here"]);
       } finally {
          judged.mockRestore();

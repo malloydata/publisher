@@ -1,6 +1,7 @@
 // A package-load worker stand-in for a listing job. The last part of the
 // listing's folder says what it does: `exit` ends the thread, `hang` never
-// answers, `throw` fails as the listing's own code would, and anything else
+// answers, `asks` asks for the check of 300 raw SQL expressions, `asked` of one, and
+// neither ever answers, `throw` fails as the listing's own code would, and anything else
 // answers after 50 ms. A load is answered after 20 ms.
 import { parentPort } from "node:worker_threads";
 import { PACKAGE_LOAD_PROTOCOL_VERSION } from "../protocol";
@@ -43,6 +44,28 @@ port.on("message", (message: Message) => {
    const what = message.job?.listing?.folder.split("/").pop();
    if (what === "exit") process.exit(1);
    if (what === "hang") return;
+   if (what === "asks" || what === "asked") {
+      port.postMessage({
+         type: "read-inputs",
+         jobId: requestId,
+         requestId: "asked-1",
+         missing: [
+            [
+               "m.malloy",
+               {
+                  sqlSources: [],
+                  tablePaths: [],
+                  byConnection: [],
+                  expressions: Array.from(
+                     { length: what === "asks" ? 300 : 1 },
+                     (_, i) => ({ fragments: [`abs(${i})`], argCount: 0 }),
+                  ),
+               },
+            ],
+         ],
+      });
+      return;
+   }
    if (what === "throw") {
       port.postMessage({
          type: "load-package-error",
