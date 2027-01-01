@@ -323,8 +323,10 @@ refinement that does not compile against it. Three limits, none of which changes
 
 - Each note takes a line of its own, and the re-root of a named query or a query-shaped source
   keeps every later line where it is, so when the target's query part has fewer line breaks than its
-  notes need, its outputs are read without notes. A view target's notes always fit, unless its own
-  file calls it at the head of a definition (`query: r is s -> v`).
+  notes need, its outputs are read without labels and docs. A view target's notes always fit, unless
+  its own file calls it at the head of a definition (`query: r is s -> v`). The outputs' classes are
+  kept either way: those the query declares and those of the fields it reads, as
+  [classification.md](classification.md) has them for a live query.
 - A timestamp truncated under a `timezone:` is read without its timeframe: the copy holds it
   truncated in that zone, and reading it back truncates in UTC.
 

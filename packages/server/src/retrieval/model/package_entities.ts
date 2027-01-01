@@ -203,7 +203,14 @@ function classificationOf(
             ? { classificationInferred: true as const }
             : {}),
          ...(known.inputs.length > 0
-            ? { classificationInputs: known.inputs }
+            ? {
+                 classificationInputs: known.inputs.map(
+                    ({ field, classifications }) => ({
+                       field,
+                       classifications,
+                    }),
+                 ),
+              }
             : {}),
       };
    }

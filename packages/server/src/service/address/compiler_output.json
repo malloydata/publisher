@@ -41,7 +41,9 @@
       "duckdb/duckdb_lockdown.ts": "f3124a4e73d8d821ed2529f542cec54c4575ceb2edc7c52e7203afbca84ab6ef",
       "duckdb/single_select.ts": "3d352fa2e6ea4570d6f0877f2422e1d6d215049ea8c7a9a1f3e91b895cb56bb0"
    },
-   "planChanges": [],
+   "planChanges": [
+      "The re-root of an extract holds the classes of its outputs."
+   ],
    "written": "c1f6f1f858b3d9d0adfe44dd8bab63080c102743b42872ef0e1c0cc08407c389",
    "writtenChanges": []
 }

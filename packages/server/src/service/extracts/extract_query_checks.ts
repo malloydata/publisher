@@ -40,7 +40,8 @@ import {
 } from "../../errors";
 import { sameZone } from "../model/ir/compiled_model";
 import { lexAll } from "../core/malloy_lexer_core";
-import { extractTargetTableOf, REROOT_MARKER_PREFIX } from "./extract_scan";
+import { markerText, REROOT_MARKER_PREFIX } from "../governance/copied_classes";
+import { extractTargetTableOf } from "./extract_scan";
 import {
    fieldOf,
    fieldsOf,
@@ -148,17 +149,9 @@ export async function shownSQL(
 
 /** The target a filter marks as its re-root's projection stage, lower case, when it is that marker. */
 export function markedTarget(filter: unknown): string | undefined {
-   const e = isNode(filter) ? filter.e : undefined;
-   if (!isNode(e) || e.node !== "=" || !isNode(e.kids)) return undefined;
-   const { left, right } = e.kids as { left?: unknown; right?: unknown };
-   if (!isNode(left) || !isNode(right)) return undefined;
-   if (left.node !== "stringLiteral" || right.node !== "stringLiteral") {
-      return undefined;
-   }
-   const text = left.literal;
-   if (typeof text !== "string" || text !== right.literal) return undefined;
+   const text = markerText(filter);
    const prefix = `${REROOT_MARKER_PREFIX} `;
-   return text.startsWith(prefix)
+   return text?.startsWith(prefix)
       ? text.slice(prefix.length).toLowerCase()
       : undefined;
 }
@@ -231,7 +224,7 @@ export function markedStagesOf(
          if (marked.length > 0) {
             out.push({
                targets: marked,
-               refinement: filters.filter((f) => !markedTarget(f)),
+               refinement: filters.filter((f) => markerText(f) === undefined),
             });
          }
          for (const qf of queryFieldsOf(segment)) {

@@ -86,16 +86,27 @@ export const VERSION_OUTPUT = outputs.versionOutput;
 
 /**
  * What earlier releases state where this file differs from theirs in nothing that is in
- * a model's key: the plan of stored tables of 0.32.3 and later, with their listings. None
- * before: the key of a model file changed after 0.32.2 (`changes`), so the models of those
- * releases are made again.
+ * a model's key: the plan of stored tables of 0.32.3 to 0.32.5, and that of 0.32.6 and
+ * 0.32.7, with their listings. None before: the key of a model file changed after 0.32.2
+ * (`changes`), so the models of those releases are made again.
  */
-const EARLIER: readonly { storedTables: string; listings: string }[] = [
+const EARLIER: readonly Pick<
+   typeof stated,
+   "storedTables" | "listings" | "planChanges"
+>[] = [
    {
       storedTables:
          "bc3d8792f6fc0da08184b9742e679e985f477abbd386ac8299d2fd7c1027d071",
       listings:
          "982c54b8e99214b5f235bc5d37d310ce0a6c7dda63994445335490cb2fee47e8",
+      planChanges: [],
+   },
+   {
+      storedTables:
+         "d957b5a7c9ad574fdbf6d36a93cf41548f6bf1022969f09ef747a027706ca8cc",
+      listings:
+         "982c54b8e99214b5f235bc5d37d310ce0a6c7dda63994445335490cb2fee47e8",
+      planChanges: [],
    },
 ];
 
@@ -106,8 +117,8 @@ const STORED_TABLES_OVER_EARLIER =
 /**
  * What a binding's row can hold where its models over stored tables are still good: this
  * release's {@link VERSION_OUTPUT}, and those of {@link EARLIER}. Made from what the file
- * states now, so any other change of it takes the earlier ones out: one of the plan of
- * stored tables by name, and one of anything else since their rows then hold another value.
+ * states now, so a change of what is in a model's key takes the earlier ones out, since
+ * their rows then hold another value, and one of the plan of stored tables does by name.
  */
 export const outputsOfGoodModels = (now: typeof stated): ReadonlySet<string> =>
    new Set([
