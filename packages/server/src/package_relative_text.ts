@@ -25,7 +25,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { pathToFileURL } from "url";
-import { ExtractDeclarationsRefusedError } from "./errors";
+import { ExtractDeclarationsRefusedError, InputsRefusedError } from "./errors";
 import { inPackageFolder } from "./service/core/compile_root";
 
 /** The parts of a path module this reads; `path.win32` in a test. */
@@ -191,6 +191,9 @@ export async function withPackageRelativeErrors<T>(
    } catch (error) {
       const visible = (text: string) => callerVisibleText(text, packagePath);
       rewriteErrorMessage(error, visible);
+      if (error instanceof InputsRefusedError && error.withFiles) {
+         rewriteErrorMessage(error.withFiles, visible);
+      }
       // An extract declaration's findings ride the error beside its message,
       // to /status: each names the package's files as the message does.
       if (error instanceof ExtractDeclarationsRefusedError) {

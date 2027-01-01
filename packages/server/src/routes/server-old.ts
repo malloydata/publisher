@@ -35,7 +35,7 @@ import {
    setPackagePatchDeprecationHeaders,
 } from "../controller/package.controller";
 import { QueryController } from "../controller/query.controller";
-import { BadRequestError } from "../errors";
+import { answerToPublish, BadRequestError } from "../errors";
 import { logger, redactSensitive } from "../logger";
 import { accessIdentityOf } from "../service/governance/access_record";
 import { apiRoute, disconnectSignal, wildcardParam } from "./json_route";
@@ -412,7 +412,7 @@ export function registerLegacyRoutes(
                ...loadFindingsAnswer(_package),
             };
          },
-         { cancelOnDisconnect: true },
+         { cancelOnDisconnect: true, answered: answerToPublish },
       ),
    );
 

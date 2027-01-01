@@ -281,7 +281,7 @@ export async function captureVersion(
       /** The hash of the file that `capture` is over, where the version's host named it. */
       namedFile?: string;
    },
-): Promise<VersionCapture | { refused: FindingDraft[] }> {
+): Promise<VersionCapture | RefusedCapture> {
    const { capture, types, published } = request;
    const isNewPublish = published === "now";
    const needsTypes = published !== "before";
@@ -326,8 +326,7 @@ export async function captureVersion(
    // What Publisher itself refuses, it refuses of every publish (`captureNew`).
    if (isNewPublish && !isRefusedOutright({ saves, missing })) {
       throwIfBusy(missing);
-      const refused = [
-         ...missing.map(inputRefused),
+      const others = [
          ...found.withCredential.map(inputRefused),
          ...connectionsRefused(saves),
          ...saves.made.flatMap(({ path, state }) =>
@@ -335,7 +334,22 @@ export async function captureVersion(
          ),
          ...virtual.values(),
       ];
-      if (refused.length > 0) return { refused };
+      const refused = [...missing.map(inputRefused), ...others];
+      const files = filesByTable(saves);
+      const withFiles = [
+         ...missing.map((input) =>
+            inputRefused({
+               ...input,
+               files: files.get(
+                  readKey(input.connectionName, input.kind, input.asked),
+               ),
+            }),
+         ),
+         ...others,
+      ];
+      if (refused.length > 0) {
+         return { refused, ...(files.size > 0 && { withFiles }) };
+      }
    }
    const isWhole =
       missing.length === 0 && saves.made.every((f) => f.state === "saved");
@@ -438,6 +452,27 @@ function readingOf(
       reading = { columns, refused: redactSecrets(listed.detail) };
    }
    return { input: { connectionName, kind: "table", asked: handle }, reading };
+}
+
+/** Why a new publish is refused. */
+export interface RefusedCapture {
+   refused: readonly FindingDraft[];
+   /** The same, naming the files that read each missing table, where any does. */
+   withFiles?: readonly FindingDraft[];
+}
+
+/** The files that name each table that could not be read, by its `readKey`. */
+function filesByTable({ made }: WholeSaves): Map<string, string[]> {
+   const files = new Map<string, string[]>();
+   for (const { path, unreadTables = [] } of made) {
+      const keys = unreadTables.map(({ connection, name }) =>
+         readKey(connection, "table", name),
+      );
+      for (const key of new Set(keys)) {
+         files.set(key, [...(files.get(key) ?? []), path].sort());
+      }
+   }
+   return files;
 }
 
 /** Why files are refused for want of a connection's dialect: it did not open. */

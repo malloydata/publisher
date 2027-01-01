@@ -34,6 +34,7 @@ import {
 } from "../controller/package.controller";
 import {
    AdmissionRefusedError,
+   answerToPublish,
    BadRequestError,
    ServiceUnavailableError,
 } from "../errors";
@@ -679,7 +680,7 @@ function registerPackageRoutes(
                ...loadFindingsAnswer(added),
             };
          },
-         { cancelOnDisconnect: true },
+         { cancelOnDisconnect: true, answered: answerToPublish },
       ),
    );
    // A package's published versions, their lifecycle and its `latest`.

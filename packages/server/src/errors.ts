@@ -3455,7 +3455,24 @@ export class InputsRefusedError extends Error {
       );
       this.name = "InputsRefusedError";
    }
+
+   /**
+    * Of a new publish: the same refusal, naming the model files that read each
+    * missing table. Only the answer to the publish, or to its dry run, gives it
+    * ({@link answerToPublish}). What is kept, logged or told elsewhere is this error.
+    */
+   get withFiles(): InputsRefusedError | undefined {
+      return this.#withFiles;
+   }
+   set withFiles(error: InputsRefusedError) {
+      this.#withFiles = error;
+   }
+   #withFiles?: InputsRefusedError;
 }
+
+/** `error` as the answer to a publish gives it: with the files that it can name. */
+export const answerToPublish = (error: unknown): unknown =>
+   (error instanceof InputsRefusedError && error.withFiles) || error;
 
 /**
  * A host's binding-record push no newer than the generation the version has
