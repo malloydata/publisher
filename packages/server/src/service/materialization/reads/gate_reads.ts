@@ -62,7 +62,7 @@ const GATE_KEYWORDS = new Set([
  * givens, literals and keywords left out; `unresolved` when the text holds a
  * form this reader does not follow (a quoted name).
  */
-function gatePaths(exprs: readonly string[]): {
+export function gatePaths(exprs: readonly string[]): {
    paths: string[][];
    unresolved: boolean;
 } {

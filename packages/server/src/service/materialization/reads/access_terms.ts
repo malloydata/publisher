@@ -29,14 +29,18 @@ import {
 } from "../../model/ir/prepared_query";
 import type { ComparedColumn } from "../domain/real_tables";
 
-type Obj = Record<string, unknown>;
+export type Obj = Record<string, unknown>;
 
 /** `none`: no rule. `computed`: a condition that a stored table cannot answer. */
 type AccessTerms = "none" | "computed" | ComparedColumn[];
 
 /** Where a name is looked up: a source, or what a stage of a query is given. */
-interface Scope {
+export interface Scope {
    struct?: Obj;
+   /** The joins it was reached through, from the source that the query reads. */
+   joins?: readonly string[];
+   /** The stage of a query that it is the input of. */
+   stage?: Obj;
    /** The stage whose output it is. */
    from?: { stage: Obj; input: Scope };
    /** What a stage adds to it. */
@@ -56,7 +60,7 @@ interface Found {
 }
 
 /** What the walk does not know. */
-class NotKnown extends Error {}
+export class NotKnown extends Error {}
 
 /** A walk that takes more is not worth its answer. */
 const MOST_STEPS = 100_000;
@@ -162,7 +166,7 @@ export function columnsCarried({
    return new AccessTermWalk(modelDef, () => false).outputs(query);
 }
 
-class AccessTermWalk {
+export class AccessTermWalk {
    private steps = 0;
    columns = new Map<string, ComparedColumn>();
    /** What was taken, by the source that its names are looked up in. */
@@ -170,7 +174,7 @@ class AccessTermWalk {
    private readonly joining = new Map<unknown, Set<unknown>>();
 
    constructor(
-      private readonly modelDef: ModelDef,
+      protected readonly modelDef: ModelDef,
       private readonly isProtected: (given: string) => boolean,
       /** Whether it only follows fields, past what the joins on the way compare. */
       private readonly isPastJoins = false,
@@ -196,7 +200,7 @@ class AccessTermWalk {
    }
 
    /** Whether `part` was visited, read with no argument that could change what it says. */
-   private isVisited(part: unknown, scope: Scope): boolean {
+   protected isVisited(part: unknown, scope: Scope): boolean {
       for (
          let at: Scope | undefined = scope;
          at;
@@ -206,7 +210,7 @@ class AccessTermWalk {
       return isAdded(this.visited, part, scope.struct);
    }
 
-   private source(scope: Scope): void {
+   source(scope: Scope): void {
       const struct = scope.struct!;
       if (this.isVisited(struct, scope)) return;
       this.conditions(struct, scope);
@@ -254,9 +258,10 @@ class AccessTermWalk {
    }
 
    private inputOf(stage: Obj, input: Scope): Scope {
-      if (!Array.isArray(stage.extendSource)) return input;
+      if (!Array.isArray(stage.extendSource)) return { ...input, stage };
       return {
          ...input,
+         stage,
          added: fieldsByName({ fields: stage.extendSource }) as Map<
             string,
             Obj
@@ -264,7 +269,7 @@ class AccessTermWalk {
       };
    }
 
-   private output(field: Obj, scope: Scope): void {
+   protected output(field: Obj, scope: Scope): void {
       if (field.type === "turtle") return this.pipeline(field.pipeline, scope);
       if (field.e) return this.expression(field.e, scope);
       if (field.type !== "fieldref") throw new NotKnown();
@@ -464,7 +469,7 @@ class AccessTermWalk {
    }
 
    /** What the columns of a source are taken from: its query's last stage, or its members. */
-   private sourcesOf(scope: Scope): Scope[] {
+   protected sourcesOf(scope: Scope): Scope[] {
       const { struct } = scope;
       if (struct?.type === "composite") {
          const members = struct.sources as Obj[];
@@ -481,7 +486,7 @@ class AccessTermWalk {
    }
 
    /** The field that `path` names, and visits each join on the way. */
-   private find(path: string[], scope: Scope): Found {
+   protected find(path: string[], scope: Scope): Found {
       if (++this.steps > MOST_STEPS) throw new NotKnown();
       let at = scope;
       for (const [i, name] of path.entries()) {
@@ -494,6 +499,7 @@ class AccessTermWalk {
             struct: def,
             args: def.arguments as Obj | undefined,
             outer: found.scope,
+            joins: [...(found.scope.joins ?? []), name],
          };
          this.join(def, at, found.scope);
          if (i === path.length - 1) return { def, scope: at };
@@ -510,7 +516,7 @@ class AccessTermWalk {
       return { def: { type: "turtle", e: def.e }, scope };
    }
 
-   private join(def: Obj, own: Scope, scope: Scope): void {
+   protected join(def: Obj, own: Scope, scope: Scope): void {
       if (this.isPastJoins) return;
       if (isAdded(this.joining, def, scope.struct)) return;
       if (this.isVisited(def, scope)) return;
@@ -519,7 +525,7 @@ class AccessTermWalk {
       this.joining.get(def)?.delete(scope.struct);
    }
 
-   private named(name: string, scope: Scope): Found {
+   protected named(name: string, scope: Scope): Found {
       const added = scope.added?.get(name);
       if (added) return { def: added, scope };
       if (scope.struct) {
@@ -536,7 +542,10 @@ class AccessTermWalk {
       throw new NotKnown();
    }
 
-   private argument(node: Obj, scope: Scope): { value: unknown; scope: Scope } {
+   protected argument(
+      node: Obj,
+      scope: Scope,
+   ): { value: unknown; scope: Scope } {
       const name = String((node.path as string[])[0]);
       for (
          let at: Scope | undefined = scope;
@@ -565,17 +574,17 @@ function isAdded(
    return false;
 }
 
-const listOf = (list: unknown): Obj[] =>
+export const listOf = (list: unknown): Obj[] =>
    Array.isArray(list) ? (list as Obj[]) : [];
 
 /** The name of a column of a stage's output: a reference has that of what it names. */
-const outputName = (field: Obj): string | undefined =>
+export const outputName = (field: Obj): string | undefined =>
    field.type === "fieldref"
       ? (field.path as string[]).at(-1)
       : fieldNameOf(field);
 
 /** The nodes of an expression, itself among them, but none in a filter condition, nor a field's definition. */
-function nodesIn(e: unknown): Obj[] {
+export function nodesIn(e: unknown): Obj[] {
    const out: Obj[] = [];
    const next: unknown[] = [e];
    while (next.length > 0) {
