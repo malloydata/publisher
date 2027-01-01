@@ -134,7 +134,7 @@ export interface MaterializationPackage extends BuildPlanPackage {
     * a standalone run builds. Absent, or empty, it declares none.
     */
    getExtractPlan?(): readonly PlannedExtract[];
-   /** Plan the extracts again, where the plan left one undecided. It waits for a bounded time, and the plan stays in force until the next. */
+   /** Plan the extracts again, where the plan left one undecided or a connection it read leads elsewhere now. It waits for a bounded time, and the plan stays in force until the next. */
    planUndecidedExtracts?(): Promise<void>;
    /**
     * How an extract's origin describes its query now: a staged build's

@@ -3,14 +3,15 @@
 
 /**
  * An extract's table is named for the database its origin connection led to
- * when the extract was planned. A build sent after an edit that leads the
- * connection to another database, and before the extract is planned again,
- * writes nothing: under a host's instruction, in a standalone run, on a
- * schedule, and when the edit comes while it reads. An edit that keeps the
- * database changes nothing.
+ * when the extract was planned. After an edit that leads the connection to
+ * another database, a host's build of the name before writes nothing, nor
+ * does one that reads while the edit comes; the next check of the version
+ * plans the extract again, and so does a standalone or scheduled run before
+ * it builds. An edit that keeps the database changes nothing. Plans are
+ * counted (preload/counted_plans.ts).
  *
- * A server process over a DuckLake catalog in Postgres and two Postgres
- * origins that hold the same tables with other rows. Opt-in: set
+ * A server process over a DuckLake catalog in Postgres and three
+ * Postgres origins that hold the same tables with other rows. Opt-in: set
  * PUBLISHER_TEST_POSTGRES_URL to a server the test may create databases on.
  */
 
@@ -41,7 +42,14 @@ const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
 type Json = Record<string, unknown>;
 
 /** Each case has a package and an origin connection `pg_<case>` of its own. */
-const CASES = ["hosted", "auto", "timed", "during", "password"] as const;
+const CASES = [
+   "hosted",
+   "back",
+   "auto",
+   "timed",
+   "during",
+   "password",
+] as const;
 type Case = (typeof CASES)[number];
 
 const modelOf = (c: Case) => `source: d is pg_${c}.table('public.${c}')
@@ -55,6 +63,7 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
    const databases = {
       one: `origin_changed_one_${token}`,
       two: `origin_changed_two_${token}`,
+      three: `origin_changed_three_${token}`,
    };
    const otherUser = `origin_changed_${token}`;
    const cleanups: (() => void)[] = [];
@@ -63,6 +72,19 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
       cleanups.push(made.cleanup);
       return made.dir;
    };
+   const plansFile = path.join(temp("plans"), "plans");
+   /** How many plans of the package's extracts were made so far. */
+   const plansOf = (c: Case) =>
+      fs
+         .readFileSync(plansFile, "utf8")
+         .split("\n")
+         .filter((line) => line === c).length;
+   /** How many `act` made. */
+   async function plansMade(c: Case, act: () => Promise<unknown>) {
+      const before = plansOf(c);
+      await act();
+      return plansOf(c) - before;
+   }
    let pg: { host: string; port: number; userName: string; password: string };
    let admin: PostgresConnection;
    let server: SpawnedServer;
@@ -123,6 +145,8 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
          location: dir,
       });
       expect([status, body.message]).toEqual([200, undefined]);
+      // Its first check is the one that learns what the origins hold.
+      await check(c);
    }
 
    /** The address the plan gives the package's extract now. */
@@ -229,7 +253,7 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
       await admin.runSQL(
          `CREATE ROLE ${otherUser} LOGIN SUPERUSER PASSWORD 'other'`,
       );
-      for (const name of ["one", "two"] as const) {
+      for (const name of ["one", "two", "three"] as const) {
          await admin.runSQL(`CREATE DATABASE ${databases[name]}`);
          const origin = new PostgresConnection({
             name,
@@ -297,7 +321,9 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
          env: {
             PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED: "true",
             PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS: "1000",
+            COUNTED_PLANS_FILE: plansFile,
          },
+         preload: path.join(import.meta.dir, "preload", "counted_plans.ts"),
       });
       await server.waitUntilServing();
    });
@@ -321,8 +347,12 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
    it("a host's build sent between the edit and the next plan is refused, and the next plan's is built", async () => {
       await publish("hosted");
       const one = await addressOf("hosted");
-      await lead("hosted", "two");
-      const refused = await run("hosted", instructing(one));
+      let refused: Json = {};
+      const whileRefused = await plansMade("hosted", async () => {
+         await lead("hosted", "two");
+         refused = await run("hosted", instructing(one));
+      });
+      expect(whileRefused).toBe(0);
       expect(failureOf(refused, one)).toMatchObject(REFUSED);
       expect(String(failureOf(refused, one)?.reason)).not.toContain(
          databases.two,
@@ -330,7 +360,8 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
       expect(await written(one)).toEqual({});
 
       // Planned again, it has another name, which the other database's rows are under.
-      await check("hosted");
+      expect(await plansMade("hosted", () => check("hosted"))).toBe(1);
+      expect(await plansMade("hosted", () => check("hosted"))).toBe(0);
       const two = await addressOf("hosted");
       expect(two).not.toBe(one);
       expect(failureOf(await run("hosted", instructing(two)), two)).toBe(
@@ -342,33 +373,77 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
       ]);
    });
 
-   it("a standalone run is refused the same way", async () => {
+   it("a check plans again after each edit that leads elsewhere, there, back and twice in a row, and not when the names still hold", async () => {
+      await publish("back");
+      const one = await addressOf("back");
+      const checked = () => plansMade("back", () => check("back"));
+      await lead("back", "two");
+      expect(await checked()).toBe(1);
+      const two = await addressOf("back");
+      await lead("back", "one");
+      expect(await checked()).toBe(1);
+      expect(await addressOf("back")).toBe(one);
+      expect(await checked()).toBe(0);
+      await lead("back", "two");
+      await lead("back", "three");
+      expect(await checked()).toBe(1);
+      const three = await addressOf("back");
+      expect(new Set([one, two, three]).size).toBe(3);
+      // Away and back before anything asks: the names never stopped holding.
+      await lead("back", "one");
+      await lead("back", "three");
+      expect(await checked()).toBe(0);
+      await lead("back", "one");
+      expect(await checked()).toBe(1);
+
+      expect(failureOf(await run("back", instructing(one)), one)).toBe(
+         undefined,
+      );
+      expect([
+         await written(one),
+         await written(two),
+         await written(three),
+      ]).toEqual([{ g1: ["one"] }, {}, {}]);
+   });
+
+   it("a standalone run plans again and builds under the new name", async () => {
       await publish("auto");
       const one = await addressOf("auto");
       await lead("auto", "two");
-      const refused = await run("auto", {});
-      expect(failureOf(refused, one)).toMatchObject(REFUSED);
-      expect(await written(one)).toEqual({});
+      let built: Json = {};
+      expect(
+         await plansMade("auto", async () => {
+            built = await run("auto", {});
+         }),
+      ).toBe(1);
+      const two = await addressOf("auto");
+      expect([built.status, failureOf(built, two)]).toEqual([
+         "MANIFEST_FILE_READY",
+         undefined,
+      ]);
+      expect([await written(one), await written(two)]).toEqual([
+         {},
+         { g1: ["two"] },
+      ]);
    });
 
-   it("a scheduled run writes nothing under the name of the database before", async () => {
+   it("so does a scheduled run", async () => {
       await publish("timed", "* * * * *");
       const one = await addressOf("timed");
+      const before = plansOf("timed");
       await lead("timed", "two");
-      const scheduled = async () => {
+      const isBuilt = await pollUntil(async () => {
          const { body } = await send("GET", "/packages/timed/materializations");
-         return (body as unknown as Json[]).filter((m) =>
+         return (body as unknown as Json[]).some((m) =>
             ENDED.includes(String(m.status)),
          );
-      };
-      expect(
-         await pollUntil(async () => (await scheduled()).length > 0, 150_000),
-      ).toBe(true);
-      const [first] = (await scheduled()).slice(-1);
-      expect(
-         failureOf(await ended("timed", String(first!.id)), one),
-      ).toMatchObject(REFUSED);
+      }, 150_000);
+      expect(isBuilt).toBe(true);
+      expect(plansOf("timed") - before).toBe(1);
+      const two = await addressOf("timed");
+      expect(two).not.toBe(one);
       expect(await written(one)).toEqual({});
+      expect((await written(two)).g1).toEqual(["two"]);
    });
 
    it("an edit made and undone while the build reads is refused", async () => {
@@ -409,9 +484,12 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
          userName: otherUser,
          password: "other",
       });
-      const built = await run("password", instructing(one));
-      expect(failureOf(built, one)).toBe(undefined);
-      await check("password");
+      let built: Json = {};
+      const whileBuilt = await plansMade("password", async () => {
+         built = await run("password", instructing(one));
+      });
+      expect([whileBuilt, failureOf(built, one)]).toEqual([0, undefined]);
+      expect(await plansMade("password", () => check("password"))).toBe(0);
       expect(await addressOf("password")).toBe(one);
       expect(await written(one)).toEqual({ g1: ["one"] });
    });

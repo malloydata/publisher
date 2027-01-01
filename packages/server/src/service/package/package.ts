@@ -3012,8 +3012,9 @@ export class Package implements LoadGatedPackage {
          intervalMs: () => settings.get("inputs.checkIntervalSeconds") * 1000,
          edits,
          found: async (changed) => {
-            if (changed) await this.refreshExtracts();
-            else await this.refreshExtractStatuses();
+            if (changed || (await this.extractsReadElsewhere())) {
+               await this.refreshExtracts();
+            } else await this.refreshExtractStatuses();
             if (changed && isKept) await this.keepOriginFindings?.();
          },
       });
@@ -3927,6 +3928,10 @@ export class Package implements LoadGatedPackage {
    public async planUndecidedExtracts(): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder || this.released) return;
+      if (await this.extractsReadElsewhere()) {
+         await this.refreshExtracts();
+         return;
+      }
       await this.mz.plan.settleExtracts(
          () => this.planExtractsOver(binder),
          () => this.afterExtractPlan(),
@@ -4253,6 +4258,17 @@ export class Package implements LoadGatedPackage {
       return extractBinderOf(this.malloyConfig)?.packageFilesChanged(
          planned.packageFiles,
       );
+   }
+
+   /**
+    * Whether the names the plan in force gives its extracts were made from
+    * connections that lead elsewhere now, whatever the checks found since.
+    */
+   private async extractsReadElsewhere(): Promise<boolean> {
+      for (const planned of this.mz.plan.lastExtractPlan ?? []) {
+         if (await this.extractConnectionChanged(planned)) return true;
+      }
+      return false;
    }
 
    /** See {@link MaterializationPackage.extractConnectionChanged}. */
