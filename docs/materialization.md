@@ -242,7 +242,8 @@ copy](#the-served-copy-materialization-v2), under gated sources). A
   A gate that reads no field, such as `#(authorize) $ROLE = 'admin'`, does not matter here, and a
   computed value may be shown and grouped by. What no condition reads is free. A
   query that is kept live reads no stored table at any depth, and its path report says
-  `ROW_LEVEL_GATE`. The package warns of a source like that with `access-rule-answers-live`,
+  `ROW_LEVEL_GATE`. The package warns of a source like that with `access-rule-answers-live`
+  ([where it is shown](authorize.md#where-the-warnings-of-access-rules-are-shown)),
   for its own conditions and the joins it declares, and it can name a composite source that is
   still answered from a table. It does not warn of a condition that only some queries have: a
   computed filter in a measure or a view of the source, or in what a caller adds. A query with one

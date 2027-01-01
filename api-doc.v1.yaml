@@ -6451,7 +6451,9 @@ components:
         BUILD_PLAN_UNAVAILABLE (409) means the version's build plan could not be derived, or it serves an older model
         than its files: a retry does not derive it again, and on a live package `:reload` does (open on a stored version,
         see `reload-version`). BUILD_PLAN_REFRESHING (503, `Retry-After`) means
-        the plan is being derived again after a connection edit; retry after `Retry-After`. MATERIALIZATION_REFUSED
+        the plan is being derived again after a connection edit; retry after `Retry-After`. EXTRACT_ORIGIN_CHANGED (409)
+        means a run's instruction names an extract's table for the database its connection led to before an edit: no run
+        was started, and the caller reads the build plan again and instructs the address it names. MATERIALIZATION_REFUSED
         (422) means a valid materialization declaration this server will not build, the refusal's `RefusalReason` in
         `details`; a run records a refusal on the run itself (`SourceFailure.reason`, `BuildPlan.refusedSources`), so
         no operation answers it today. SIMULATION_ACTIVE (409) means the server runs simulated materialization, which
@@ -6486,6 +6488,7 @@ components:
         - STORED_DATA_MISSING
         - BUILD_PLAN_UNAVAILABLE
         - BUILD_PLAN_REFRESHING
+        - EXTRACT_ORIGIN_CHANGED
         - MATERIALIZATION_REFUSED
         - SIMULATION_ACTIVE
         - PACKAGE_INSTALLED_FROM_LOCATION
@@ -7191,6 +7194,7 @@ components:
         - extract-merge-key-null
         - extract-generation-unconfirmed
         - extract-build-conflict
+        - extract-origin-changed
       description: |
         The code of a
         finding that refuses one extract alone, as an `ExtractFinding`
@@ -7223,10 +7227,10 @@ components:
         It is also the code of an extract that reads a column whose type no
         database gives, in a version published on 0.31.0 or later.
 
-        Five codes are a build's failure, never decided at load:
+        Six codes are a build's failure, never decided at load:
         `extract-precision-lost`, `extract-merge-key-not-unique`,
-        `extract-merge-key-null`, `extract-generation-unconfirmed` and
-        `extract-build-conflict`. Each
+        `extract-merge-key-null`, `extract-generation-unconfirmed`,
+        `extract-build-conflict` and `extract-origin-changed`. Each
         fails one build, as its `SourceFailure` (v0 `code` `extract_finding`,
         v1 `reason` `EXTRACT_FINDING`) with the finding as `extractFinding`;
         only `extract-build-conflict` is retryable, and only

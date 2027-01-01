@@ -37,6 +37,7 @@ const READ_ONLY_PACKAGE_FIELDS = new Set([
    "archived",
    "exploresWarnings",
    "warnings",
+   "accessRuleWarnings",
    "manifestBindingStatus",
    "manifestEntryCount",
    "boundManifestUri",

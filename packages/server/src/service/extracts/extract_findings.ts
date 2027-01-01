@@ -63,6 +63,7 @@ export const DESCRIBE_REPORTS: Readonly<Record<ExtractFindingCode, boolean>> = {
    "extract-merge-key-null": false,
    "extract-generation-unconfirmed": false,
    "extract-build-conflict": false,
+   "extract-origin-changed": false,
 };
 
 /**

@@ -399,7 +399,15 @@ export async function writeVersionFile(
       return (await known).reads;
    };
    const files: VersionFile["files"] = [];
-   for (const { path, key, unconfigured: _, reads: __, ...outcome } of made) {
+   for (const each of made) {
+      const {
+         path,
+         key,
+         unconfigured: _,
+         unreadTables: __,
+         reads: ___,
+         ...outcome
+      } = each;
       if (key === null || outcome.state === "unsaved") return undefined;
       if (outcome.state !== "saved") {
          files.push({ path, key, ...outcome });

@@ -174,7 +174,9 @@ describe("stored tables under an access rule, as their database changes", () => 
       const pkg = await env.getPackage(parsePackageName(PKG), false, {
          versionId: VERSION,
       });
-      const { warnings = [] } = pkg.getPackageMetadata();
+      const { warnings = [] } = pkg.getPackageMetadata({
+         accessRuleWarnings: true,
+      });
       const found = warnings.filter(
          ({ code }) => code === "given-may-be-access-rule",
       );

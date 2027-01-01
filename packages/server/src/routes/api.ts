@@ -35,6 +35,7 @@ import {
 } from "../controller/package.controller";
 import {
    AdmissionRefusedError,
+   answerToPublish,
    BadRequestError,
    ServiceUnavailableError,
 } from "../errors";
@@ -670,10 +671,13 @@ function registerPackageRoutes(
             // A publish also answers what the version reads and the contract
             // it captured (docs/inputs.md, §2).
             return {
+               // A publish answers its author.
                ...(await withInputTypeChanges(
                   environment,
                   added,
-                  await environment.describePackage(added),
+                  await environment.describePackage(added, {
+                     forAuthor: true,
+                  }),
                )),
                ...added.inputsAnswer(),
                ...added.missingInputs(),
@@ -682,7 +686,7 @@ function registerPackageRoutes(
                ...loadFindingsAnswer(added),
             };
          },
-         { cancelOnDisconnect: true },
+         { cancelOnDisconnect: true, answered: answerToPublish },
       ),
    );
    // A package's published versions, their lifecycle and its `latest`.

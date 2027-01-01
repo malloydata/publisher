@@ -73,6 +73,21 @@ export class ExtractUnconfirmedError extends ExtractBuildRefusedError {
 }
 
 /**
+ * A build whose origin connection was edited to lead to another database
+ * than the one its table is named for: its rows would be that database's,
+ * under the first one's name. Nothing is written.
+ */
+export class ExtractOriginChangedBuildError extends ExtractBuildRefusedError {
+   override readonly code = "extract-origin-changed";
+
+   constructor(connection: string, address: string, generation: number) {
+      super(
+         `connection ${connection} was edited to lead to another database since ${address} was named, so generation ${generation} was not written: build again from a plan made since that edit`,
+      );
+   }
+}
+
+/**
  * A build whose query depends on a caller (`extract-caller-dependent`): it
  * carries a gate or reads a given, which a build, with no caller, cannot
  * decide. The extract scan refuses such a query at load; this is the
@@ -120,6 +135,8 @@ const BUILD_FAILURE_WHY: Readonly<Record<string, string>> = {
       "the generation may hold rows, so it is never written again",
    "extract-build-conflict":
       "one generation is written by one build; the other build committed first",
+   "extract-origin-changed":
+      "a table is named for the database it is read from, so another database's rows never go under that name",
 };
 
 /**

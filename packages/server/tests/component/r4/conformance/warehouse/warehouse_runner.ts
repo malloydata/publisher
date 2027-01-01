@@ -162,7 +162,9 @@ export class WarehouseHarness {
          }
          for (const q of c.queries) out.live.push(await runQuery(pkg, q));
          out.build = await this.build(envName);
-         out.warnings = (pkg.getPackageMetadata().warnings ?? []).map((w) => ({
+         out.warnings = (
+            pkg.getPackageMetadata({ accessRuleWarnings: true }).warnings ?? []
+         ).map((w) => ({
             code: (w as { code?: string }).code,
             subject: (w as { subject?: string }).subject,
             message: (w as { message?: string }).message,

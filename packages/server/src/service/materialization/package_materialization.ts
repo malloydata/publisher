@@ -1353,14 +1353,22 @@ export class PackageMaterialization {
     * (`nearMisses`, Package.annotationNearMissWarnings) right after the
     * annotation findings, where they always rode.
     */
-   warnings(nearMisses: readonly ApiPackageWarning[]): ApiPackageWarning[] {
+   warnings(
+      nearMisses: readonly ApiPackageWarning[],
+      /**
+       * Those of the access rules (access_warnings.ts) are for the package's
+       * author and its operator: left out unless asked for, or given alone.
+       */
+      accessRules: "left-out" | "included" | "alone" = "left-out",
+   ): ApiPackageWarning[] {
+      if (accessRules === "alone") return this.accessWarnings();
       return [
          ...this.dataInliningWarnings(),
          ...this.nativeSchemaWarnings(),
          ...this.binding.databaseTableUnreadWarnings(),
          ...this.servedCopyWarnings(),
          ...this.gateJoinFreshnessWarnings(),
-         ...this.accessWarnings(),
+         ...(accessRules === "included" ? this.accessWarnings() : []),
          ...this.repeatedJoinOneKeyWarnings(),
          ...this.lateRowWarnings(),
          ...this.simulationManifestWarnings(),

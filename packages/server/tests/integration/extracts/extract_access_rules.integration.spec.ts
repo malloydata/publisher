@@ -131,7 +131,7 @@ describe.skipIf(!URL)("an access rule over an extract", () => {
    it("is warned of where it compares no stored column that is copied unchanged", async () => {
       const pkg = await x.environment.getPackage(parsePackageName("rules"));
       const warnings = pkg
-         .getPackageMetadata()
+         .getPackageMetadata({ accessRuleWarnings: true })
          .warnings!.filter(({ code }) => code === CODE);
       expect(warnings.map(({ subject }) => subject!).sort()).toEqual(
          Object.keys(WARNED).sort(),

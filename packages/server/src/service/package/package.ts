@@ -735,6 +735,7 @@ const COMPUTED_PACKAGE_FIELDS: readonly string[] = [
    "secureGivens",
    "exploresWarnings",
    "warnings",
+   "accessRuleWarnings",
 ];
 
 /** Why a join-bypass finding is a warning and not a refusal (docs/authorize.md, "Gates are edge controls"). */
@@ -3023,7 +3024,9 @@ export class Package implements LoadGatedPackage {
          edits,
          found: async (changed) => {
             if (changed) await this.refreshExtracts();
-            else await this.refreshExtractStatuses();
+            else if ((await this.replanMovedExtracts()).length === 0) {
+               await this.refreshExtractStatuses();
+            }
             if (changed && isKept) await this.keepOriginFindings?.();
          },
       });
@@ -3935,9 +3938,10 @@ export class Package implements LoadGatedPackage {
    public async planUndecidedExtracts(): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder || this.released) return;
+      if ((await this.replanMovedExtracts()).length > 0) return;
       await this.mz.plan.settleExtracts(
          () => this.planExtractsOver(binder),
-         () => this.refreshExtractStatuses(),
+         () => this.afterExtractPlan(),
       );
    }
 
@@ -4263,6 +4267,59 @@ export class Package implements LoadGatedPackage {
       );
    }
 
+   /**
+    * The addresses the plan in force gives extracts whose connections lead
+    * elsewhere now, whatever the checks found since.
+    */
+   private async extractsReadingElsewhere(): Promise<string[]> {
+      const addresses: string[] = [];
+      for (const planned of this.mz.plan.lastExtractPlan ?? []) {
+         if (await this.extractConnectionChanged(planned)) {
+            addresses.push(planned.address);
+         }
+      }
+      return addresses;
+   }
+
+   /** See {@link MaterializationPackage.replanMovedExtracts}. */
+   public async replanMovedExtracts(): Promise<readonly string[]> {
+      const moved = await this.extractsReadingElsewhere();
+      if (moved.length === 0) return moved;
+      const over = this.configuredConnections();
+      const last = this.planning;
+      const isBeingMade =
+         last !== undefined &&
+         last.over.length === over.length &&
+         last.over.every((connection, i) => connection === over[i]) &&
+         (!last.isAnswered || this.mz.plan.isExtractPlanPending);
+      await (isBeingMade ? last.answer : this.refreshExtracts());
+      return moved;
+   }
+
+   private configuredConnections(): readonly object[] {
+      return extractBinderOf(this.malloyConfig)?.configuredConnections() ?? [];
+   }
+
+   /**
+    * The last planning {@link refreshExtracts} started, and the connections it
+    * is made over: whoever asks while it goes on joins it, as one started over
+    * would never land while callers retry. `isAnswered` once its bound passed
+    * or it ended.
+    */
+   private planning:
+      | { over: readonly object[]; isAnswered: boolean; answer: Promise<void> }
+      | undefined;
+
+   /** See {@link MaterializationPackage.extractConnectionChanged}. */
+   public async extractConnectionChanged(
+      planned: PlannedExtract,
+   ): Promise<string | undefined> {
+      if (!planned.readsFrom) return undefined;
+      return extractBinderOf(this.malloyConfig)?.connectionChanged(
+         planned.readsFrom,
+      );
+   }
+
    /** An extract origin's columns as it describes them now: a staged build's types. */
    public readonly describeExtractOrigin: OriginDescribe = (
       connection,
@@ -4314,12 +4371,45 @@ export class Package implements LoadGatedPackage {
     * the plan, one whose planning outlasts its bound leaves the plan
     * pending, and one whose status cannot be read reports none.
     */
-   public async refreshExtracts(): Promise<void> {
+   public refreshExtracts(): Promise<void> {
+      const planning = {
+         over: this.configuredConnections(),
+         isAnswered: false,
+         answer: Promise.resolve(),
+      };
+      this.planning = planning;
+      planning.answer = this.planExtractsAfresh().finally(() => {
+         planning.isAnswered = true;
+      });
+      return planning.answer;
+   }
+
+   private async planExtractsAfresh(): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder) return;
-      await this.mz.plan.refreshExtractPlan(() =>
-         this.planExtractsOver(binder),
+      await this.mz.plan.refreshExtractPlan(
+         () => this.planExtractsOver(binder),
+         () => this.extractPlanLanded?.(),
       );
+      await this.refreshExtractStatuses();
+   }
+
+   /**
+    * Set by the environment that serves the package: an extract plan is in
+    * force that was made after the load, or that outlasted it. The warnings
+    * of the package's access rules may then be others, and no read carries
+    * them (`Environment.logAccessRuleWarnings`).
+    */
+   public extractPlanLanded: (() => void) | undefined;
+
+   /** Whether the latest planning of its extracts outlasts the load's bound (extract_plan_state.ts). */
+   public isPlanningExtracts(): boolean {
+      return this.mz.plan.isExtractPlanPending;
+   }
+
+   /** What follows an extract plan that a background planning made. */
+   private async afterExtractPlan(): Promise<void> {
+      this.extractPlanLanded?.();
       await this.refreshExtractStatuses();
    }
 
@@ -4394,7 +4484,7 @@ export class Package implements LoadGatedPackage {
       this.mz.plan.replanExtracts(
          binder.planUndecided,
          () => this.planExtractsOver(binder),
-         () => this.refreshExtractStatuses(),
+         () => this.afterExtractPlan(),
       );
    }
 
@@ -4894,13 +4984,24 @@ export class Package implements LoadGatedPackage {
     * ON THE `/status` POLL PATH: runs for every package every few seconds.
     * Anything added below must be trivially cheap or memoized on the Model; an
     * unmemoized walk over model fields blocks the event loop for seconds.
+    *
+    * `shown.accessRuleWarnings`: whether `warnings` holds those of the
+    * package's access rules (access_warnings.ts). They are for its author and
+    * its operator, so they are left out unless the caller answers one of
+    * those: a publish, a bind, `--check`, or a read of a package that watch
+    * mode serves (`Environment.metadataForRead`). `accessRuleWarnings` says
+    * which, and never whether there are any.
     */
-   public getPackageMetadata(): ApiPackage {
+   public getPackageMetadata(
+      shown: { accessRuleWarnings?: boolean } = {},
+   ): ApiPackage {
+      const withAccessRules = shown.accessRuleWarnings === true;
       // A copy with the server-computed fields overlaid. `name` is the
       // registered name, which can differ from the one in publisher.json.
       const metadata: ApiPackage = {
          ...this.packageMetadata,
          name: this.packageName,
+         accessRuleWarnings: withAccessRules ? "included" : "withheld",
       };
       const warnings = this.exploreWarnings();
       if (warnings.length > 0) {
@@ -4942,7 +5043,10 @@ export class Package implements LoadGatedPackage {
                severity: "warn",
             }),
          ),
-         ...this.mz.warnings(this.annotationNearMissWarnings()),
+         ...this.mz.warnings(
+            this.annotationNearMissWarnings(),
+            withAccessRules ? "included" : "left-out",
+         ),
          ...this.planFailureWarnings(),
          ...this.definitionReplanWarnings(),
          // Not in exploresWarnings: an import-only file must not block publish.
@@ -4972,6 +5076,15 @@ export class Package implements LoadGatedPackage {
          metadata.warnings = allWarnings;
       }
       return metadata;
+   }
+
+   /**
+    * The warnings of the package's access rules alone, which its metadata
+    * leaves out unless it is asked for them: for the server's log
+    * (`Environment.logAccessRuleWarnings`).
+    */
+   public accessRuleWarnings(): ApiPackageWarning[] {
+      return this.mz.warnings([], "alone");
    }
 
    private modelWarnings(): ApiPackageWarning[] {

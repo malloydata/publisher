@@ -170,6 +170,11 @@ export interface RefusedInput {
    unnamed?: readonly UnnamedColumn[];
    /** With `unnamed`: the definition that reads the text, where one is known. */
    reader?: TextReader;
+   /**
+    * Of a table: the model files that name it. Set only for a new publish, whose
+    * answer is for its author.
+    */
+   files?: readonly string[];
    /** Publisher itself does not allow it, whatever its database would answer. */
    isForbidden?: true;
    /** A credential is written into its path or its text. */
