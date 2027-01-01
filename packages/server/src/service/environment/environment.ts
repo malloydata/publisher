@@ -49,7 +49,10 @@ import {
    type ReadContract,
    type NamedContract,
 } from "../inputs/named_contract";
-import type { CheckedConnections } from "../inputs/connection_fit";
+import {
+   type CheckedConnections,
+   ConnectionFit,
+} from "../inputs/connection_fit";
 import type { JudgedBy } from "../inputs/version_permits";
 import {
    finishFinding,
@@ -1278,6 +1281,8 @@ interface UnreadTables {
    secret?: true;
    /** The version has no whole contract yet, and `message` says all of it: `transient` where a database may answer later. */
    awaitsCapture?: { transient: boolean };
+   /** A connection no longer fits what the package was loaded for, and `message` says all of it. */
+   changed?: true;
    message: string;
    failedAt: string;
    /** Whether another of its files answers. */
@@ -1454,6 +1459,7 @@ export class Environment {
    private apiConnections: ApiConnection[];
    /** When each connection was last edited, for those edited since this environment was registered. */
    private readonly connectionEdits = new Map<string, Date>();
+   private destinationsEditedAt = new Date();
    private readonly registeredAt = new Date();
    /**
     * Warehouses materialization builds write to and serve from. A separate
@@ -2287,6 +2293,11 @@ export class Environment {
       return this.apiConnections;
    }
 
+   /** For its packages that have no permits, as those with no version. */
+   private readonly connectionFit = new ConnectionFit(() =>
+      this.checkedConnections(),
+   );
+
    /** The connections as a check of a version's inputs reads them: by the settings of the moment. */
    public checkedConnections(): CheckedConnections & { names(): string[] } {
       return {
@@ -2535,6 +2546,7 @@ export class Environment {
    private applyStorageDestinations(next: ApiConnection[]): void {
       const previous = this.destinations;
       this.destinations = next;
+      this.destinationsEditedAt = new Date();
       this.settingsEdit = ++settingsEdits;
       this.destinationsAuthoritative = true;
       this.warnOnDestinationOverlap();
@@ -7156,7 +7168,7 @@ export class Environment {
             ? undefined
             : decodeVersionFiles(held.row.fileManifest),
          connections: () => this.malloyConfig.malloyConfig,
-         dialectNow: (name) => this.malloyConfig.dialectNow(name),
+         fit: this.connectionFit,
          dryRun,
          contract,
          needsTypes: asPublished({}, requests ?? null).isNewPublish,
@@ -11022,6 +11034,7 @@ export class Environment {
       return [
          ...this.secretsUnreadable(),
          ...this.unversionedUnread(),
+         ...this.changedSinceLoad(),
          ...this.awaitingCapture(),
       ];
    }
@@ -11079,6 +11092,33 @@ export class Environment {
                message: [...said].join("\n"),
                failedAt: loadedAt.toISOString(),
                serving: !loaded.servesNothing(),
+            },
+         ];
+      });
+   }
+
+   private changedSinceLoad(): UnreadTables[] {
+      return [...this.packages.values()].flatMap((loaded) => {
+         const changed = loaded.changedConnections();
+         if (changed.length === 0) return [];
+         const at = changed.map(
+            (name) =>
+               this.connectionEdits.get(name) ?? this.destinationsEditedAt,
+         );
+         return [
+            {
+               packageName: loaded.getPackageName(),
+               changed: true as const,
+               message: changed
+                  .map(
+                     (name) =>
+                        `Connection ${JSON.stringify(name)} changed since the package was loaded, so sources that read through it are refused. Set the connection back, and they answer again with no reload. Or change the package's files where they do not fit, and reload the package.`,
+                  )
+                  .join("\n"),
+               failedAt: new Date(
+                  Math.max(...at.map((each) => each.getTime())),
+               ).toISOString(),
+               serving: true,
             },
          ];
       });

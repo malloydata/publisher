@@ -1,0 +1,148 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import type { Connection } from "@malloydata/malloy";
+import { beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { logger } from "../../logger";
+import { type CheckedConnections, ConnectionFit } from "./connection_fit";
+import { PackageFit } from "./package_fit";
+
+type Config = NonNullable<ReturnType<CheckedConnections["settings"]>>["config"];
+
+let edits: number;
+let config: Config;
+/** What the open connection is, by the settings of now; undefined before it is opened. */
+let opened: string | undefined;
+let open: () => Promise<string>;
+let fit: PackageFit;
+
+const edit = (of: Partial<Config>) => {
+   edits += 1;
+   opened = undefined;
+   config = { name: "wh", ...of } as Config;
+};
+const onProject = (defaultProjectId: string) =>
+   edit({ type: "bigquery", bigqueryConnection: { defaultProjectId } });
+
+beforeEach(() => {
+   edits = 0;
+   open = async () => "standardsql";
+   onProject("p");
+   const connections: CheckedConnections = {
+      edits: () => edits,
+      settings: (name) =>
+         name === "wh" ? { config, editedAt: new Date(0) } : undefined,
+      openedDialect: () => opened,
+      open: async () => {
+         opened = await open();
+         return {} as Connection;
+      },
+   };
+   fit = new PackageFit({
+      fit: new ConnectionFit(() => connections),
+      compiledFor: {
+         readAt: [{ connection: "wh", asked: "d.users", held: "p.d.users" }],
+         dialects: [{ name: "wh", dialect: "standardsql" }],
+      },
+      environment: "e",
+      package: "dev",
+   });
+});
+
+const table = (connection: string, tablePath: string) => ({
+   type: "table",
+   name: `${connection}:${tablePath}`,
+   dialect: "standardsql",
+   connection,
+   tablePath,
+   fields: [],
+});
+const ask = (runs = true, struct = table("wh", "p.d.users")) =>
+   fit.ask(
+      { query: { structRef: struct }, contents: {} },
+      { sourceName: "users", runs },
+   );
+
+const PERMIT = { permit: true as const };
+
+describe("a package with no version", () => {
+   it("has nothing to ask while its connections fit it", async () => {
+      expect(fit.isWhole()).toBe(true);
+      expect(fit.changed()).toEqual([]);
+      expect(await ask()).toEqual(PERMIT);
+   });
+
+   it("tells the caller of no table, project or connection, and the log once for each edit", async () => {
+      const warned = spyOn(logger, "warn");
+      try {
+         onProject("q");
+         expect(fit.isWhole()).toBe(false);
+         expect(fit.changed()).toEqual(["wh"]);
+         const answer = await ask();
+         expect(answer).toMatchObject({
+            refused: {
+               code: "load-table-resolves-elsewhere",
+               cause: "connection",
+               fixedBy: "operator",
+            },
+         });
+         expect(JSON.stringify(answer)).not.toMatch(/d\.users|"wh"|"[pq]"/);
+         await ask();
+         expect(
+            (warned.mock.calls as unknown[][]).map(([, of]) => of),
+         ).toMatchObject([
+            {
+               connection: "wh",
+               asked: "d.users",
+               held: "p.d.users",
+               now: "q.d.users",
+            },
+         ]);
+         onProject("r");
+         await ask();
+         expect(warned).toHaveBeenCalledTimes(2);
+      } finally {
+         warned.mockRestore();
+      }
+   });
+
+   it("says both ways out where the connection is another kind of database", async () => {
+      edit({ type: "postgres" });
+      expect(await ask()).toMatchObject({
+         refused: {
+            code: "load-table-unreadable",
+            message:
+               "A connection that source users reads through is now another kind of database.",
+            why: "Set the connection back to the kind of database that the package was loaded on, and the package answers again with no reload. Or change its files to fit the new database, and reload the package.",
+         },
+      });
+      expect(await ask(true, table("other", "t"))).toEqual(PERMIT);
+      const writes = (connectionName: string) =>
+         fit.ask(
+            { query: undefined, contents: {} },
+            {
+               sourceName: "users",
+               runs: true,
+               writesTo: { connectionName, table: "copy" },
+            },
+         );
+      expect(await writes("wh")).toHaveProperty("refused");
+      expect(await writes("other")).toEqual(PERMIT);
+   });
+
+   it("waits for a connection whose kind only the open one tells, but not to show SQL", async () => {
+      edit({ type: "publisher" });
+      expect(fit.isWhole()).toBe(false);
+      expect(await ask(false)).toEqual(PERMIT);
+      expect(opened).toBeUndefined();
+      open = async () => {
+         throw new Error("It is down.");
+      };
+      expect(await ask()).toEqual({ waiting: true, unread: "input" });
+
+      edit({ type: "publisher" });
+      open = async () => "postgres";
+      expect(await ask()).toHaveProperty("refused");
+      expect(await ask(false)).toHaveProperty("refused");
+   });
+});

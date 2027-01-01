@@ -33,6 +33,8 @@ import {
    type LoadFinding,
    virtualTypeConflict,
 } from "../inputs/binding_check";
+import type { ConnectionFit, Written } from "../inputs/connection_fit";
+import { type CompiledFor, PackageFit } from "../inputs/package_fit";
 import {
    asNamed,
    contractAnswers,
@@ -44,7 +46,6 @@ import { READ_LIVE_UNRECORDED, type OnMiss } from "../inputs/schema_source";
 import { refusedToBuilds } from "../inputs/duckdb_release_reads";
 import type { LoadInputsResult } from "./load/protocol";
 import {
-   dialectsOf,
    refusalFindingFor,
    refusalOf,
    refusedSourcesOf,
@@ -490,7 +491,6 @@ import {
 import { sha256Hex } from "../address/digest";
 import { parseSourceID } from "../core/source_identity";
 import {
-   refusedSinceLoad,
    columnsBySource,
    VersionPermits,
    type VersionPermitsParts,
@@ -540,8 +540,9 @@ export interface PackageOfVersion {
       VersionPermitsParts,
       "checks" | "version" | "loadedAt" | "judgedBy"
    >;
-   /** The dialect of a connection of its environment now; undefined where nothing tells it. */
-   dialectNow?(connectionName: string): string | undefined;
+   /** What it was compiled for, and what says whether its connections still fit that. Asked where there are no `permits`. */
+   compiledFor?: CompiledFor;
+   fit?: ConnectionFit;
    /** Its environment's destinations, for a package that declares extracts. */
    extracts?: ExtractEnvironment;
    /** A read or a build found the stored tables at `addresses` altered: bind the version anew. */
@@ -1066,7 +1067,7 @@ export class Package implements LoadGatedPackage {
    public runInputs: PackageToRun["runInputs"];
    /** {@link PackageOfVersion.incompatibleFound}. */
    private incompatibleFound: PackageOfVersion["incompatibleFound"];
-   private dialectNow: PackageOfVersion["dialectNow"];
+   private fit?: PackageFit;
    private get mz(): PackageMaterialization {
       if (this.held) {
          const { version, errorOf } = this.held;
@@ -1656,17 +1657,11 @@ export class Package implements LoadGatedPackage {
    private askPermitsFor(modelPath: string, model: Model): void {
       const { permits } = this;
       if (!permits) {
-         let compiledIn: ReturnType<typeof dialectsOf> | undefined;
-         model.setChangedDialect?.(() => {
-            compiledIn ??= dialectsOf(model.getModelDef()?.contents);
-            for (const [name, dialects] of compiledIn) {
-               const now = this.dialectNow?.(name);
-               if (now === undefined) continue;
-               if (dialects.size > 1 || !dialects.has(now)) {
-                  return (...of) => this.changedSinceLoad(...of);
-               }
-            }
-            return undefined;
+         model.setAskFit?.(() => {
+            const { fit } = this;
+            return !fit || fit.isWhole()
+               ? undefined
+               : (...of) => fit.ask(...of);
          });
          return;
       }
@@ -1694,22 +1689,6 @@ export class Package implements LoadGatedPackage {
                (query) => permits.noteRejected(query),
                () => {},
             ),
-      );
-   }
-
-   private changedSinceLoad(
-      compiled: CompiledQuery,
-      sourceName: string | undefined,
-   ): LoadFinding | undefined {
-      const { dialectNow } = this;
-      return (
-         dialectNow &&
-         refusedSinceLoad(compiled, {
-            environment: this.environmentName,
-            package: this.packageName,
-            sourceName,
-            dialectNow,
-         })
       );
    }
 
@@ -2514,7 +2493,8 @@ export class Package implements LoadGatedPackage {
       permits,
       extracts,
       incompatibleFound,
-      dialectNow,
+      compiledFor,
+      fit,
       asIfBuilt,
       overBuilt,
       runInputs,
@@ -2579,7 +2559,14 @@ export class Package implements LoadGatedPackage {
       );
       pkg.dryRun = dryRun;
       pkg.incompatibleFound = incompatibleFound;
-      pkg.dialectNow = dialectNow;
+      if (fit && compiledFor && !permits) {
+         pkg.fit = new PackageFit({
+            fit,
+            compiledFor,
+            environment: environmentName,
+            package: packageName,
+         });
+      }
       pkg.asIfBuilt = asIfBuilt;
       pkg.overBuilt = overBuilt;
       pkg.runInputs =
@@ -3437,6 +3424,11 @@ export class Package implements LoadGatedPackage {
       return this.permits?.connectionNames() ?? [];
    }
 
+   /** With no permits: the connections that no longer fit what it was loaded for. */
+   public changedConnections(): string[] {
+      return this.fit?.changed() ?? [];
+   }
+
    /** Why files are refused for a connection's secret that cannot be decrypted. */
    public secretsUnreadable(): string[] {
       return (this.held?.version.paths ?? []).flatMap((path) => {
@@ -4035,18 +4027,23 @@ export class Package implements LoadGatedPackage {
       );
    }
 
-   private refusalToBuild(
+   private async refusalToBuild(
       name: string,
       root: unknown,
       modelDef: unknown,
-      how?: { build: boolean },
-   ): SourceRefusedError | undefined {
+      { writesTo, ...how }: { build?: boolean; writesTo?: Written } = {},
+   ): Promise<SourceRefusedError | InputCheckPendingError | undefined> {
       const { contents } = (modelDef ?? {}) as Partial<ModelDef>;
-      const changed = this.changedSinceLoad(
+      const fits = await this.fit?.ask(
          { query: root, contents, ...how },
-         name,
+         { sourceName: name, runs: true, writesTo },
       );
-      if (changed) return new SourceRefusedError(name, changed);
+      if (fits && "refused" in fits) {
+         return new SourceRefusedError(name, fits.refused);
+      }
+      if (fits && "waiting" in fits) {
+         return new InputCheckPendingError(name, fits.unread);
+      }
       const contract = this.inputs?.contract;
       if (!contract || !this.inputVerdicts) return undefined;
       const refusal = refusalOf(
@@ -4147,8 +4144,14 @@ export class Package implements LoadGatedPackage {
             );
          });
       }
+      const writesTo = {
+         connectionName: planned.connection,
+         table: planned.target,
+      };
       if (compiled) {
-         return this.refusalToBuild(name, compiled.query, compiled.modelDef);
+         return this.refusalToBuild(name, compiled.query, compiled.modelDef, {
+            writesTo,
+         });
       }
       return this.withModels([planned.modelPath], ([model]) => {
          const modelDef = model?.getModelDef();
@@ -4157,6 +4160,7 @@ export class Package implements LoadGatedPackage {
             name,
             [contents?.[planned.queryName], contents?.[name]],
             modelDef,
+            { writesTo },
          );
       });
    }

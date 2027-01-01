@@ -13,8 +13,13 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import { answerTo } from "../../test_helpers/every_query";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
+import { writePackageFiles } from "../../test_helpers/temp_package";
+import { parsePackageName } from "../core/identity";
 import type { StartingEnvironment } from "../environment/environment";
 import { withModel } from "../package/load_package";
+import { packageLoadProblems } from "../server_root/environment_store";
+import * as fs from "fs";
+import * as path from "path";
 
 const STORED = ["env-1", "pkg", "1.0.0"] as const;
 
@@ -42,17 +47,17 @@ beforeEach(async () => {
       );
       return run.call(this, own, ...of);
    });
-   stand = await heldServer(undefined, () => ({
-      connections: () =>
-         [
-            {
-               name: "warehouse",
-               type: "bigquery",
-               bigqueryConnection: { defaultProjectId: project },
-            },
-         ] as ReturnType<StartingEnvironment["connections"]>,
-   }));
+   stand = await heldServer(undefined, () => ({ connections }));
 });
+/** The connections as their settings have them. */
+const connections = () =>
+   [
+      {
+         name: "warehouse",
+         type: "bigquery",
+         bigqueryConnection: { defaultProjectId: project },
+      },
+   ] as ReturnType<StartingEnvironment["connections"]>;
 afterEach(async () => {
    quoted.mockRestore();
    await stand.close();
@@ -117,4 +122,103 @@ it("refuses what reads the table until the project is set back", async () => {
 
    project = "p";
    expect(await ask()).toMatchObject({ rows: ['{"n":2}'] });
+}, 60_000);
+
+it("refuses it in a package with no version, until the project is set back or the package is reloaded", async () => {
+   const { environment, warehouse } = stand.server;
+   for (const [at, rows] of [
+      ["p", 2],
+      ["q", 5],
+   ] as const) {
+      await warehouse.runSQL(`ATTACH ':memory:' AS ${at}`);
+      await warehouse.runSQL(`CREATE SCHEMA ${at}.d`);
+      await warehouse.runSQL(
+         `CREATE TABLE ${at}.d.users AS SELECT * FROM range(${rows}) t(id)`,
+      );
+   }
+   // As BigQuery's client does, it reads a name of two parts in its project, and says so.
+   const read = warehouse.fetchSchemaForTables.bind(warehouse);
+   const asked = spyOn(warehouse, "fetchSchemaForTables").mockImplementation(
+      async (tables, ...rest) => {
+         const at = Object.fromEntries(
+            Object.keys(tables).map((key) => [key, `${project}.d.users`]),
+         );
+         const { schemas, errors } = await read(at, ...rest);
+         return {
+            errors,
+            schemas: Object.fromEntries(
+               Object.entries(schemas).map(([key, schema]) => [
+                  key,
+                  { ...schema, dialect: "standardsql" },
+               ]),
+            ),
+         };
+      },
+   );
+   const own = environment.checkedConnections.bind(environment);
+   const settings = spyOn(environment, "checkedConnections").mockImplementation(
+      () => ({
+         ...own(),
+         edits: () => project.charCodeAt(0),
+         settings: (name) => {
+            const config = connections().find((each) => each.name === name);
+            return config && { config, editedAt: new Date(0) };
+         },
+      }),
+   );
+   try {
+      const folder = path.join(fs.realpathSync(stand.directory), "source");
+      writePackageFiles(
+         folder,
+         {
+            "users.malloy":
+               "source: users is warehouse.table('d.users')\nsource: one is warehouse.sql('SELECT 1 AS id')",
+         },
+         { manifest: { name: "dev" } },
+      );
+      await environment.setLiveRoot("dev", folder);
+      await environment.addPackage("dev");
+      const ask = async (source: string) =>
+         withModel(
+            await environment.getPackage(parsePackageName("dev")),
+            "users.malloy",
+            (model) =>
+               answerTo(
+                  model!,
+                  `run: ${source} -> { aggregate: n is count() }`,
+                  {},
+               ),
+         );
+      const told = () =>
+         packageLoadProblems("e", environment).map(({ message }) => message);
+      expect(await ask("users")).toMatchObject({ rows: ['{"n":2}'] });
+      expect(told()).toEqual([]);
+
+      project = "q";
+      expect(await ask("users")).toMatchObject({
+         refused: {
+            name: "SourceRefusedError",
+            message:
+               "Source users is refused: a table name that it uses leads to another table now. The settings of its connection send the name elsewhere than when the package was loaded. Set them back, and the package answers again with no reload. Or reload the package, which then reads the table that the name leads to now.",
+         },
+      });
+      expect(await ask("one")).toMatchObject({ rows: ['{"n":1}'] });
+      expect(told()).toEqual([
+         expect.stringContaining('Connection "warehouse" changed since'),
+      ]);
+
+      project = "p";
+      expect(await ask("users")).toMatchObject({ rows: ['{"n":2}'] });
+      expect(told()).toEqual([]);
+
+      project = "q";
+      await environment.getPackage(parsePackageName("dev"), true, {
+         refreshSchemas: true,
+      });
+      expect(await ask("users")).toMatchObject({ rows: ['{"n":5}'] });
+      expect(told()).toEqual([]);
+   } finally {
+      asked.mockRestore();
+      settings.mockRestore();
+   }
 }, 60_000);

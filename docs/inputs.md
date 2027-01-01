@@ -318,12 +318,11 @@ a new version is published, also with `refuseOnDrift` off
 ([§6](#when-a-connection-no-longer-fits-a-version)). And with `refuseOnDrift` off, any other break is only
 reported for every other source.
 
-A package served with no version has no contract, but it is held to the kind of each connection too:
-a query or a report tile over a source compiled for another kind of database than its connection is
-now answers 409 `SOURCE_REFUSED`, under every setting, until the connection is set back or a reload
-succeeds. A build compiles the models again, for the database as it is now. The kind is read from
-the connection's settings, and nothing is asked of a database. A `publisher` connection is held to
-this while it is open, by the kind of its remote. `/status` does not list these refusals.
+A package served with no version has no contract, but its connections have to fit it in the same way:
+what reads a connection that became another kind of database, or a table name that now leads to another
+table, answers 409 `SOURCE_REFUSED`, under every setting, until the connection is set back or a reload
+succeeds ([§6](#when-a-connection-no-longer-fits-a-version)). A build compiles the models again, for the
+database as it is now.
 
 A source that is answered from a stored table reads that table, and not what the table was built from.
 Where a break is only reported, the table can be built again over the changed input, and what reads the
@@ -1077,15 +1076,19 @@ There are two ways out.
 
 Stored tables and extracts of the new version are built again where the new connection leads.
 
+**A package with no version** has nothing to publish. Set the connection back, and it answers again
+with no reload. Or change its files as above, and reload it (`?reload=true`, or `reload_package`). It
+is not loaded again by itself. `/status` lists it under `loadErrors` with `stale: true` until then.
+
 The kind of a `publisher` connection is its remote's, and only the open connection tells it. After an
-edit of any connection of the environment, the next query of a version that reads through one opens it
+edit of any connection of the environment, the next query that reads through one opens it
 first, and waits up to 5 seconds. A connection that does not open is tried again after a minute; until
 then the query answers 503 `INPUT_CHECK_PENDING`.
 
 **What is not noticed.** Another default schema, database or search path on Postgres, MySQL,
 Snowflake, Databricks, Trino or SQL Server; another database behind the same kind of connection; and
 another credential on a BigQuery connection that names no project. Only the columns are compared
-there, and a table with the same columns answers. After such an edit, publish a new version.
+there, and a table with the same columns answers. For a package with no version, nothing is.
 
 ### A contract captured by another release
 

@@ -27,7 +27,7 @@ import {
    withSurface,
 } from "../governance/surface_view";
 import type { LoadFinding } from "../inputs/binding_check";
-import type { Permit, Unread } from "../inputs/permit_proof";
+import type { FitAnswer, Permit, Unread } from "../inputs/permit_proof";
 import {
    refusalFindingFor,
    refusalOf,
@@ -434,10 +434,10 @@ type PermitAnswer = Awaited<
 >;
 
 /** `asked`, until `signal` ends the query. The check that it may wait for goes on. */
-async function waitedFor(
-   asked: Promise<PermitAnswer>,
+async function waitedFor<Answer extends PermitAnswer | FitAnswer<LoadFinding>>(
+   asked: Promise<Answer>,
    signal: AbortSignal | undefined,
-): Promise<PermitAnswer> {
+): Promise<Answer> {
    const since = performance.now();
    let outcome: Parameters<typeof recordInputCheckWait>[0] = "left";
    try {
@@ -490,15 +490,15 @@ export interface ModelServingHost {
     */
    inputVerdicts?(): ReadonlyMap<string, InputVerdict> | undefined;
    /**
-    * Where no permit is asked: what finds, in the caller's form, that a query was
-    * compiled in another dialect than a connection it reads has now. Undefined while
-    * every connection of the model has the dialect it was compiled in. Reads nothing.
+    * Where no permit is asked: what says whether the connections that a query reads
+    * still fit what its package was loaded for, in the form of {@link askPermit}.
+    * Undefined while every one does, which the settings alone say.
     */
-   changedDialect?():
+   askFit?():
       | ((
            compiled: CompiledQuery,
-           sourceName: string | undefined,
-        ) => SourceRefusedError["finding"] | undefined)
+           asker: { sourceName: string | undefined; runs: boolean },
+        ) => Promise<FitAnswer<LoadFinding>>)
       | undefined;
    /**
     * Asks for the permit to run a query that reaches what `compiled` does
@@ -1733,7 +1733,7 @@ export class ModelServing {
    /**
     * Why `runnable`, a query the access rules have admitted, may not run now,
     * nor its SQL be shown. Undefined when it may. Where the host asks for no permit,
-    * only a connection of another dialect refuses it.
+    * only a connection that no longer fits its package refuses it.
     */
    async permitRefusal(
       runnable: QueryMaterializer,
@@ -1760,12 +1760,9 @@ export class ModelServing {
       | undefined
    > {
       const { askPermit } = this.host;
-      const changed = askPermit ? undefined : this.host.changedDialect?.();
-      if (!askPermit && !changed) return undefined;
-      const compiled = await compiledFormsOf(
-         runnable,
-         askPermit ? live : runnable,
-      );
+      const askFit = askPermit ? undefined : this.host.askFit?.();
+      if (!askPermit && !askFit) return undefined;
+      const compiled = await compiledFormsOf(runnable, live);
       const queried = queriedSourceName(compiled.query, request);
       const named = this.nameForCaller(undefined, queried, privileges);
       const refusedBy = (finding: SourceRefusedError["finding"]) =>
@@ -1775,21 +1772,21 @@ export class ModelServing {
             undefined,
             named === undefined || finding.location?.sourceName !== named,
          );
-      if (!askPermit) {
-         const finding = changed?.(compiled, named);
-         return finding && refusedBy(finding);
-      }
-      const asked = askPermit(compiled, {
-         sourceName: named,
-         queried,
-         runs,
-         pinned: pinned?.snapshot,
-      });
+      const asked: Promise<PermitAnswer | FitAnswer<LoadFinding>> = askPermit
+         ? askPermit(compiled, {
+              sourceName: named,
+              queried,
+              runs,
+              pinned: pinned?.snapshot,
+           })
+         : askFit!(compiled, { sourceName: named, runs });
       const answer = runs
          ? await waitedFor(asked, request.abortSignal)
          : await asked;
       if ("permit" in answer) {
-         if (ctx) ctx.inputsCheckedAt = answer.checkedAt;
+         if (ctx && "checkedAt" in answer) {
+            ctx.inputsCheckedAt = answer.checkedAt;
+         }
          return undefined;
       }
       if ("contractRequired" in answer) return new ContractRequiredError();

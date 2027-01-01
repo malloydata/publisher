@@ -255,15 +255,21 @@ export const readerNamed = (sourceName: string | undefined): string =>
    sourceName === undefined ? "this query" : `source ${sourceName}`;
 
 /**
- * What a caller hears of a package with no version whose connection is of another
- * dialect than it was loaded on: as a version's does, but a reload repairs it.
+ * What a caller hears of a package with no version whose connection no longer fits what
+ * it was loaded for: as of a version, but a reload repairs it.
  */
 export const changedSinceLoad = (
-   finding: Extract<Finding, { kind: "dialect_changed" }>,
+   finding: Extract<
+      Finding,
+      { kind: "dialect_changed" | "resolves_elsewhere" }
+   >,
    sourceName: string | undefined,
 ): FindingDraft => ({
    ...saidOf(finding, sourceName),
-   why: "Set the connection back to the kind of database that the package was loaded on, or reload the package.",
+   why:
+      finding.kind === "dialect_changed"
+         ? "Set the connection back to the kind of database that the package was loaded on, and the package answers again with no reload. Or change its files to fit the new database, and reload the package."
+         : "The settings of its connection send the name elsewhere than when the package was loaded. Set them back, and the package answers again with no reload. Or reload the package, which then reads the table that the name leads to now.",
 });
 
 /** What both parts say: what is wrong, how to repair it, and who can. */

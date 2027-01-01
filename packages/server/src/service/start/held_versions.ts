@@ -560,6 +560,7 @@ export class HeldVersions implements VersionHolder {
    ): Pick<
       PackageOfVersion,
       | "version"
+      | "compiledFor"
       | "permits"
       | "incompatibleFound"
       | "asIfBuilt"
@@ -585,6 +586,7 @@ export class HeldVersions implements VersionHolder {
             () => this.#makeAgain(name, row, held.record as VersionRecord),
             (...of) => this.#whyRefused(held, ...of),
          ),
+         compiledFor: (held.record as VersionRecord).current.compiled?.version,
          ...(checks &&
             !isUnversioned(row) && {
                permits: {

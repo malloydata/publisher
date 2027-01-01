@@ -419,7 +419,7 @@ export function packageLoadProblems(
          packageName,
          {
             message:
-               unread.secret === true || unread.awaitsCapture
+               unread.secret || unread.awaitsCapture || unread.changed
                   ? message
                   : `A table or a SQL text that the package reads could not be read, so the files that read it are refused ${until}: ${message}`,
             failedAt,

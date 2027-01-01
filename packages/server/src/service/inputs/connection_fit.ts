@@ -23,6 +23,7 @@ import {
    type CheckClock,
    endedInTime,
    outsideCallers,
+   systemClock,
    WAIT_MS,
 } from "./connection_checks";
 import type { Finding } from "./judge";
@@ -110,7 +111,7 @@ export class ConnectionFit {
       private readonly connections: (
          environmentId: string,
       ) => CheckedConnections | undefined,
-      private readonly clock: CheckClock,
+      private readonly clock: CheckClock = systemClock,
    ) {}
 
    /** How the names of what is held stand by the settings of now; undefined where nothing says what it was compiled for. */
