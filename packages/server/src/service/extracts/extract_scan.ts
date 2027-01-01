@@ -77,9 +77,13 @@ import {
    FRESHNESS_WINDOW_PROBLEM,
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
-import type { ExtractPackageWindowMax } from "../materialization/domain/extract_generation";
+import {
+   namesExtractAddress,
+   type ExtractPackageWindowMax,
+} from "../materialization/domain/extract_generation";
 import { identifier, stringLiteral } from "../core/malloy_text";
 import { overlayKey } from "../core/overlay_key";
+import { savedTargetPath } from "../core/saved_target";
 import type { QueryMetadata } from "../connections/query_metadata";
 import { readQueryMetadataGroup } from "../materialization/domain/query_metadata_group";
 import {
@@ -2129,6 +2133,21 @@ export function extractTargetTableOf(
    if (!placed) return undefined;
    const [, schema, table] = placed.split(".");
    return schema.toLowerCase() === "main" ? table.toLowerCase() : undefined;
+}
+
+/**
+ * Whether `held`, where `connection` read the table `asked`, is an extract's: an address,
+ * or the one path by which a save names the target that `asked` names. Where its rows are
+ * is the bind's to say, so no place is recorded of it.
+ */
+export function isPlaceOfExtract(
+   connection: string,
+   asked: string,
+   held: string,
+): boolean {
+   if (namesExtractAddress(held)) return true;
+   const target = extractTargetTableOf(connection, asked);
+   return target !== undefined && held === savedTargetPath(target);
 }
 
 /** `source` as a caller-dependent read names it: gated by a `kind` gate. */

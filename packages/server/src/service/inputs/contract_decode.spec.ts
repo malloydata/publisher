@@ -11,6 +11,7 @@ import {
    ContractUnreadableError,
    decodeContract,
    decodeContractInputs,
+   dialectsOf,
    TypeNames,
 } from "./contract";
 
@@ -29,6 +30,12 @@ const table = (handle: string, origin = "inferred") => ({
       fields: [{ name: "id", type: "number" }],
    },
 });
+
+/** A table on `lake`, which is a database of the kind `dialect`. */
+const tableIn = (dialect: string, handle: string) => {
+   const input = table(handle);
+   return { ...input, schema: { ...input.schema, dialect } };
+};
 
 const virtual = (fields: unknown[], origin = "declared") => ({
    connectionName: "lake",
@@ -183,5 +190,91 @@ describe("a contract decoded input by input", () => {
          expect(thrown).toBeInstanceOf(ContractUnreadableError);
          expect(thrown).not.toBeInstanceOf(ContractFormatNewerError);
       }
+   });
+});
+
+describe("the kind of database of a connection", () => {
+   const listing = (connections: unknown, ...inputs: unknown[]) => ({
+      ...contract(...inputs),
+      connections,
+   });
+   const lake = (dialect: string) => ({ name: "lake", dialect });
+
+   it("is one, whichever input comes last", () => {
+      const [a, b] = [tableIn("snowflake", "a"), tableIn("postgres", "b")];
+      const saying = (first: string, second: string) =>
+         `The contract is unreadable: it gives connection "lake" two kinds of database, ${first} and ${second}`;
+      expect(() => decodeContractInputs(contract(a, b))).toThrow(
+         saying("snowflake", "postgres"),
+      );
+      expect(() => decodeContractInputs(contract(b, a))).toThrow(
+         saying("postgres", "snowflake"),
+      );
+      expect(() => decodeContractInputs(contract(a, b))).toThrow(
+         ContractUnreadableError,
+      );
+   });
+
+   it("is said with no more of a long name than its start", () => {
+      const name = "l".repeat(4_000);
+      const [a, b] = ["snowflake", "postgres"].map((dialect) => ({
+         name,
+         dialect,
+      }));
+      expect(() => decodeContractInputs(listing([a, b]))).toThrow(
+         new RegExp(`connection "l{200}…" two kinds of database`),
+      );
+   });
+
+   it("is the same in the list and in the inputs", () => {
+      const input = tableIn("snowflake", "a");
+      expect(() =>
+         decodeContractInputs(listing([lake("postgres")], input)),
+      ).toThrow("two kinds of database, postgres and snowflake");
+      const { contract: kept } = decodeContractInputs(
+         listing([lake("snowflake"), { name: "wh", dialect: "duckdb" }], input),
+      );
+      expect(dialectsOf(kept)).toEqual(
+         new Map([
+            ["lake", "snowflake"],
+            ["wh", "duckdb"],
+         ]),
+      );
+   });
+
+   it("is read from the inputs of a contract that has no list", () => {
+      const { contract: kept } = decodeContractInputs(
+         contract(tableIn("snowflake", "a"), virtual([])),
+      );
+      expect(kept).not.toHaveProperty("connections");
+      expect(dialectsOf(kept)).toEqual(new Map([["lake", "snowflake"]]));
+   });
+
+   it("refuses a list in another form, and quotes no text of it that is no name", () => {
+      for (const connections of [
+         "lake",
+         [null],
+         [{ name: "lake" }],
+         [{ name: "", dialect: "duckdb" }],
+         [{ name: "lake", dialect: "duck db\nforged" }],
+      ]) {
+         expect(() =>
+            decodeContractInputs(listing(connections, table("a"))),
+         ).toThrow(
+            "The contract is unreadable: connections is not a list of names and dialects",
+         );
+      }
+      // An input's dialect is any text.
+      let said = "";
+      try {
+         decodeContractInputs(
+            contract(tableIn("a\nforged", "a"), tableIn("postgres", "b")),
+         );
+      } catch (error) {
+         said = (error as Error).message;
+      }
+      expect(said).toBe(
+         'The contract is unreadable: it gives connection "lake" two kinds of database',
+      );
    });
 });

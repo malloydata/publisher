@@ -1029,6 +1029,37 @@ describe("a contract that this release cannot use", () => {
       }
    });
 
+   it("names the connection that it gives two kinds of database, wherever it is kept", async () => {
+      const first = await publish(await newEnvironment(), source("1.0.0"));
+      const { schema } = first.inputsAnswer().contract!;
+      const connections = [{ name: "duckdb", dialect: "postgres" }];
+      const two = { ...schema, connections };
+      const hosted = path.join(envPath, "two-kinds.json");
+      fs.writeFileSync(hosted, JSON.stringify({ schema: two }));
+      for (const [contract, location] of [
+         [JSON.stringify(two), null],
+         [null, hosted],
+      ]) {
+         await db.run(
+            `UPDATE version_contracts
+             SET contract = ?, contract_file = NULL, contract_location = ?
+             WHERE environment_id = ? AND package_name = ? AND version_id = ?`,
+            [contract, location, ENV_ID, PKG, "1.0.0"],
+         );
+         if (contract) await moveOldContracts(db);
+         const { answer } = await answerOf();
+         expect(answer).toMatchObject({
+            status: 424,
+            json: {
+               reason: "CONTRACT_UNREADABLE",
+               message: expect.stringContaining(
+                  'it gives connection "duckdb" two kinds of database, postgres and duckdb. Send the right contract file as `contractLocation`, or publish a new version.',
+               ),
+            },
+         });
+      }
+   });
+
    it("of a host is one to mend where nothing or no contract is there, and answers once it is", async () => {
       const first = await publish(await newEnvironment(), source("1.0.0"));
       const forms = JSON.stringify(first.inputsAnswer().contract!);

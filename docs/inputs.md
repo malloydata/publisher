@@ -196,6 +196,16 @@ drifted lends its columns no type. A host's contract is completed only by its ho
 `upstreamSchemas`, each load reads the build plan's types live. Releases before 0.30.0 ignore the
 field, and two contracts are compared on `inputs` alone.
 
+**It names each connection once** (0.33.0). The machine form's optional `connections` lists every
+connection that the version names, one that no input is on too, each with its `name` and its
+`dialect`: the kind of database that the version is compiled for. A release before 0.33.0 ignores the
+field, and a contract without it is not written again to add it: its inputs say the kinds. A
+contract that gives one connection two kinds, in two inputs or in an input and the list, is refused
+with 424 `CONTRACT_UNREADABLE`, which names the connection, since nothing says which of the two the
+version was compiled for. So a contract that lacks an input is not completed on a connection that is
+another kind of database now: the input stays missing until the connection is set back. A
+`connections` value that is no list of names and dialects is refused with the same code.
+
 **A publish says which types changed** (0.33.0). Its answer has the package warning
 `load-input-type-changed` for each table and `.sql()` text with a column of another type than in the
 version published last before it, whatever the two version numbers are. "Before" is the order in which

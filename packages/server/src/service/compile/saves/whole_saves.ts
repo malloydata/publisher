@@ -36,6 +36,13 @@ import {
 } from "./extract_targets";
 import { makeSaves, type MadeSave, type SavesJob } from "./make_saves";
 import type { MissingInput, ParsedTexts } from "./model_keys";
+import {
+   dialectsOf,
+   listedDialects,
+   otherPathsOf,
+   type VersionContract,
+} from "../../inputs/contract";
+import { isPlaceOfExtract } from "../../extracts/extract_scan";
 import { type BoundExtracts, PackageFiles } from "./package_files";
 import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
 import type { BuildModels } from "../../materialization/plan/build_models";
@@ -361,6 +368,103 @@ function idOf(input: GivenInput | MissingInput): string {
    return JSON.stringify([input.kind, input.connection, text]);
 }
 
+/** The dialect of each connection that the files of `saves` name. */
+export function dialectsNamed({
+   inputs,
+   connections,
+   dialects,
+}: Pick<WholeSaves, "inputs" | "connections" | "dialects">): Map<
+   string,
+   string
+> {
+   const known = new GivenSchemas(inputs, connections).dialects;
+   const names = [
+      ...inputs.map((i) => i.connection),
+      ...dialects.map((d) => d.name),
+   ];
+   return new Map(
+      names.flatMap((name) => {
+         const dialect = known.get(name);
+         return dialect ? [[name, dialect] as const] : [];
+      }),
+   );
+}
+
+/**
+ * `VersionFile.readAt`: of the tables that the job was given, and of those that only
+ * `contract` has. The query of an extract is no file's, so the job was not given all
+ * that it reads.
+ */
+function placesOf(
+   inputs: readonly GivenInput[],
+   contract: VersionContract | undefined,
+): VersionFile["readAt"] {
+   const given = inputs.flatMap((input) =>
+      input.kind === "table" && input.schema
+         ? [
+              {
+                 connection: input.connection,
+                 asked: input.name,
+                 held: input.schema.tablePath,
+              },
+           ]
+         : [],
+   );
+   const named = new Set(given.map(nameOf));
+   const others = (contract?.inputs ?? []).flatMap((input) => {
+      if (input.kind !== "table") return [];
+      const { connectionName: connection, handle: held } = input;
+      const paths = otherPathsOf(input);
+      return (paths.length > 0 ? paths : [held])
+         .map((asked) => ({ connection, asked, held }))
+         .filter((place) => !named.has(nameOf(place)));
+   });
+   return [...given, ...others]
+      .filter(
+         ({ connection, asked, held }) =>
+            !isPlaceOfExtract(connection, asked, held),
+      )
+      .sort((a, b) => (nameOf(a) < nameOf(b) ? -1 : 1));
+}
+
+const nameOf = ({
+   connection,
+   asked,
+}: Pick<VersionFile["readAt"][number], "connection" | "asked">) =>
+   JSON.stringify([connection, asked]);
+
+/**
+ * What `said` holds that the job's `inputs` and `dialects`, which the key of its file
+ * holds, do not say. Environments share a version file, and each is told what it says,
+ * so its key holds this too. Undefined: there is none.
+ */
+function onlyInContract(
+   said: Pick<VersionFile, "readAt" | "dialects">,
+   { inputs, dialects }: Pick<WholeSaves, "inputs" | "dialects">,
+): Pick<VersionFile, "readAt" | "dialects"> | undefined {
+   const given = new Set(
+      inputs.flatMap((input) =>
+         input.kind === "table" && input.schema
+            ? [nameOf({ connection: input.connection, asked: input.name })]
+            : [],
+      ),
+   );
+   const inKey = [
+      ...inputs.map(({ connection: name, dialect }) => ({ name, dialect })),
+      ...dialects,
+   ];
+   const only = {
+      readAt: said.readAt.filter((place) => !given.has(nameOf(place))),
+      dialects: said.dialects.filter(({ name, dialect }) => {
+         const held = inKey.filter((one) => one.name === name);
+         return (
+            held.length === 0 || held.some((one) => one.dialect !== dialect)
+         );
+      }),
+   };
+   return only.readAt.length + only.dialects.length > 0 ? only : undefined;
+}
+
 /**
  * Writes the file of the version whose saves `made` are, after them, and
  * answers it with its key and the inputs hash in it, for the version's row: a start cannot
@@ -371,6 +475,7 @@ export async function writeVersionFile(
    versions: VersionFiles,
    {
       contentHash,
+      contract,
       made,
       rewritten,
       inputs,
@@ -384,6 +489,8 @@ export async function writeVersionFile(
       Pick<VersionFile, "contentHash" | "listing"> & {
          /** The job that made them. */
          job?: Pick<SavesJob, "extracts" | "storedTables" | "verdicts">;
+         /** What it was made over, whole or not: it holds what the extracts' own queries read. */
+         contract?: VersionContract;
       },
 ): Promise<{ key: string; inputsHash: string; file: VersionFile } | undefined> {
    if (made.some(({ save }) => save)) {
@@ -413,12 +520,20 @@ export async function writeVersionFile(
    }
    files.sort((a, b) => (a.path < b.path ? -1 : 1));
    const compilerOutput = VERSION_OUTPUT;
+   const named = dialectsNamed({ inputs, connections, dialects });
+   const said = {
+      readAt: placesOf(inputs, contract),
+      // What the contract says stands.
+      dialects: listedDialects(new Map([...named, ...dialectsOf(contract)])),
+   };
+   const contractOnly = onlyInContract(said, { inputs, dialects });
    const inputsHash = compileInputsHash(
       new GivenSchemas(inputs, connections).inputs,
       rewritten,
       {
          ...(dialects.length > 0 && { dialects }),
          ...(storedTables && { storedTables: storedTables.from }),
+         ...(contractOnly && { contractOnly }),
       },
    );
    const key = compiledVersionKey({ contentHash, inputsHash, compilerOutput });
@@ -433,6 +548,7 @@ export async function writeVersionFile(
       contentHash,
       compilerOutput,
       files,
+      ...said,
       ...(listing && { listing }),
       ...(storedTables?.facts && { storedTables: storedTables.facts }),
       ...(refusedSql.length > 0 && { refusedSql }),

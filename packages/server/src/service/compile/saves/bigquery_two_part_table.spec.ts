@@ -213,6 +213,131 @@ describe("a BigQuery table written as a dataset and a table", () => {
       });
    });
 
+   it("is recorded with the place where it is read, under the name that asks for it alone", async () => {
+      const directory = path.join(root, "recorded");
+      const usable = { type: "bigquery", bigQueryProject: "p" };
+      const { saves, written } = await madeFrom("recorded", usable);
+      const at = (asked: string, held = asked) => ({
+         connection: "bq",
+         asked,
+         held,
+      });
+      const ofFiles = [
+         at("`p.d.items`"),
+         at("d.users", "p.d.users"),
+         at("e.users", "p.e.users"),
+         at("p.d.orders"),
+      ];
+      const files = new VersionFiles(directory);
+      const recorded = async (key = written!.key) => {
+         const read = await files.get(key);
+         if (!read.found) throw new Error(read.reason);
+         return read.version;
+      };
+      const { readAt, dialects } = await recorded();
+      expect(readAt).toEqual(ofFiles);
+      expect(dialects).toEqual([{ name: "bq", dialect: "standardsql" }]);
+
+      // A contract that holds what the files read, and no more, adds nothing to the key.
+      const key = { ...saves, contentHash: "content" };
+      expect(await writeVersionFile(files, { ...key, contract })).toEqual(
+         written!,
+      );
+
+      const [one] = contract.inputs.filter(
+         ({ handle }) => handle === "p.d.users",
+      );
+      const input = (handle: string, name: string, alsoAskedAs?: string[]) => ({
+         ...one!,
+         handle,
+         schema: { ...(one!.schema as object), tablePath: handle, name },
+         ...(alsoAskedAs && { alsoAskedAs }),
+      });
+      // Two contracts that differ only in where a table is that no file reads.
+      const elsewhere = ["p", "q"].map((project) => ({
+         ...contract,
+         inputs: [
+            ...contract.inputs,
+            input(`${project}.x.origin`, "bq:x.origin"),
+         ],
+      }));
+      const keys: string[] = [];
+      for (const contract of elsewhere) {
+         keys.push((await writeVersionFile(files, { ...key, contract }))!.key);
+      }
+      for (const [i, project] of ["p", "q"].entries()) {
+         expect((await recorded(keys[i])).readAt).toEqual([
+            ...ofFiles,
+            at("x.origin", `${project}.x.origin`),
+         ]);
+      }
+
+      // Of a contract that holds more: what no file reads, by its own name or by
+      // others, and another place of a name that a file reads, which was not taken.
+      const again = await writeVersionFile(files, {
+         ...saves,
+         contentHash: "content",
+         contract: {
+            ...contract,
+            inputs: [
+               ...contract.inputs,
+               input("p.x.a", "bq:p.x.a"),
+               input("p.x.b", "bq:x.b", ["p.x.b.c"]),
+               input("old.d.users", "bq:d.users"),
+               input("p.x.y__x0123456789abcdef", "bq:x.y"),
+            ],
+         },
+      });
+      // Another contract, so a file of its own: the first one says what it said.
+      expect(again!.key).not.toBe(written!.key);
+      expect((await recorded()).readAt).toEqual(ofFiles);
+      expect((await recorded(again!.key)).readAt).toEqual([
+         ...ofFiles,
+         at("p.x.a"),
+         at("p.x.b.c", "p.x.b"),
+         at("x.b", "p.x.b"),
+      ]);
+   });
+
+   it("is recorded apart where a connection is given another dialect than its refused input has", async () => {
+      const usable = { type: "bigquery", bigQueryProject: "p" };
+      const { saves } = await madeFrom("refused", usable);
+      const files = new VersionFiles(path.join(root, "refused"));
+      const keys: string[] = [];
+      const dialects = ["mysql", "postgres"];
+      for (const dialect of dialects) {
+         const written = await writeVersionFile(files, {
+            ...saves,
+            contentHash: "content",
+            inputs: [
+               ...saves.inputs,
+               {
+                  kind: "table",
+                  connection: "wh",
+                  name: "gone",
+                  dialect: "duckdb",
+                  schema: null,
+                  refused: "It is gone.",
+               },
+            ],
+            connections: [...saves.connections, { name: "wh", dialect }],
+         });
+         keys.push(written!.key);
+      }
+      expect(new Set(keys).size).toBe(dialects.length);
+      for (const [i, dialect] of dialects.entries()) {
+         expect(await files.get(keys[i]!)).toMatchObject({
+            found: true,
+            version: {
+               dialects: [
+                  { name: "bq", dialect: "standardsql" },
+                  { name: "wh", dialect },
+               ],
+            },
+         });
+      }
+   });
+
    it("is not read from a contract that holds it under another project", async () => {
       const failed = madeFrom("another", {
          type: "bigquery",

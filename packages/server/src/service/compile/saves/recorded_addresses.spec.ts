@@ -211,7 +211,14 @@ it("keeps them over a contract with no reading that its plan asks for", async ()
       connection: unasked,
    });
    expect(addresses).toEqual(recorded.addresses);
-   expect(contract).toEqual({ ...file, upstreamSchemas });
+   expect(contract).toEqual({
+      ...file,
+      connections: [
+         { name: "bq", dialect: "standardsql" },
+         { name: "duckdb", dialect: "duckdb" },
+      ],
+      upstreamSchemas,
+   });
 }, 60_000);
 
 it("reads the one table whose reading its contract lacks, and no other, one that failed neither", async () => {

@@ -30,7 +30,7 @@ import {
    destinationTablePath,
    type DestinationMove,
 } from "../materialization/domain/destination_table_path";
-import type { VersionContract } from "./contract";
+import { otherPathsOf, type VersionContract } from "./contract";
 import { schemaRefusal } from "./schema_shape";
 
 /** What says where a connection reads the table a compile asks it for. */
@@ -73,14 +73,7 @@ export class ContractSchemas {
                inputKey(input.connectionName, input.handle),
                input.schema,
             );
-            const name = (input.schema as { name?: unknown } | null)?.name;
-            const prefix = `${input.connectionName}:`;
-            const paths = [...(input.alsoAskedAs ?? [])];
-            if (typeof name === "string" && name.startsWith(prefix)) {
-               paths.push(name.slice(prefix.length));
-            }
-            for (const path of paths) {
-               if (path === input.handle) continue;
+            for (const path of otherPathsOf(input)) {
                const asked = inputKey(input.connectionName, path);
                this.readElsewhere.set(asked, [
                   ...(this.readElsewhere.get(asked) ?? []),

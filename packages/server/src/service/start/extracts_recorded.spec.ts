@@ -189,8 +189,8 @@ async function loseTheVersionFiles(): Promise<void> {
    for (const key of (await store.list()).keys()) await store.delete(key);
 }
 
-/** The contract of version 1.0.0 lacks what its extract reads from now on. */
-async function loseTheContractOfTheOrigin(): Promise<void> {
+/** The contract of version 1.0.0 lacks what its extract reads from now on. `isListed`: it still says the dialect there. */
+async function loseTheContractOfTheOrigin(isListed = false): Promise<void> {
    const { store } = stand.server;
    const key = ["env-1", "pkg", "1.0.0"] as const;
    const { contentHash, contract } = (await store.getVersionContract(...key))!;
@@ -202,6 +202,9 @@ async function loseTheContractOfTheOrigin(): Promise<void> {
          ...said,
          inputs: said.inputs.filter(
             ({ connectionName }) => connectionName !== "origin",
+         ),
+         connections: said.connections!.filter(
+            ({ name }) => isListed || name !== "origin",
          ),
       }),
    });
@@ -253,11 +256,11 @@ it("does not keep the texts of a held version in memory, and gives them on deman
 }, 60_000);
 
 /** What `source` of the held version answers. */
-async function answered(source: string) {
+async function answered(source: string, file = "m.malloy") {
    const { loaded } = (await stand.server.environment
       .getVersionService()!
       .getLoaded("pkg", "1.0.0"))!;
-   return withModel(loaded, "m.malloy", (model) =>
+   return withModel(loaded, file, (model) =>
       answerTo(
          model!,
          source.includes("{")
@@ -528,6 +531,37 @@ it("makes a version again in the same process once its origin opens", async () =
    });
    away = new Set();
    await stand.held.tryNow(name);
+   expect(compiled("1.0.0")).toEqual(before);
+}, 60_000);
+
+it("answers for no file that reads what the contract lacks, where that says the origin's dialect, until the origin opens", async () => {
+   files = {
+      ...FILES,
+      "apart.malloy": "source: apart is warehouse.table('orders')",
+   };
+   await publish("1.0.0");
+   const before = compiled("1.0.0");
+   await loseTheContractOfTheOrigin(true);
+   await loseTheVersionFiles();
+   away = new Set(["origin"]);
+   await stand.restart();
+   for (const source of ["orders", "copied"]) {
+      expect(await answered(source)).toMatchObject({
+         refused: { message: expect.stringContaining("cannot answer") },
+      });
+   }
+   expect(await answered("apart", "apart.malloy")).toMatchObject({
+      rows: { length: 3 },
+   });
+   away = new Set();
+   await stand.restart();
+   // A query has it tried again.
+   const deadline = Date.now() + 20_000;
+   while (Date.now() < deadline) {
+      if ("rows" in ((await answered("orders")) as object)) break;
+      await Bun.sleep(50);
+   }
+   expect(await answered("orders")).toMatchObject({ rows: { length: 3 } });
    expect(compiled("1.0.0")).toEqual(before);
 }, 60_000);
 

@@ -51,6 +51,8 @@ const VERSION: VersionFile = {
          ],
       },
    ],
+   readAt: [{ connection: "wh", asked: "t", held: "t" }],
+   dialects: [{ name: "wh", dialect: "postgres" }],
 };
 
 describe("the file of a version", () => {
@@ -121,6 +123,25 @@ describe("the file of a version", () => {
       await withSettings({ env }, () =>
          emptySavesIfAsked(path.join(directory, "none")),
       );
+   });
+
+   it("is missing when it does not say where its tables are read, and not when it reads none", async () => {
+      const files = new VersionFiles(path.join(directory, "lists"));
+      const none = { ...VERSION, files: [], readAt: [], dialects: [] };
+      await files.put(key("a"), none);
+      expect(await files.get(key("a"))).toEqual({
+         found: true,
+         version: none,
+         gone: [],
+      });
+      for (const list of ["readAt", "dialects"] as const) {
+         const { [list]: _, ...lacking } = none;
+         await files.put(key("b"), lacking as unknown as VersionFile);
+         expect(await files.get(key("b"))).toEqual({
+            found: false,
+            reason: "missing",
+         });
+      }
    });
 
    it("is told damaged from missing", async () => {

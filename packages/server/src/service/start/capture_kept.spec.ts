@@ -7,6 +7,7 @@
  * that were built for it before stay at their addresses.
  */
 
+import { MalloyConfig } from "@malloydata/malloy";
 import { afterEach, beforeEach, expect, it, mock, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
@@ -221,6 +222,8 @@ it("captures before the server is ready what has no contract, and leaves what ta
       contentHash: "of another content",
       compilerOutput: VERSION_OUTPUT,
       files: [],
+      readAt: [],
+      dialects: [],
    });
    await next.held.captureWaiting();
    expect(await versionFiles()).toEqual([keyOf(next.held)]);
@@ -248,6 +251,8 @@ it("answers with the rest while one table cannot be read, and binds what is stor
          contentHash,
          compilerOutput: VERSION_OUTPUT,
          files: [],
+         readAt: [],
+         dialects: [],
       });
    }
    await held.captureWaiting();
@@ -386,6 +391,55 @@ it("refuses what an earlier release refused until a check has read it, over a ca
       async () => server.warehouse,
    );
    expect(broken(last)).toEqual([]);
+}, 90_000);
+
+it("leaves the contract as it is while a connection is another kind of database, and completes it once it is set back", async () => {
+   await server.publish(FILES);
+   const { inputs, ...contract } = await server.contract();
+   await keepContract({
+      ...contract,
+      inputs: inputs.filter(({ handle }) => !handle.includes("customers")),
+   });
+   const stored = async () =>
+      (await server.store.getVersionContract(...KEY))!.contract;
+   const before = await stored();
+   const { malloyConfig } = server.environment.atStart();
+   const asSnowflake = () => {
+      const own = malloyConfig();
+      const config = new MalloyConfig({ connections: {} });
+      config.wrapConnections(() => ({
+         lookupConnection: async (name) =>
+            new Proxy(await own.connections.lookupConnection(name), {
+               get: (on, key) =>
+                  key === "dialectName"
+                     ? "snowflake"
+                     : Reflect.get(on, key, on),
+            }),
+      }));
+      return config;
+   };
+   const instead: Instead = { environment: { malloyConfig: asSnowflake } };
+   const read = spyOn(server.warehouse, "fetchSchemaForTables");
+   const first = await started(instead);
+   await first.held.captureWaiting();
+   const partly = shown(first.held);
+   expect(partly).toMatchObject({ missing: ["customers schema"] });
+   expect(await stored()).toBe(before);
+   const second = await started(instead);
+   expect(shown(second.held)).toEqual(partly);
+   await second.held.captureWaiting();
+   expect(shown(second.held)).toEqual(partly);
+   expect(await stored()).toBe(before);
+   expect(await whole()).toBeNull();
+   expect(read).not.toHaveBeenCalled();
+   read.mockRestore();
+
+   instead.environment = undefined;
+   await second.held.tryNow(NAME);
+   expect(shown(second.held)).toMatchObject({ files: SAVED, missing: [] });
+   expect(JSON.parse((await whole())!.file).schema.connections).toEqual([
+      { name: "warehouse", dialect: "duckdb" },
+   ]);
 }, 90_000);
 
 it("goes on with what answers when a later try cannot reach what it needs", async () => {

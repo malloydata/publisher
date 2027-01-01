@@ -248,6 +248,7 @@ export async function captureSaves(
    const written = await writeVersionFile(new VersionFiles(directory), {
       ...saves,
       contentHash,
+      contract: captured.known,
       listing: listed?.listing,
       job: captured.again,
    });

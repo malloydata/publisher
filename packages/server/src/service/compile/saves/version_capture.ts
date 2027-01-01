@@ -17,6 +17,7 @@
 import { redactSecrets } from "../../../redaction";
 import { settings } from "../../../settings";
 import {
+   dialectsNamed,
    savesAnswerOf,
    type SavesJob,
    type WantedInput,
@@ -350,7 +351,7 @@ export async function captureVersion(
    const contractOf = [
       { inputs, nativeTypes },
       currentRelease(),
-      { needsTypes, over: capture.file },
+      { needsTypes, over: capture.file, dialects: dialectsNamed(saves) },
    ] as const;
    const knownText = contractText(...contractOf);
    const planned = await plannedOver(request, first, nativeTypes);

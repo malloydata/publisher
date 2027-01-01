@@ -28,6 +28,7 @@ import {
    reportPlanMade,
    type WrittenModel,
 } from "../../materialization";
+import type { VersionContract } from "../../inputs/contract";
 import { isSaved } from "./copy_reports";
 import type { Read, ReadInputs } from "./given_schemas";
 import type { WrittenJob, WrittenSave } from "./written_saves";
@@ -44,6 +45,8 @@ export interface VersionToMake
       Pick<MakeSavesJob, "packageName" | "background" | "signal"> {
    environmentName: string;
    job: SavesJob;
+   /** What `job` is given its inputs from. */
+   contract?: VersionContract;
    /** Reads the inputs that the job lacks. Absent: they are refused. */
    read?: Read<ReadInputs>;
    /** Works out `VersionFile.listing` from its saves. One that throws fails this version alone. */
@@ -171,6 +174,7 @@ export class VersionMaker {
       job,
       read = readsNothing,
       contentHash,
+      contract,
       list,
    }: VersionToMake): Promise<MadeVersion> {
       let saves: WholeSaves | undefined;
@@ -195,6 +199,7 @@ export class VersionMaker {
             {
                ...saves,
                contentHash,
+               contract,
                listing,
                job,
             },

@@ -7693,7 +7693,10 @@ components:
             it was captured. From 0.30.0 also `upstreamSchemas`, the native
             column types of the tables its build plan reads, by table; absent
             for a version that stores nothing, and from an older contract,
-            whose types are read when it loads. Opaque to a host, which stores
+            whose types are read when it loads. From 0.33.0 also
+            `connections`, each connection that the version names once, with
+            its `name` and its `dialect`; a contract that gives one connection
+            two dialects is refused. Opaque to a host, which stores
             it whole, as returned.
     StoredVersionContract:
       description: >-
