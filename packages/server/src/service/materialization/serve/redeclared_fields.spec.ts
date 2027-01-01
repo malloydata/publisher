@@ -54,6 +54,13 @@ source: grouped is raw -> { group_by: k, org } extend {
 }
 `;
 const STRICT = `
+source: child is duckdb.table("child")
+${STORED}
+source: keyed is raw extend {
+   dimension: a is id, pid is a + 1
+   primary_key: pid
+   measure: n is count(), total is k.sum()
+}
 ${STORED} freshness.fallback=refuse
 source: strict is raw extend { primary_key: id dimension: a is k, b is a + 1 }
 `;
@@ -82,6 +89,10 @@ source: other_key is j extend { except: k } extend { dimension: k is 1 }
 source: left_out is s extend { except: a }
 source: left_then is left_out extend { dimension: a is 100 where: b = 3 }
 source: own_left is own_filter include { *; except: owner } extend { dimension: owner is 'z' }
+source: rekeyed is keyed ${A}
+source: fans is rekeyed extend { join_many: child on child.k = k }
+source: fanned is child extend { join_one: z is rekeyed on z.k = k }
+source: fanned_same is child extend { join_one: z is keyed on z.k = k }
 source: of_strict is strict ${A}
 
 source: filtered is o extend { where: who = 'x' }
@@ -115,6 +126,7 @@ const TABLES = {
    o: "SELECT *, org AS owner, org AS who, 't' || org AS tag FROM raw",
    own_filter: "SELECT *, org AS owner, org AS who FROM raw WHERE org = 'x'",
    grouped: "SELECT DISTINCT k, org, k AS a, k + 1 AS b FROM raw",
+   keyed: "SELECT *, id AS a, id + 1 AS pid FROM raw",
    strict: "SELECT *, k AS a, k + 1 AS b FROM raw",
 };
 const GIVENS = { OWNER: "x", TAG: "tx", RAW: "x" };
@@ -139,6 +151,7 @@ describe("a stored field over a name that is declared again", () => {
       for (const [name, columns, rows] of [
          ["raw", "id, k, org", "(1, 1, 'x'), (2, 2, 'y'), (3, 3, 'x')"],
          ["one", "k, name", "(1, 'one'), (2, 'two'), (3, 'three')"],
+         ["child", "cid, k", "(1, 1), (2, 1), (3, 2), (4, 3), (5, 3)"],
          ["two", "k, name", "(1, 'un'), (2, 'deux'), (3, 'trois')"],
       ]) {
          await database.runSQL(
@@ -243,6 +256,10 @@ describe("a stored field over a name that is declared again", () => {
          "run: left_out extend { dimension: a is 100 } -> { where: b = 3; select: id, b; order_by: id }",
       "left out, and declared again in the query's stage":
          "run: left_out -> { extend: { dimension: a is 100 } where: b = 3; select: id, a, b; order_by: id }",
+      "the primary key, under a join to many":
+         "run: fans -> { aggregate: n, total, children is child.count() }",
+      "the primary key of a joined source":
+         "run: fanned -> { aggregate: m is z.count(), t is z.k.sum() }",
       "over the output of a query":
          "run: of_group -> { select: k, a, b; order_by: k }",
       "by a query": `run: s ${A} ${ABC}`,
@@ -265,6 +282,10 @@ describe("a stored field over a name that is declared again", () => {
          "run: again -> { select: id, k; order_by: id }",
       "the new field itself": "run: again -> { select: id, a; order_by: id }",
       "what an extension declares over its own": `run: nearer ${ABC}`,
+      "its primary key, with no join":
+         "run: rekeyed -> { aggregate: n, total }",
+      "the primary key of a joined source that is as it was":
+         "run: fanned_same -> { aggregate: m is z.count(), t is z.k.sum() }",
       "another source of the query": `run: s -> { select: id, b } -> { extend: { dimension: a is b } select: id, a; order_by: id }`,
    };
    for (const [name, query] of Object.entries(same)) {

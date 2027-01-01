@@ -170,16 +170,15 @@ export class RedeclaredFields {
    }
 }
 
-/** The names that the definition of a field, or the `on:` of a join, reads in its source. */
+/** The names that the definition of a field, or the `on:` of a join, reads in its source, joins too. */
 function namesRead(def: Obj | undefined): string[] {
    const read = (e: unknown): string[] =>
-      nodesIn(e).flatMap((node) =>
-         node.node === "filterCondition"
-            ? read(node.e)
-            : node.node === "field"
-              ? [(node.path as string[])[0]!]
-              : [],
-      );
+      nodesIn(e).flatMap((node) => {
+         if (node.node === "filterCondition") return read(node.e);
+         // An aggregate over a join has the path to it.
+         const path = node.node === "field" ? node.path : node.structPath;
+         return ((path as string[] | undefined) ?? []).slice(0, 1);
+      });
    return read([def?.e, def?.onExpression]);
 }
 
