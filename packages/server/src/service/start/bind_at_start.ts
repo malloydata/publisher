@@ -48,6 +48,7 @@ import {
    reportAdoptedPlan,
    type PreviewTables,
    type Snapshot,
+   type StoredTables,
    type StringAnswer,
    type WrittenModel,
    stringQuestions,
@@ -61,7 +62,10 @@ import {
 } from "../package/stored_address_port";
 import { unlessAborted } from "../core/unless_aborted";
 import { copyReportsOf, savedKeysOf } from "../compile/saves/copy_reports";
+import { AskedNames, type CompiledFor } from "../inputs/asked_names";
+import { inputKey, inputOfKey } from "../model/ir/column_reads";
 import { Away } from "./away";
+import { withProject } from "./kept_contracts";
 import type { BindAtStart } from "./load_versions";
 
 /** How long a connection may take to open: as long as each read of a bind. */
@@ -110,7 +114,9 @@ export async function bindAtStart(
    }
    const { storedTables } = compiled!.version;
    const planned =
-      storedTables && !("failed" in storedTables) ? storedTables : undefined;
+      storedTables && !("failed" in storedTables)
+         ? withoutMoved(storedTables, environment, compiled!.version)
+         : undefined;
    const named = manifest === "away" ? null : manifest;
    const tables =
       named !== undefined
@@ -170,7 +176,7 @@ export async function bindAtStart(
       packageName,
       versionId: isUnversioned ? undefined : versionId,
       connection: (name) => connections.get(name),
-      storedTables,
+      storedTables: planned ?? storedTables,
       tables,
       digestShared: await environment.digestShared(),
       readColumns: predicted
@@ -362,6 +368,52 @@ async function answersOver(
    const { reports } = await write(written);
    return { snapshot: bound.snapshot, written, reports };
 }
+
+/**
+ * `stored`, with no address for a table that reads a name which leads elsewhere now. Its
+ * address holds the project of its connection, so a run that followed the name may have
+ * built a table there, of other rows than the version would read.
+ */
+function withoutMoved(
+   stored: StoredTables,
+   environment: StartingEnvironment,
+   compiledFor: CompiledFor,
+): StoredTables {
+   const on = withProject(environment);
+   if (on.size === 0) return stored;
+   const { refused } = new AskedNames(compiledFor, (name) => on.get(name));
+   if (refused.size === 0) return stored;
+   const moved = new Set(
+      [...refused].flatMap(([key, { asked }]) => [
+         key,
+         inputKey(inputOfKey(key).connectionName, asked),
+      ]),
+   );
+   const readsMoved = ({ address, builtOver = [] }: StoredTable): boolean =>
+      ("upstream" in address &&
+         address.upstream.some(({ read }) =>
+            moved.has(inputKey(read.connectionName, read.handle)),
+         )) ||
+      builtOver.some((id) => readsMoved(stored.tables[id]!));
+   return {
+      ...stored,
+      tables: Object.fromEntries(
+         Object.entries(stored.tables).map(([id, table]) => [
+            id,
+            readsMoved(table)
+               ? {
+                    ...table,
+                    address: {
+                       untextable: "a name that it reads leads elsewhere now",
+                    },
+                 }
+               : table,
+         ]),
+      ),
+   };
+}
+
+type StoredTable = StoredTables["tables"][string];
 
 const savesOf = (written: readonly WrittenModel[] = []): string[] =>
    written.flatMap(savedKeysOf);

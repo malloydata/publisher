@@ -71,7 +71,7 @@ const UNDER_SEVERAL =
    "The version's contract holds this table under more than one project, and its connection names none. Set the connection's defaultProjectId, or publish a new version.";
 
 /** Publisher before 0.31.0 does not. A build from source is 0.0.0. */
-function saysEachPath(release: ContractRelease | undefined): boolean {
+export function saysEachPath(release: ContractRelease | undefined): boolean {
    const [major, minor] = (release?.publisher ?? "0.1").split(".").map(Number);
    return major !== 0 || minor === 0 || minor >= 31;
 }
@@ -108,11 +108,15 @@ export class ContractSchemas {
             );
          }
       }
+      const compiledAt = new Map<string, string[]>();
       for (const { connection, asked, held } of readAt) {
          const key = inputKey(connection, asked);
-         if (this.readElsewhere.get(key)?.includes(held)) {
-            this.readElsewhere.set(key, [held]);
-         }
+         if (!this.readElsewhere.get(key)?.includes(held)) continue;
+         compiledAt.set(key, [...(compiledAt.get(key) ?? []), held]);
+      }
+      for (const [key, places] of compiledAt) {
+         // A name that no file was compiled for is there with each of its places.
+         if (places.length === 1) this.readElsewhere.set(key, places);
       }
    }
 

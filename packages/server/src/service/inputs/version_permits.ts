@@ -14,6 +14,7 @@ import { settings } from "../../settings";
 import { inputKey } from "../model/ir/column_reads";
 import { fieldsByName, isRealJoin } from "../model/ir/fields";
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
+import type { AskedTable } from "./asked_names";
 import {
    ACCESS_FILTER_ROUTE,
    AUTHORIZE_ROUTE,
@@ -50,7 +51,7 @@ export interface JudgedBy {
 }
 
 export interface VersionPermitsParts
-   extends Pick<ToPermit, "connectionOf" | "isStored"> {
+   extends Pick<ToPermit, "connectionOf" | "isStored" | "compiledFor"> {
    checks: Pick<
       LiveChecks,
       | "permit"
@@ -59,6 +60,7 @@ export interface VersionPermitsParts
       | "check"
       | "standing"
       | "findings"
+      | "askedFor"
    >;
    version: VersionKey;
    environmentName: string;
@@ -179,6 +181,12 @@ export class VersionPermits {
       );
    }
 
+   /** How a table stands that the version's extracts ask for. */
+   askedFor(table?: AskedTable): ReturnType<LiveChecks["askedFor"]> {
+      const { checks, version, compiledFor } = this.parts;
+      return checks.askedFor(version, compiledFor, table);
+   }
+
    get loadedAt(): Date {
       return this.parts.loadedAt();
    }
@@ -270,6 +278,7 @@ export class VersionPermits {
       const { version, loadedAt, facts, connectionOf, isStored } = this.parts;
       return {
          version,
+         compiledFor: this.parts.compiledFor,
          loadedAt: loadedAt(),
          facts: facts(modelPath),
          connectionOf,

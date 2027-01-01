@@ -91,6 +91,7 @@ const environmentWith = (
    }));
    return {
       environmentName: "e",
+      tableMoves: () => "refuse",
       versions: async () => [ROW],
       unversioned: () => [],
       contractOf: async () => held,

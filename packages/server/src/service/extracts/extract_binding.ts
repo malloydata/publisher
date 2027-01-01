@@ -5695,6 +5695,35 @@ export class ExtractBinder {
    }
 
    /**
+    * The tables that the extract into `target`, and each whose copy it reads, ask for, as
+    * their text names them. Undefined before a scan.
+    */
+   tablesAskedFor(
+      target: string,
+   ): { connection: string; path: string }[] | undefined {
+      if (!this.adopted) return undefined;
+      const byTarget = new Map(
+         this.adopted.declarations.map((d) => [
+            `${d.connection}.${d.target}`.toLowerCase(),
+            d,
+         ]),
+      );
+      const under = new Set([target.toLowerCase()]);
+      // The loop goes on into what it adds.
+      for (const each of under) {
+         for (const copied of byTarget.get(each)?.copies ?? []) {
+            under.add(copied);
+         }
+      }
+      return [...under].flatMap((each) =>
+         (byTarget.get(each)?.tableReads ?? []).flatMap(
+            ({ connection, path }) =>
+               path === undefined ? [] : [{ connection, path }],
+         ),
+      );
+   }
+
+   /**
     * Every extract as its text alone tells it, asking no database: what its
     * readers go by until a first plan lands. Undefined before a scan.
     */

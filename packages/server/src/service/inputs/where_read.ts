@@ -44,7 +44,7 @@ type Place =
    | { undetermined: true; placeholder?: string };
 
 /** What the client of BigQuery has for a project until it has asked for it. */
-const PROJECT_UNSAID = "{{projectId}}";
+export const PROJECT_UNSAID = "{{projectId}}";
 
 /** Where `on` reads the table that is asked for as `asked`. */
 export function whereRead(on: ReadsThrough, asked: string): Place {

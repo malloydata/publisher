@@ -44,6 +44,7 @@ import { redactSecrets } from "../../redaction";
 import { isMaybeHidden } from "../../relation_errors";
 import { isTransientDatabaseMessage } from "../../transient_database_errors";
 import { canonicalJson } from "../address/digest";
+import { underBigQueryProject } from "../connections/connection_type";
 import { within } from "../core/deadline";
 import { savedTargetPath } from "../core/saved_target";
 import {
@@ -331,6 +332,9 @@ const ANOTHER_KIND =
 const BECAME_ANOTHER_KIND =
    "Its connection became another kind of database while the version's inputs were read.";
 
+const LEFT =
+   "Its connection names another project now than the one that the contract's tables are in. Set the project back, or publish a new version.";
+
 const AFTER_FINISH =
    "This version's capture is finished, and no compile of it asked for this before.";
 
@@ -390,9 +394,13 @@ export class Capture {
        * that is bound. For a run: no contract holds them.
        */
       private readonly takesCopies = false,
+      /** Where `file` is known to be read, as for `ContractSchemas`. */
+      readAt?: Parameters<typeof heldByContract>[1],
+      /** Those on which no table is read that is asked for without its project. */
+      left: ReadonlySet<string> = new Set(),
    ) {
       this.file = file;
-      const inFile = file && heldByContract(file);
+      const inFile = file && heldByContract(file, readAt);
       const inContract = dialectsOf(file);
       const dialects = new Map(inContract);
       this.#lookup = lookup;
@@ -424,9 +432,14 @@ export class Capture {
          return {
             table: (path) => {
                const found = held?.table(path);
-               return found && !("unfinished" in found)
-                  ? found
-                  : answer<TableSourceDef>("table", path, found);
+               if (found && !("unfinished" in found)) return found;
+               const isLeft =
+                  left.has(name) &&
+                  underBigQueryProject("p", path) !== undefined;
+               const unread = isLeft
+                  ? { refused: LEFT, unfinished: true as const }
+                  : found;
+               return answer<TableSourceDef>("table", path, unread);
             },
             sql: async (text) =>
                (await held?.sql(text)) ?? answer<SQLSourceDef>("sql", text),

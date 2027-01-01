@@ -106,6 +106,7 @@ const environment = async (): Promise<StartingEnvironment> => {
    );
    return {
       environmentName: "env",
+      tableMoves: () => "refuse",
       versions: async () => [
          {
             environmentId: "env-1",

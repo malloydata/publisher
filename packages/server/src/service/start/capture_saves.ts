@@ -16,7 +16,7 @@ import {
    type VersionCapture,
    type RefusedCapture,
 } from "../compile/saves/version_capture";
-import { VersionFiles } from "../compile/saves/version_file";
+import { type VersionFile, VersionFiles } from "../compile/saves/version_file";
 import { listingJob } from "../compile/saves/version_to_list";
 import { writeVersionFile } from "../compile/saves/whole_saves";
 import type { StartingEnvironment } from "../environment/environment";
@@ -53,6 +53,10 @@ export interface CaptureWith {
     * columns of its copy, which is one of these.
     */
    copies?: readonly ManifestEntry[];
+   /** Where the version was compiled to read its names, as its file says. */
+   readAt?: VersionFile["readAt"];
+   /** The connections that no table without a project is read on (`connectionsLeft`). */
+   left?: ReadonlySet<string>;
    /** Before the server is ready: no capture waits for a connection that did not answer. */
    opened?: OpenedOnce;
 }
@@ -78,6 +82,8 @@ export async function captureSaves(
       signal,
       isDryRun = false,
       copies,
+      readAt,
+      left,
       opened,
    }: CaptureWith & {
       /** Where the version's files are. */
@@ -156,6 +162,8 @@ export async function captureSaves(
                   ),
             },
             copies !== undefined,
+            readAt,
+            left,
          );
          const extracts = declaresExtract ? extractBinderOf(config) : undefined;
          const readerStored = (await extracts?.readerStored()) ?? [];

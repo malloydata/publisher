@@ -16,9 +16,11 @@ import {
    bigQueryDefaultProject,
    dialectOfConnectionType,
 } from "../connections/connection_type";
+import type { TableMoves } from "../../storage/DatabaseInterface";
 import type { DestinationMove } from "../materialization/domain/destination_table_path";
 import { inputKey, inputOfKey } from "../model/ir/column_reads";
 import { AskedNames, type CompiledFor } from "./asked_names";
+import { placeOf, type ShortName } from "./contract_at_settings";
 import {
    type CheckClock,
    endedInTime,
@@ -45,6 +47,8 @@ export interface ConnectionSettings {
 export interface CheckedConnections {
    /** Another number after each edit of a connection or a storage destination, and in each environment. */
    edits(): number;
+   /** What a version does when an edit leads a table name to another project. Absent: `refuse`. */
+   tableMoves?(): TableMoves;
    /** Undefined once the connection is removed. */
    settings(connectionName: string): ConnectionSettings | undefined;
    /**
@@ -62,6 +66,10 @@ const OPEN_AGAIN_MS = 60_000;
 /** What a version was compiled for, and how that stood at the edit `at`. */
 export interface HeldNames {
    compiled: CompiledFor;
+   /** What its contract in the store says of its BigQuery names. Absent: it is held to none. */
+   shortNames?: readonly ShortName[];
+   /** The edit (`CheckedConnections.edits`) that it could not be compiled again for. */
+   notCompiledAt?: number;
    at?: number;
    names?: AskedNames;
 }
@@ -131,7 +139,7 @@ export class ConnectionFit {
       );
       if (!held.names || held.at !== at || isLearnt) {
          held.at = at;
-         held.names = new AskedNames(held.compiled, (name) => {
+         const on = (name: string) => {
             const settings = connections.settings(name);
             if (!settings) return undefined;
             const { config } = settings;
@@ -145,6 +153,20 @@ export class ConnectionFit {
                   dialectOfConnectionType(connectionType) ??
                   connections.openedDialect(name),
             };
+         };
+         const shortNames = new Map(
+            held.shortNames?.map((one) => [
+               inputKey(one.connection, one.asked),
+               one,
+            ]),
+         );
+         const moves = connections.tableMoves?.() ?? "refuse";
+         held.names = new AskedNames(held.compiled, on, {
+            placeOf: (connection, asked, was) => {
+               const name = shortNames.get(inputKey(connection, asked));
+               return name ? placeOf(name, on(connection), moves, was) : was;
+            },
+            canCompile: held.notCompiledAt !== at,
          });
       }
       return held.names;
@@ -226,7 +248,7 @@ export class ConnectionFit {
    /**
     * Why the connections no longer fit what is reached: one is of another dialect than
     * it was compiled in, or a name leads to another table. `waiting`: the dialect of one
-    * is not known.
+    * is not known, or the version is to be compiled again for where a name is read now.
     */
    misfit(
       environmentId: string,
@@ -269,9 +291,13 @@ export class ConnectionFit {
             (isCompiledAgain ? names.ledTo.get(key) : undefined);
          if (led) return { ...inputOfKey(key), finding: led };
       }
-      return connectionsOf({ reached, writesTo }).some((name) =>
-         names.dialectUnknown.has(name),
-      )
+      const isOutdated = [...reached, ...judged].some((key) =>
+         names.outdated.has(key),
+      );
+      return isOutdated ||
+         connectionsOf({ reached, writesTo }).some((name) =>
+            names.dialectUnknown.has(name),
+         )
          ? "waiting"
          : undefined;
    }

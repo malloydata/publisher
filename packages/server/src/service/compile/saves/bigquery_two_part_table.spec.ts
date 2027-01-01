@@ -576,6 +576,7 @@ describe("a version that a start makes from such a contract, with the warehouse 
       }));
       const environment: StartingEnvironment = {
          environmentName: "e",
+         tableMoves: () => "refuse",
          versions: async () => [
             {
                environmentId: "env-1",

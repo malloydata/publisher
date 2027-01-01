@@ -7202,6 +7202,22 @@ components:
             environment's connections.
           items:
             $ref: "#/components/schemas/Sync"
+        tableMoves:
+          type: string
+          enum: [refuse, follow]
+          description: >
+            What a published version does when an edit of a BigQuery
+            connection leads a table name that it uses, written as
+            `dataset.table`, to another project. `refuse`, the default: the
+            sources that use the name answer 409 `SOURCE_REFUSED` until the
+            project is set back or a new version is published. `follow`: the
+            version reads the table of that name in the new project. Until it
+            is compiled for it and checked, those sources answer 503
+            `INPUT_CHECK_PENDING`. A table that does not have the columns that
+            the version was published with is judged as drift is. A name that
+            cannot be followed answers 409 as under `refuse` (docs/inputs.md
+            lists them). The version's contract stays as it is. A write
+            without the field leaves the value; another value answers 400.
         packages:
           type: array
           description: List of Malloy packages in this environment

@@ -34,12 +34,14 @@ export class HeldInputs {
    /**
     * Holds `contract` for `version`, in place of the one it had.
     * `refusedBefore` has the last verdict of an earlier release on each input
-    * that it refused, by {@link inputKey}.
+    * that it refused, by {@link inputKey}. Nothing vouches for an input of `unread`
+    * until a check has read it.
     */
    hold(
       version: VersionKey,
       contract: VersionContract,
       refusedBefore: ReadonlyMap<string, InputVerdict> = new Map(),
+      unread: readonly string[] = [],
    ): void {
       // The new one first: what both have stays shared.
       const inputs = contract.inputs.map((input) => this.share(small(input)));
@@ -49,9 +51,12 @@ export class HeldInputs {
          this.versions.get(environmentId) ?? new Map<string, HeldContract>();
       held.set(keyOf(version), {
          inputs,
-         refusedBefore: new Map(
-            [...refusedBefore].map(([key, verdict]) => [key, whyOf(verdict)]),
-         ),
+         refusedBefore: new Map([
+            ...[...refusedBefore].map(
+               ([key, verdict]) => [key, whyOf(verdict)] as const,
+            ),
+            ...unread.map((key) => [key, "unread"] as const),
+         ]),
          ...(contract.capturedBy ? { capturedBy: contract.capturedBy } : {}),
       });
       this.versions.set(environmentId, held);

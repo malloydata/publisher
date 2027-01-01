@@ -230,6 +230,7 @@ describe("EnvironmentRepository (through the repository)", () => {
          createdAt: b.createdAt,
          updatedAt: b.updatedAt,
          revision: 1,
+         tableMoves: "refuse",
       });
       expect((await repo.listEnvironments()).map((e) => e.name)).toEqual([
          "a",

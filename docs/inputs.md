@@ -519,7 +519,7 @@ or refused. (Whether the record holds stored tables is [open](design/bindings.md
   not name keeps its verdict; one the version does not read is a 400. Under observe mode the
   generation is applied and, from 0.31.0, only a source with an access rule is refused.
 - **A binding-target change is not built yet.** A `target` other than the relation the handle
-  resolves to now (a `table()` handle's own path; an `.sql()` read has none), and a `reason` only
+  resolves to now (a `table()` handle's own path, or the table that its name [is followed to](#when-the-versions-follow-a-bigquery-project); an `.sql()` read has none), and a `reason` only
   a provider, fixture or environment binding sets, answer 400. The new target
   ([below](#refusal-is-a-flag-a-connection-edit-compiles-nothing-again)) must first reach column
   reads, the refusal walk and the binding check ([Appendix B](#appendix-b-where-bindings-and-contracts-must-reach)).
@@ -1087,10 +1087,18 @@ There are two ways out.
 
 Stored tables and extracts of the new version are built again where the new connection leads.
 
+For a change of the project of a BigQuery connection there is a third way: the environment can have its
+versions [follow it](#when-the-versions-follow-a-bigquery-project).
+
 **One contract for two environments** (`contractLocation`) fits both only where their connections lead each
 table name to the same table. Where the default project or the storage destination differs, the second
 environment refuses what reads the table, and leaves the contract as it is. Name a contract for each, captured
 there.
+
+**A table that the contract lacks**, because it could not be read at the publish, is read later by itself. But not while
+the connection leads a name of the contract to another project on BigQuery: a table asked for without its project would then be
+read in another project than the rest of the version. What reads it does not answer until the project is set back, and then it is
+read there.
 
 **A package with no version** has nothing to publish. Set the connection back, and it answers again
 with no reload. Or change its files as above, and reload it (`?reload=true`, or `reload_package`). Until
@@ -1121,6 +1129,58 @@ if it is one of the two, and refuses nothing.
 An extract that reads such a name follows an edit of the project once its build plan is made again, also
 where the compiled files are in place: the next build then reads the table there. Publish a new version,
 whose contract holds the name under one project.
+
+### When the versions follow a BigQuery project
+
+An environment's `tableMoves` says what its published versions do when an edit of a BigQuery connection leads a
+table name, `dataset.table`, to another project:
+
+- **`refuse`**, the default: as above. What reads the name answers 409 `SOURCE_REFUSED`.
+- **`follow`**: the versions read the table of that name in the new project. No new version is published, and
+  each version's contract stays as it is.
+
+Set it on the environment, in a `POST` or `PATCH`, or beside `connections` in `publisher.config.json`. A `GET`
+of the environment shows it. A `PATCH` without it leaves it, and any other value answers 400. For an
+environment that the config file names, each start takes the file's value, and a file without the key means `refuse`.
+
+```json
+{ "name": "production", "tableMoves": "follow", "connections": [ ... ], "packages": [ ... ] }
+```
+
+**What an edit does.** Each version that reads a name that moved is compiled for the new project in the
+background. Until that is done and the first check of the table there has ended, what reads the name
+answers 503 `INPUT_CHECK_PENDING`, with `Retry-After`. It is not answered from the old project meanwhile.
+Then it answers from the new table. A table that does not have the version's columns, or has them with
+other types, is judged as [drift](#6-drift-and-recovery) is. The columns are those the version was published
+with: one that only the new table has waits for a new version. A change of `tableMoves` itself counts as an
+edit too.
+
+**Stored tables and extracts** that were built over the old project are not read for the new one. Build them again:
+until then a stored source is answered live, or as its `fallback` says, and the readers of an extract are refused. A build that
+runs while the project is edited fails, and the next one reads the new table.
+
+**What a host is told.** `GET …/inputs` lists each table under the handle of the version's contract, and its `relation` is the
+table that is read now. A [binding record](#the-binding-record) names the same handle: what it refuses stays refused wherever
+the name is read, until a newer record heals it.
+
+**What is not followed,** and is refused as under `refuse`:
+
+- a contract that a release before 0.31.0 captured;
+- a name that the contract holds under two projects, where the connection names a third;
+- a name whose table in the new project the contract holds too, with other columns or types;
+- a name that a `.sql()` text reads through a source inside it (`%{ ... }`);
+- another storage destination, and another kind of database.
+
+A name written in full, `project.dataset.table`, stays where it is. Where the connection names no project, or named none when
+the version was published, the server cannot tell that the project changed: nothing is followed and nothing is refused, and the
+version goes by its contract. So set `defaultProjectId`. A package with no version does not follow: reload it.
+
+**Before you turn it on.** One version number then answers from other data after an edit, and a wrong project is not noticed
+if its tables have the same columns. The server logs each version that moved, with the old and the new
+table of each name. After a change back to `refuse` while the connection names the new project, what reads the name is refused, until
+the project is set back or a new version is published. Each start of the server compiles a version that moved again, so a
+start takes longer while many versions read another project than their contracts say. Publish a new version to end that:
+its contract says the new project.
 
 ### A contract captured by another release
 
