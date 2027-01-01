@@ -225,7 +225,7 @@ describe("a lost save that gets another key", () => {
       expect(await rows(stand)).toMatchObject({ rows: ['{"n":1}'] });
    }, 60_000);
 
-   it("is made no second time by a query where the version could not be loaded anew", async () => {
+   it("is made no second time by a query where the version could not be loaded anew, and is loaded by a later round", async () => {
       await publishUnderTwoProjects(stand);
       await stand.restart();
       const before = held(stand);
@@ -245,5 +245,15 @@ describe("a lost save that gets another key", () => {
       expect(told).toContain("could not be made");
       expect(await ask()).toContain("could not be made again");
       expect(held(stand)).toEqual(before);
+
+      const stop = stand.held.bindEvery(5);
+      try {
+         isStoreDown = false;
+         await pollUntil(async () => held(stand).key !== before.key, 20_000);
+      } finally {
+         stop();
+      }
+      expect(await rows(stand)).toMatchObject({ rows: ['{"n":1}'] });
+      expect(await stand.restart()).toBe(0);
    }, 60_000);
 });

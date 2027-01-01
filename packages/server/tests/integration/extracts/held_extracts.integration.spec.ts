@@ -39,6 +39,7 @@ import { Package } from "../../../src/service/package/package";
 import type { StartingEnvironment } from "../../../src/service/environment/environment";
 import { bindAtStart } from "../../../src/service/start/bind_at_start";
 import { HeldVersions } from "../../../src/service/start/held_versions";
+import { startVersions } from "../../../src/service/start/start_versions";
 import type {
    VersionBindingStore,
    VersionContractStore,
@@ -93,6 +94,9 @@ describe.skipIf(!URL)("a held version with an extract", () => {
    let x: ExtractEnvironment;
    let pool: PackageLoadPool;
    let held: HeldVersions;
+   let checks: ReturnType<
+      ConstructorParameters<typeof HeldVersions>[0]["checks"]
+   >;
    let directory: string;
    let told: Partial<StartingEnvironment> = {};
    /** What a bind waits for before it begins. */
@@ -127,7 +131,7 @@ describe.skipIf(!URL)("a held version with an extract", () => {
          bindings: repository as VersionBindingStore,
       });
       pool = new PackageLoadPool(1);
-      const { held: checks } = await checksOver(environment)();
+      ({ held: checks } = await checksOver(environment)());
       held = new HeldVersions({
          models: modelsIn(directory),
          directory,
@@ -847,6 +851,90 @@ source: kept is pg.table('public.others') -> { aggregate: n is count() }`,
          planned.mockRestore();
       }
       expect(await entryOf("credible.away_copy", AWAY)).toBeUndefined();
+   }, 300_000);
+
+   it("answers the same rows from its copy after a start that has no compiled models and no origin", async () => {
+      const LOST = "lost";
+      await publish(
+         `source: own is pg.table('public.own') extend {
+   # label="The number"
+   dimension: num is id
+}
+#(extract) into="credible.lost_copy"
+query: copied is own -> { select: num, amount; order_by: num desc }
+source: reader is credible.table('lost_copy') extend { measure: revenue is amount.sum() }`,
+         KEY[1],
+         LOST,
+      );
+      expect(await build(LOST)).toEqual({ copied: "built" });
+      const answers = async () => [
+         await ask(BY_READER, LOST),
+         await ask("run: copied + { limit: 1 }", LOST),
+         await ask("run: copied -> { select: *; limit: 1 }", LOST),
+      ];
+      // The origin has it last.
+      const last = { rows: [expect.stringContaining("20")], ...FROM_COPY };
+      const before = await answers();
+      expect(before).toMatchObject([
+         { rows: [expect.stringContaining("30")], ...FROM_COPY },
+         last,
+         last,
+      ]);
+
+      const own = x.environment.atStart();
+      told = {
+         malloyConfig: () => {
+            const config = own.malloyConfig();
+            const lookupConnection = async (name: string) => {
+               if (name !== "pg") {
+                  return config.connections.lookupConnection(name);
+               }
+               throw new Error("pg does not answer");
+            };
+            return new Proxy(config, {
+               get: (target, field) => {
+                  if (field === "connections") return { lookupConnection };
+                  const value = Reflect.get(target, field) as unknown;
+                  return typeof value === "function"
+                     ? value.bind(target)
+                     : value;
+               },
+            });
+         },
+      };
+      dropSaves();
+      held.release({
+         environmentName: "e1",
+         packageName: LOST,
+         versionId: KEY[1],
+      });
+      unloadVersion(x.environment, LOST, KEY[1]);
+      try {
+         const { started } = await startVersions({
+            hold: checks.hold,
+            environments: [
+               {
+                  ...own,
+                  ...told,
+                  versions: async () =>
+                     (await own.versions()).filter(
+                        ({ packageName }) => packageName === LOST,
+                     ),
+               },
+            ],
+            inStore: undefined,
+            directory,
+            maker: new VersionMaker(pool),
+            workers: 1,
+            bind: bindAtStart,
+            progress: () => {},
+         });
+         expect(started).toMatchObject([{ state: "loaded", isCompiled: true }]);
+         held.hold(started[0]);
+         expect(await answers()).toEqual(before);
+      } finally {
+         told = {};
+      }
    }, 300_000);
 
    it("answers from no copy once its origin's connection leads elsewhere, until it is bound again", async () => {

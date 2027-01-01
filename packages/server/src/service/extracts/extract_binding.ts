@@ -441,6 +441,11 @@ export interface ExtractEnvironment {
     * says. Absent for a package with no contract.
     */
    answered?(connection: Connection): Connection;
+   /**
+    * In place of connection `name` where a compile reads the contract alone: its dialect,
+    * as the contract says it, and its settings. Undefined where the contract does not say.
+    */
+   standIn?(name: string): Connection | undefined;
    /** The capture of what this version reads, while one runs: of its extracts' own queries too. */
    capture?: {
       /** `connection`, a bound one too, its schema reads taken into the capture. */
@@ -4255,20 +4260,21 @@ export class ExtractBinder {
 
    /** The connections whose last lookup failed, with why. */
    private readonly unopened = new Map<string, unknown>();
-   /** The first of them that kept an extract's query from compiling for its texts. */
-   private textsLack: { name: string; error: unknown } | undefined;
+   /** Those of them that may have kept an extract's query from compiling for its texts. */
+   private readonly textsLack = new Map<string, unknown>();
 
    /** Notes, for a query that did not compile, whether that may be for want of a connection. */
    private noteTextsLack(): void {
-      const [away] = this.unopened;
-      if (away) this.textsLack ??= { name: away[0], error: away[1] };
+      for (const [name, error] of this.unopened) {
+         this.textsLack.set(name, error);
+      }
    }
 
    /**
-    * A connection that did not open while {@link rerootedTexts} compiled the extracts'
-    * queries. Those texts are then plainer than they are with it.
+    * The connections that did not open while {@link rerootedTexts} compiled the extracts'
+    * queries, with why. Those texts may then be plainer than they are with them.
     */
-   awayFromTexts(): { name: string; error: unknown } | undefined {
+   awayFromTexts(): ReadonlyMap<string, unknown> {
       return this.textsLack;
    }
 
@@ -6811,8 +6817,9 @@ export class ExtractBinder {
 
    /** Connection `name`, unbound, for a compile of the package's own text. */
    private async answeredBase(name?: string): Promise<Connection> {
-      const connection = await this.base(name);
-      const { capture, answered } = this.env;
+      const { capture, answered, standIn } = this.env;
+      const connection =
+         (name !== undefined && standIn?.(name)) || (await this.base(name));
       if (!capture) return answered?.(connection) ?? connection;
       // No extract reads a managed database's own tables (`unchainedRead`). The
       // rest of the file may, and its save has them from the bound connection,

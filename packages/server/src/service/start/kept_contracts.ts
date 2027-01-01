@@ -684,7 +684,7 @@ function connectionAway(error: unknown): unknown {
    if (!(error instanceof ExtractConnectionAwayError)) return error;
    return new NotMadeError(
       cannotOpen(
-         `Connection "${error.connectionName}", ${error.isOrigin ? "from" : "into"} which it extracts,`,
+         `Connection "${error.connectionName}", into which it extracts,`,
       ),
       { cause: error, triesAgain: true },
    );

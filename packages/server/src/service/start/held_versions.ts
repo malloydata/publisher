@@ -132,6 +132,8 @@ interface Entry {
    binding?: Promise<void>;
    /** Ends the try that runs now. */
    cancel?: AbortController;
+   /** Of {@link HeldVersions.bindEvery}: when it is next loaded again, in rounds. */
+   again?: { wait: number; waitsFor: number; isRunning?: boolean };
    /** Its last bind failed, and it answers from the one before: it is bound again. */
    stale?: Held["stale"];
 }
@@ -800,7 +802,10 @@ export class HeldVersions implements VersionHolder {
          ({ version }) => version.environmentName === environmentName,
       );
       unbindOver(moved, entries);
-      for (const { tries } of entries) tries.mayBeginNow();
+      for (const entry of entries) {
+         entry.tries.mayBeginNow();
+         if (!entry.again?.isRunning) entry.again = undefined;
+      }
       const waiting = this.#edited.get(environmentName);
       if (waiting) {
          for (const entry of entries) waiting.entries.add(entry);
@@ -945,8 +950,15 @@ export class HeldVersions implements VersionHolder {
          const made = await outsideLoadSignal(() =>
             madeAgain(compiled, async (recorded) => {
                version = await this.#toMakeAgain(environment, row, recorded);
-               const toMake = await version.toMake();
-               return maker.make({ ...toMake, signal: this.#stopped.signal });
+               try {
+                  const { signal } = this.#stopped;
+                  return await maker.make({
+                     ...(await version.toMake()),
+                     signal,
+                  });
+               } catch (error) {
+                  return { key: undefined, why: asError(error) };
+               }
             }),
          );
          if (made.key === undefined) throw made.why;
@@ -957,8 +969,15 @@ export class HeldVersions implements VersionHolder {
          if (before.found && before.gone.length === 0) return;
          await version!.keep(madeOf(made));
          if (!this.#isHeld(name, record)) return;
-         this.#loadAnew(name, record);
-         throw new LoadedAnewError();
+         // A bind that runs may wait for the save, so whoever asks for it does not wait.
+         const told = new LoadedAnewError();
+         if (!this.#anew.has(record)) {
+            this.#anew.set(record, told);
+            trackBackgroundWorkAfter(Promise.resolve(), () =>
+               this.#loadAnew(name, record),
+            );
+         }
+         throw told;
       };
    }
 
@@ -967,27 +986,54 @@ export class HeldVersions implements VersionHolder {
       return held?.state === "loaded" && held.record === record;
    }
 
-   /** Holds the version from its row, in place of `record`, whose saves have another key. */
-   #loadAnew(name: VersionName, record: VersionRecord): void {
-      if (this.#anew.has(record)) return;
-      this.#anew.set(record, new LoadedAnewError());
-      // A bind that runs may wait for the save, so whoever asks for it does not wait.
-      trackBackgroundWorkAfter(Promise.resolve(), async () => {
-         try {
-            const found = await this.#inStore(name);
-            if (!found || !this.#isHeld(name, record)) return;
-            const { environmentName } = name;
-            const prepared = await this.prepare(environmentName, found.row, {
-               signal: this.#stopped.signal,
-            });
-            if (this.#isHeld(name, record)) await prepared.hold(found.row);
-            else prepared.drop();
-         } catch (error) {
-            // Each query would make it again.
-            this.#anew.set(record, asError(error));
-            throw error;
-         }
-      });
+   /**
+    * Holds the version from its row, in place of `record`: its saves have another key.
+    * Where that fails, {@link bindEvery} tries again.
+    */
+   async #loadAnew(name: VersionName, record: VersionRecord): Promise<void> {
+      try {
+         const found = await this.#inStore(name);
+         if (!found || !this.#isHeld(name, record)) return;
+         const { environmentName } = name;
+         const prepared = await this.prepare(environmentName, found.row, {
+            signal: this.#stopped.signal,
+         });
+         if (this.#isHeld(name, record)) await prepared.hold(found.row);
+         else prepared.drop();
+      } catch (error) {
+         // Each query would make it again.
+         this.#anew.set(record, asError(error));
+         throw error;
+      }
+   }
+
+   #isToLoadAgain({ version }: Entry): boolean {
+      if (version.state !== "loaded" || isUnversioned(version.row))
+         return false;
+      const anew = this.#anew.get(version.record);
+      return anew !== undefined && !(anew instanceof LoadedAnewError);
+   }
+
+   /** Never rejects. */
+   async #loadAgain(entry: Entry): Promise<void> {
+      const { version } = entry;
+      const again = entry.again!;
+      if (version.state !== "loaded") return;
+      const { record } = version;
+      again.isRunning = true;
+      try {
+         this.#anew.set(record, new LoadedAnewError());
+         await this.#loadAnew(nameOf(version), record);
+      } catch (error) {
+         logger.warn("Could not load a version again; it is tried again", {
+            ...nameOf(version),
+            error,
+         });
+      } finally {
+         again.isRunning = false;
+         again.wait = Math.min(again.wait * 2, LONGEST_WAIT);
+         again.waitsFor = again.wait;
+      }
    }
 
    release(name: VersionName): void {
@@ -1336,6 +1382,9 @@ export class HeldVersions implements VersionHolder {
     * whose manifest could not be read, or whose bind over an edited connection
     * failed, is bound again after `soonMs`, then after twice
     * as long each time, up to one interval.
+    *
+    * It also loads again each version whose lost saves could not be made under their new
+    * key: after `soonMs`, then after twice as long each time, up to 60 intervals.
     */
    bindEvery(intervalMs: number, soonMs = intervalMs): () => void {
       const step = soonMs / intervalMs;
@@ -1345,6 +1394,14 @@ export class HeldVersions implements VersionHolder {
       }
       let running = false;
       const timer = setInterval(() => {
+         for (const entry of this.#entries.values()) {
+            if (entry.running || !this.#isToLoadAgain(entry)) continue;
+            const again = (entry.again ??= { wait: step, waitsFor: step });
+            if (again.isRunning || (again.waitsFor -= step) >= step / 2) {
+               continue;
+            }
+            void trackBackgroundWork(() => this.#loadAgain(entry));
+         }
          if (running) return;
          const due = [...this.#entries.values()].filter(
             (entry) =>

@@ -33,7 +33,12 @@ import {
    type LoadFinding,
    virtualTypeConflict,
 } from "../inputs/binding_check";
-import { contractAnswers, contractConfig } from "../inputs/contract_config";
+import {
+   asNamed,
+   contractAnswers,
+   contractConfig,
+   dialectsIn,
+} from "../inputs/contract_config";
 import { isToldByChecks } from "../inputs/input_state";
 import { READ_LIVE_UNRECORDED, type OnMiss } from "../inputs/schema_source";
 import { refusedToBuilds } from "../inputs/duckdb_release_reads";
@@ -872,15 +877,13 @@ const upstreamSchemaReader =
    (args) =>
       readUpstreamSchemas({ ...args, ...readingTypes(keeps) });
 
-/** A database that a package extracts into, or from (`isOrigin`), does not open now. */
+/** The managed database that a package extracts into does not open now. */
 export class ExtractConnectionAwayError extends Error {
-   readonly isOrigin: boolean;
    constructor(
       readonly connectionName: string,
-      { cause, isOrigin = false }: { cause: unknown; isOrigin?: boolean },
+      options: { cause: unknown },
    ) {
-      super(`connection ${connectionName} did not open`, { cause });
-      this.isOrigin = isOrigin;
+      super(`connection ${connectionName} did not open`, options);
    }
 }
 
@@ -7614,11 +7617,14 @@ export class Package implements LoadGatedPackage {
          connections,
          {
             packageName,
-            environment: withVersionExtracts(
-               environment,
-               { contract, check: "later" },
-               "error",
-            ),
+            environment: {
+               ...withVersionExtracts(
+                  environment,
+                  { contract, check: "later" },
+                  "error",
+               ),
+               standIn: originStandIns(environment, contract),
+            },
          },
       );
       try {
@@ -7629,12 +7635,10 @@ export class Package implements LoadGatedPackage {
             binder.viewsReRooted(),
             binder.ownQueries(),
          ]);
-         // Its texts lack their labels, and get other keys than with it.
-         const away = binder.awayFromTexts();
-         if (away) {
-            const { name, error: cause } = away;
-            const isOrigin = !(await binder.bindsConnection(name));
-            throw new ExtractConnectionAwayError(name, { cause, isOrigin });
+         for (const [name, cause] of binder.awayFromTexts()) {
+            if (await binder.bindsConnection(name)) {
+               throw new ExtractConnectionAwayError(name, { cause });
+            }
          }
          const answering = new Map<string, Connection>();
          for (const { name } of environment.connections?.() ?? []) {
@@ -7975,6 +7979,25 @@ function cellModelDef({
    cellQueryDef: query,
 }: NonNullable<CompiledFile["notebookCells"]>[number]) {
    return query && modelDef ? { ...modelDef, queryList: [query] } : modelDef;
+}
+
+/** See {@link ExtractEnvironment.standIn}. A managed database is opened: an extract is built there. */
+function originStandIns(
+   { connections }: ExtractEnvironment,
+   contract: VersionContract,
+): NonNullable<ExtractEnvironment["standIn"]> {
+   const dialects = dialectsIn(contract);
+   return (name) => {
+      const config = connections?.().find((one) => one.name === name);
+      const dialect = dialects.get(name);
+      if (!config?.type || config.type === "ducklake" || !dialect) return;
+      return recordConnectionType(
+         // A compile asks for no more.
+         asNamed(name, dialect) as Connection,
+         config.type,
+         { config },
+      );
+   };
 }
 
 /**

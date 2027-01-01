@@ -20,9 +20,6 @@ import { SaveStore } from "./save_store";
 import { type VersionFile, VersionFiles } from "./version_file";
 import type { MadeVersion, VersionMaker, VersionToMake } from "./version_maker";
 import { ContractLacksInputError } from "./version_reads";
-import type { WholeSaves } from "./whole_saves";
-
-type AskedTable = WholeSaves["askedTables"][number];
 
 /** A version with a row in the store. */
 export interface KeptVersion {
@@ -92,7 +89,7 @@ type KeptOutcome =
         key: string;
         file: VersionFile;
         /** Of one that was made: for its row, and the tables whose types its plan asks for and has not. */
-        made?: { inputsHash: string; untyped: readonly AskedTable[] };
+        made?: ReturnType<typeof madeOf>;
      }
    | NotKept;
 
@@ -216,17 +213,25 @@ async function fileAt(
 /**
  * What `make` makes of a version whose saves are lost, given what `file`, its own,
  * records. Where that gives another key than the file has, the record is of
- * other inputs than the version has now, so it is made as one that has no file.
+ * other inputs than the version has now, and where it gives none, the record may be
+ * at fault: it is then made as one that has no file.
  */
-export async function madeAgain<Made extends { key?: string }>(
+export async function madeAgain<Made extends { key?: string; why?: unknown }>(
    file: KeptFile | undefined,
    make: (file?: KeptFile) => Promise<Made>,
 ): Promise<Made> {
    const made = await make(file);
-   const isAnother = made.key !== undefined && made.key !== file?.key;
    const isOfRecords = file?.version.refusedSql || file?.version.hasExtracts;
-   return isAnother && isOfRecords ? make() : made;
+   if (!isOfRecords || made.key === file.key) return made;
+   return made.key === undefined && isOfServer(made.why) ? made : make();
 }
+
+/** Whether `why` a version was not made lies in the server or a database, not in its inputs. */
+const isOfServer = (why: unknown): boolean =>
+   why instanceof NotMadeError ||
+   why instanceof PackageLoadWorkerExitedError ||
+   why instanceof PackageLoadTimeoutError ||
+   isOutOfSpace(why);
 
 /** What the row of a version is told of one that was made. */
 export const madeOf = ({
