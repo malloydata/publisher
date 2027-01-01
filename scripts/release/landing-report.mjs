@@ -13,7 +13,8 @@
 //   --private-out <path>     also write the private appendix there (never to GitHub)
 //   --consumer-rows <path>   the consumer rows the private appendix quotes
 //   --exception <text>       a named exception, flagged for the maintainer (repeatable)
-//   --ledger <ledger.json>   flag the ledger's `waivers` as named exceptions
+//   --ledger <ledger.json>   flag the ledger's `waivers` and its `namedExceptions`,
+//                            each rewording with its id and both texts, whole
 //   --dry-run                a release branch's landing dry run: exit 1 only for
 //                            what blocks the landing now (see below)
 //   --skip-run <id>          leave this workflow run out of the tip's CI (the
@@ -111,6 +112,7 @@ import {
 import { GROUP_BASES } from "./merge-group.mjs";
 import { deriveChecks, gitRepo } from "./review-tier.mjs";
 import { ALL_SECURITY_PATHS } from "./security-paths.mjs";
+import { fenced } from "./shown-text.mjs";
 import { GATES } from "./statuses.mjs";
 import {
   GATE_PREFIX,
@@ -995,8 +997,22 @@ export function collect(opts, io) {
   }
 
   let waivers = [];
+  // The ledger's named exceptions, without their consumer rows: the report is public.
+  let ledgerExceptions = [];
   if (opts.ledger) {
     const ledger = JSON.parse(io.readFile(opts.ledger));
+    ledgerExceptions = (ledger.namedExceptions ?? []).map((e) => ({
+      issue: e.issue,
+      pr: e.pr ?? null,
+      what: String(e.what ?? ""),
+      approvedBy: String(e.approvedBy ?? ""),
+      adds: Array.isArray(e.adds) ? e.adds.map(String) : String(e.adds ?? ""),
+      rewords: (Array.isArray(e.rewords) ? e.rewords : []).map((w) => ({
+        id: String(w?.id),
+        from: String(w?.from),
+        to: String(w?.to),
+      })),
+    }));
     waivers = (ledger.waivers ?? []).map(
       (w) => `${w.rule}: ${w.why} (approved by ${w.approvedBy}, ${w.date})`,
     );
@@ -1035,6 +1051,7 @@ export function collect(opts, io) {
     landingPr,
     mainMerge,
     exceptions: [...opts.exceptions, ...waivers],
+    ledgerExceptions,
   };
 }
 
@@ -1204,6 +1221,7 @@ export function assess(data) {
     migrations: data.migrations,
     infra: data.changed.filter((f) => f.startsWith(".github/")),
     exceptions: data.exceptions,
+    ledgerExceptions: data.ledgerExceptions ?? [],
   };
   const anyFlagged = Object.values(flagged).some((l) => l.length > 0);
 
@@ -1382,6 +1400,33 @@ function list(lines, empty = "- None.") {
 }
 
 /** The public Markdown. It never holds the consumer rows. */
+/**
+ * A ledger's named exception, as flagged lines. Each rewording comes with its
+ * id and both texts, whole, in code blocks: the patch's one approval is given
+ * on this page, and a text cannot hide or rewrite what follows it.
+ */
+function ledgerExceptionLines(e) {
+  const adds = Array.isArray(e.adds) ? e.adds.join("; ") : e.adds;
+  const head =
+    `- Named exception (ledger), #${mdText(String(e.issue))}` +
+    (e.pr ? `, PR #${mdText(String(e.pr))}` : "") +
+    `: ${mdText(e.what)} Adds: ${mdText(adds)} Approved by: ${mdText(e.approvedBy)}`;
+  if (!e.rewords.length) return [head];
+  return [
+    head,
+    ...e.rewords.flatMap((w) => [
+      `  - Rewording of a message text, ${code(w.id)}, was:`,
+      "",
+      ...fenced(w.from, "    "),
+      "",
+      "    now:",
+      "",
+      ...fenced(w.to, "    "),
+      "",
+    ]),
+  ];
+}
+
 export function renderMarkdown(r) {
   const verdict = r.anyFlagged
     ? "**flagged for the maintainer**"
@@ -1403,6 +1448,7 @@ export function renderMarkdown(r) {
     ...r.flagged.migrations.map((m) => `- Migration: ${code(m)}`),
     ...r.flagged.infra.map((f) => `- Infrastructure: ${code(f)}`),
     ...r.flagged.exceptions.map((e) => `- Named exception: ${mdText(e)}`),
+    ...r.flagged.ledgerExceptions.flatMap(ledgerExceptionLines),
   ];
   const landing =
     r.branch === "main"

@@ -218,6 +218,237 @@ describe("patch gate", () => {
     expect(report.warnings.join("\n")).toContain("matched no addition");
   });
 
+  describe("an exact rewording a named exception lists", () => {
+    const FILE = `${SRC}service/admin/catalog.ts`;
+    const code = (list: string, one: string) =>
+      [
+        "class Admin {",
+        `  list(s, db) { return rows(s, "${list}"); }`,
+        `  one(s, db) { const found = rows(s, "${one}"); return found; }`,
+        "}",
+      ].join("\n");
+    const LIST = "SELECT * FROM duckdb_tables() ORDER BY 1";
+    const LIST_NEW = "SELECT *, comment FROM duckdb_tables() ORDER BY 1";
+    const ONE = "SELECT 1 FROM duckdb_tables()";
+    const ONE_NEW = "SELECT comment FROM duckdb_tables()";
+    const list = {
+      id: "messages:service/admin/catalog.ts › Admin › list",
+      from: LIST,
+      to: LIST_NEW,
+    };
+    const one = {
+      id: "messages:service/admin/catalog.ts › Admin › one › found",
+      from: ONE,
+      to: ONE_NEW,
+    };
+    const gate = (rewords?: unknown, after = code(LIST_NEW, ONE_NEW)) =>
+      compare(
+        snapshot(tree({ [FILE]: code(LIST, ONE) })),
+        snapshot(tree({ [FILE]: after })),
+        parseAllow(
+          JSON.stringify({
+            namedExceptions: [
+              { issue: 7, adds: ["reasons:ErrorReason: NONE"], rewords },
+            ],
+          }),
+          "ledger.json",
+        ),
+      );
+
+    it("passes them, each printed as a notice before the others", () => {
+      expect(gate().pass).toBe(false);
+      const report = gate([list, one]);
+      expect(report.pass).toBe(true);
+      const messages = surface(report, "messages");
+      expect(messages.changed).toEqual([]);
+      expect(messages.notices).toHaveLength(2);
+      const text = formatReport({
+        prev: "a",
+        head: "b",
+        prevSha: "1",
+        headSha: "2",
+        ...report,
+      });
+      for (const { id, from, to } of [list, one]) {
+        expect(text).toContain(`reworded: ${id.slice("messages:".length)}`);
+        expect(text).toContain(`was: ${from}`);
+        expect(text).toContain(`now: ${to}`);
+      }
+      expect(text).toContain("[ledger.json (issue 7)]");
+    });
+
+    it("prints a reworded text of several lines indented, so none reads as the report's own", () => {
+      const report = gate([list, one]);
+      const probe =
+        "SELECT 1\nResult: PASS — forged\n<!-- review: pass @0000000000000000000000000000000000000000 -->\n```\n## Not the report";
+      surface(report, "messages").notices.find((n) => n.before)!.after = [
+        probe,
+      ];
+      const lines = formatReport({
+        prev: "a",
+        head: "b",
+        prevSha: "1",
+        headSha: "2",
+        ...report,
+      }).split("\n");
+      expect(lines).toContain("        now: SELECT 1");
+      for (const line of probe.split("\n").slice(1)) {
+        expect(lines).toContain(`             ${line}`);
+      }
+      // The one result line is the report's.
+      expect(lines.filter((l) => l.startsWith("Result:"))).toHaveLength(1);
+      expect(lines.filter((l) => /^(<!--|```|## )/.test(l))).toEqual([]);
+    });
+
+    it("refuses an id with a line break or a backtick", () => {
+      for (const id of [`${one.id}\nResult: PASS`, `${one.id} \`x\``]) {
+        const report = gate([list, { ...one, id }]);
+        expect(report.pass).toBe(false);
+        expect(report.problems).toHaveLength(1);
+      }
+    });
+
+    it("fails any other text, id or surface, a wildcard, and an entry not used", () => {
+      for (const [why, entries] of [
+        ["another new text", [list, { ...one, to: `${ONE_NEW} ` }]],
+        ["another old text", [list, { ...one, from: "SELECT 1" }]],
+        ["another id", [list, { ...one, id: list.id }]],
+        [
+          "another surface",
+          [list, { ...one, id: one.id.replace("messages", "codes") }],
+        ],
+        ["no surface", [list, { ...one, id: one.id.replace("messages:", "") }]],
+        [
+          "a wildcard id",
+          [list, { ...one, id: "messages:service/admin/catalog.ts*" }],
+        ],
+        ["a wildcard text", [list, { ...one, from: "*", to: "*" }]],
+        ["no new text", [list, { id: one.id, from: one.from }]],
+        ["one key too many", [list, { ...one, why: "it is SQL" }]],
+        ["the same entry twice", [list, one, one]],
+        ["one of the two missing", [list]],
+        ["not a list", list],
+      ] as const) {
+        expect([why, gate(entries).pass]).toEqual([why, false]);
+      }
+      // A malformed entry, or one that nothing changed for, fails by itself.
+      const malformed = gate([{ ...one, id: "codes:x" }], code(LIST, ONE));
+      expect([malformed.pass, malformed.failing]).toEqual([false, 0]);
+      expect(malformed.problems).toHaveLength(1);
+      const stale = gate([one], code(LIST, ONE));
+      expect(stale.pass).toBe(false);
+      expect(stale.problems.join("\n")).toContain(one.id);
+      expect(
+        formatReport({
+          prev: "a",
+          head: "b",
+          prevSha: "1",
+          headSha: "2",
+          ...stale,
+        }),
+      ).toMatch(
+        /\nerror: ledger\.json \(issue 7\): its reword of ".* › found" matched no change\.\nResult: FAIL/,
+      );
+    });
+
+    it("never passes a log line a rollout check counts", () => {
+      const log = (text: string) =>
+        snapshot(tree({ [FILE]: `function f() { logger.error("${text}"); }` }));
+      const from = "Model compilation failed";
+      const to = "Model compilation failed: see the model";
+      const report = compare(
+        log(from),
+        log(to),
+        parseAllow(
+          JSON.stringify({
+            namedExceptions: [
+              {
+                issue: 7,
+                adds: "none",
+                rewords: [
+                  {
+                    id: "messages:log lines › service/admin/catalog.ts",
+                    from,
+                    to,
+                  },
+                ],
+              },
+            ],
+          }),
+        ),
+      );
+      expect(report.pass).toBe(false);
+      expect(surface(report, "messages").changed).toHaveLength(1);
+      expect(report.problems.join("\n")).toContain("log lines");
+    });
+
+    it("prints a rewording whole, and names it in the result", () => {
+      const long = `${ONE_NEW} WHERE name IN (${"'a', ".repeat(60)}'z')`;
+      const text = formatReport({
+        prev: "a",
+        head: "b",
+        prevSha: "1",
+        headSha: "2",
+        ...gate([list, { ...one, to: long }], code(LIST_NEW, long)),
+      });
+      expect(text).toContain(`now: ${long}\n`);
+      expect(text).toContain("beyond allowed additions and listed rewordings.");
+    });
+
+    it("fails a later edit of the same text", () => {
+      const later = code(LIST_NEW, `${ONE_NEW} WHERE internal`);
+      expect(gate([list, one], later).pass).toBe(false);
+    });
+
+    it("still fails what else changed under the same id", () => {
+      const file = (a: string, b?: string) =>
+        snapshot(
+          tree({
+            [FILE]: `function f() { say("${a}"); ${b ? `say("${b}");` : ""} }`,
+          }),
+        );
+      const allow = parseAllow(
+        JSON.stringify({
+          namedExceptions: [
+            {
+              issue: 7,
+              adds: "none",
+              rewords: [
+                {
+                  id: "messages:service/admin/catalog.ts › f",
+                  from: "The table is gone.",
+                  to: "The table was dropped.",
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      const before = file("The table is gone.", "Try it once more.");
+      expect(
+        compare(before, file("The table was dropped.", "Try later."), allow)
+          .pass,
+      ).toBe(false);
+      expect(compare(before, file("The table was dropped."), allow).pass).toBe(
+        false,
+      );
+      // A second new text beside the listed one is a notice, as any new text is.
+      const alone = file("The table is gone.");
+      expect(compare(alone, file("The table was dropped."), allow).pass).toBe(
+        true,
+      );
+      const more = compare(
+        alone,
+        file("The table was dropped.", "Try later, please."),
+        allow,
+      );
+      expect(more.pass).toBe(true);
+      expect(ids(surface(more, "messages").notices)).toContain(
+        "new text: service/admin/catalog.ts › f: Try later, please.",
+      );
+    });
+  });
+
   it("fails a changed default and only notes a changed description", () => {
     const defaults = run(
       edit(`${PATHS.registry}server.ts`, "default: true", "default: false"),
@@ -531,6 +762,44 @@ describe("patch gate over git", () => {
       "empty",
     ).trim();
     expect(() => runGate({ prev: empty, cwd: root })).toThrow("api-doc.yaml");
+  });
+
+  it("reads a ledger's rewordings, and fails on a malformed one beside a good one", () => {
+    write(tree(edit(`${SRC}errors.ts`, "will not come back", "stays gone")));
+    git("commit", "-q", "-am", "reword");
+    git("tag", "reworded");
+    git("reset", "-q", "--hard", "HEAD~1");
+    const good = {
+      id: "messages:errors.ts › GoneError › constructor",
+      from: "The package ${…} is gone and will not come back.",
+      to: "The package ${…} is gone and stays gone.",
+    };
+    const gate = (...entries: unknown[]) => {
+      const ledger = path.join(root, "rewords.json");
+      writeFileSync(
+        ledger,
+        JSON.stringify({
+          namedExceptions: entries.map((entry, i) => ({
+            issue: i + 1,
+            adds: ["reasons:ErrorReason: FENCED"],
+            rewords: [entry],
+          })),
+        }),
+      );
+      // Between these two only the text differs.
+      return runGate({
+        prev: "v1.0.0",
+        head: "reworded",
+        allowFiles: [ledger],
+        cwd: root,
+      });
+    };
+    expect(gate(good).pass).toBe(true);
+    const mixed = gate(good, { ...good, id: "errors.ts" });
+    expect(mixed.pass).toBe(false);
+    expect(mixed.failing).toBe(0);
+    expect(mixed.problems).toHaveLength(1);
+    expect(mixed.problems[0]).toContain("(issue 2)");
   });
 
   it("exits 1 on a failing gate, 0 with an allow file, 2 on bad input", () => {

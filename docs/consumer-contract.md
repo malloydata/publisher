@@ -107,12 +107,15 @@ the repository. It compares them on every surface in the table above:
 It prints added, removed and changed items per surface, and exits 1 when any removal or change, or
 any addition not on an allow list, is found; 0 when none is; 2 when it could not run. Additions are
 listed apart, because a named exception is additive. `--allow <file>` passes the
-additions it names, never a removal or a change, and warns about an entry that matched nothing.
+additions it names, never a removal or a change (but for an exact rewording, below), and warns about an entry that matched nothing.
 `--all` lists every item rather than the first fifteen per list.
 
 The allow file is a JSON list of ids, `{ "allow": [...] }`, a release ledger whose
 `namedExceptions[].adds` are lists of ids, or plain text with one id per line. An `adds` that is
-still a sentence allows nothing, and the gate warns. An id is `<surface>:<item>` as the report
+still a sentence allows nothing, and the gate warns. A ledger's named exception may also list exact
+rewordings of message texts, but not of a counted log line, `rewords: [{ id, from, to }]` with the whole old
+and new text: each is printed as a notice, and one that matches no change fails the gate. Which texts may be
+reworded, and who is asked, is in the [patch limits](release-process.md#limits). An id is `<surface>:<item>` as the report
 prints it, and `*` matches any run of characters. A new optional property inside an existing spec
 item or MCP tool, or a new key of a golden entry's response, is its own addition,
 `<item>#<path>`. Anything that tightens what was valid (a new `required` entry or block, `enum`,

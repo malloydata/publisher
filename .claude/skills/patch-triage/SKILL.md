@@ -167,7 +167,8 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
    [docs/consumer-contract.md](../../../docs/consumer-contract.md)):
    - run `node scripts/release/patch-gate.mjs <previous tag> --allow <the ledger>` on the fix's
      head, and again on `main` before announcing; it must exit 0. It fails on any change to the API
-     spec, an error code, a reason value, a message text or a default, and on any addition the
+     spec, an error code, a reason value, a message text (unless the ledger lists the exact
+     rewording, which [the limits](../../../docs/release-process.md#limits) allow only for a text nobody can read, and after asking the maintainer) or a default, and on any addition the
      ledger's `namedExceptions[].adds` does not list. Record its `--json` output as the step's
      evidence;
    - the consumer's plan-diff against the patch is clean.
@@ -184,9 +185,11 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
    ([the patch flow](../../../docs/release-process.md#the-patch-flow)). If a minor's release branch is open, it gets the patch with the minor's own sync of `main`, at the end.
 5. **Land, announce, then release.** The patch's branch lands on `main` as a minor's does
    ([section 3](../../../docs/release-process.md#3-release)), and that landing's approval is the patch's
-   only one. Before asking for it, run `node scripts/release/landing-report.mjs <x.y.z>` and close the
+   only one. Before asking for it, run `node scripts/release/landing-report.mjs <x.y.z> --ledger <the release's ledger.json>`
+   (the file on the `release-state/<version>` branch, so the report shows the named exceptions and each
+   rewording's two texts) and close the
    gaps if it exits 1. For the fixes already on `main` that the patch also ships, run it with
-   `--patch <x.y.z> <prev-tag>..<the main commit the branch contains>` too. Put everything either one
+   `--patch <x.y.z> <prev-tag>..<the main commit the branch contains> --ledger <the same ledger.json>` too. Put everything either one
    flags, security fixes included, at the top of the request. If any code changes after the
    approval, ask again. Then dispatch the release gates on the
    candidate, that landing's merge commit on `main`: `gh workflow run release-gates.yml --ref main -f commit=<full sha>` (no push starts

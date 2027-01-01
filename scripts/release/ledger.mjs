@@ -53,7 +53,8 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { SURFACES } from "./patch-gate.mjs";
+import { rewordsProblem, SURFACES } from "./patch-gate.mjs";
+import { fenced } from "./shown-text.mjs";
 
 /** A claim's lease: two hours, renewed while the step is worked. */
 export const LEASE_MS = 2 * 60 * 60 * 1000;
@@ -101,6 +102,7 @@ const EXCEPTION_KEYS = [
   "what",
   "approvedBy",
   "adds",
+  "rewords",
   "consumerRow",
 ];
 const ROUTED_KEYS = ["to", "issue", "why"];
@@ -256,6 +258,8 @@ export function validate(ledger, { now = new Date() } = {}) {
         ) {
           bad(`${at}.adds must be text or a non-empty list of text`);
         }
+        const wrong = "rewords" in e && rewordsProblem(e.rewords);
+        if (wrong) bad(`${at}.rewords ${wrong}`);
       }
     }
   }
@@ -569,8 +573,26 @@ export function summary(ledger) {
       const adds = Array.isArray(e.adds) ? e.adds.join("; ") : e.adds;
       out.push(
         `- #${e.issue}: ${stop(e.what)} Approved by ${stop(e.approvedBy)} ` +
-          `Adds: ${stop(adds)} Consumer row: ${stop(e.consumerRow)}`,
+          `Adds: ${stop(adds)} ` +
+          (e.rewords
+            ? `Rewords: ${stop(e.rewords.map((r) => r.id).join("; "))} `
+            : "") +
+          `Consumer row: ${stop(e.consumerRow)}`,
       );
+      // Both texts, whole and in code blocks: the approver decides on what
+      // is shown here, and a text cannot hide or rewrite what follows it.
+      for (const r of e.rewords ?? []) {
+        out.push(
+          `  - Reworded \`${r.id}\`, was:`,
+          "",
+          ...fenced(r.from, "    "),
+          "",
+          "    now:",
+          "",
+          ...fenced(r.to, "    "),
+          "",
+        );
+      }
     }
   }
   if (ledger.routedOut?.length) {

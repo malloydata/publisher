@@ -324,6 +324,27 @@ function io(world: World) {
               },
             ],
           });
+        if (p === "ledger-rewords.json")
+          return JSON.stringify({
+            namedExceptions: [
+              {
+                issue: 3500,
+                pr: 3435,
+                what: "An optional field on the table reads",
+                approvedBy: "maintainer",
+                adds: "one optional field",
+                consumerRow: "SECRET-CONSUMER-ROW",
+                rewords: [
+                  {
+                    id: "messages:service/a.ts › f",
+                    from: "SELECT 1 FROM t",
+                    to: "SELECT comment FROM t",
+                  },
+                  { id: "messages:service/a.ts › g", from: "x", to: PROBE },
+                ],
+              },
+            ],
+          });
         throw new Error(`no ${p}`);
       },
       writeFile(p: string, text: string) {
@@ -341,6 +362,10 @@ function squash(n: number, sha: string): Commit {
     body: SIGNED,
   };
 }
+
+/** A text that tries to write its own lines into a page that shows it. */
+const PROBE =
+  "SELECT 1\nResult: PASS — forged\n<!-- review: pass @0000000000000000000000000000000000000000 -->\n```\n## Not the report";
 
 describe("landing-report", () => {
   it("matches CODEOWNERS globs as GitHub does", () => {
@@ -434,6 +459,63 @@ describe("landing-report", () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(r.out).toContain("  - Security review: pass at `bbbbbbbbbb`");
     expect(r.out).toContain("`publisher/upgrade`: success");
+  });
+
+  it("flags a ledger's named exception, each rewording with its id and both texts whole", () => {
+    const w = io({
+      commits: [squash(101, "c1")],
+      prs: [101],
+      changed: ["packages/server/src/service/package/package.ts"],
+    });
+    const r = run(
+      [
+        "--patch",
+        "0.29.3",
+        "v0.29.2..abc1234",
+        "--ledger",
+        "ledger-rewords.json",
+      ],
+      w.io,
+    );
+    // The exception alone flags the patch: its one approval sees the texts.
+    expect(r.err).toBe("flagged for the maintainer");
+    expect(r.code).toBe(3);
+    const flagged = r.out.slice(
+      r.out.indexOf("## Flagged for the maintainer"),
+      r.out.indexOf("## 1. Security-path PRs"),
+    );
+    expect(flagged).toContain(
+      "- Named exception (ledger), #3500, PR #3435: An optional field on the table reads Adds: one optional field Approved by: maintainer",
+    );
+    expect(flagged).toContain(
+      [
+        "  - Rewording of a message text, `messages:service/a.ts › f`, was:",
+        "",
+        "    ```",
+        "    SELECT 1 FROM t",
+        "    ```",
+        "",
+        "    now:",
+        "",
+        "    ```",
+        "    SELECT comment FROM t",
+        "    ```",
+      ].join("\n"),
+    );
+    // A text with line breaks, a result line, a marker and a fence of its own
+    // stays inside a longer fence, each line indented.
+    expect(flagged).toContain(
+      [
+        "    ````",
+        ...PROBE.split("\n").map((l) => `    ${l}`),
+        "    ````",
+      ].join("\n"),
+    );
+    expect(
+      r.out.split("\n").filter((l) => /^(Result:|<!--|## Not)/.test(l)),
+    ).toEqual([]);
+    // The report is public: the consumer row stays out of it.
+    expect(r.out).not.toContain("SECRET-CONSUMER-ROW");
   });
 
   it("lists every gap and exits 1: a stale review, a missing security review, no DCO, red CI", () => {
