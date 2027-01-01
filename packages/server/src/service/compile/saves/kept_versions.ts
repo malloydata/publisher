@@ -268,7 +268,7 @@ async function makeOne(
          ...(extracts && { extracts }),
       };
    }
-   // Only a new version cures what publisher.json says; a file's error may pass.
+   // Trying again does not cure what publisher.json says; a file's error may pass.
    if (why instanceof PackageManifestError && why.about === "text") {
       return { key: undefined, reason: why.message, isRefused: true };
    }
