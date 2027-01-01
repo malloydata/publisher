@@ -457,8 +457,8 @@ describe("index build", () => {
       expect(err).toBeInstanceOf(VectorSyncError);
       expect(err!.message).toBe(
          "The vectors step failed after embedding 0 of 51 new rows (0 reused): " +
-            "Embedding request failed: timed out after 30000ms. Each embedding request of up to " +
-            "256 rows has a 30000 ms deadline (retrieval.embedding.timeoutMs), and a timeout, a 429 " +
+            "Embedding request failed: timed out after 30000ms. Each embedding request has a " +
+            "30000 ms deadline (retrieval.embedding.timeoutMs), and a timeout, a 429 " +
             "or a 5xx is retried up to 5 attempts. The rows already embedded are stored, so the " +
             "next build embeds only the rest.",
       );

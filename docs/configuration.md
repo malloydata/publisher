@@ -654,13 +654,13 @@ full text stays in the log. JSON replies are read out of code fences, checked, a
 with the validation error if wrong. Calls, failures, retries, tokens and latency are exported as
 `publisher_llm_*` metrics.
 
-| Provider                      | Chat                                                                     | Embeddings                                                          | Auth                                                         |
-| ----------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------- | ------------------------------------------------------------ |
-| `openai`, `openai-compatible` | `POST <baseUrl>/chat/completions`                                        | `POST <baseUrl>/embeddings`, up to 512 texts per request            | `Authorization: Bearer`                                      |
-| `ollama`                      | same, against the local compatibility API                                | same                                                                | none                                                         |
-| `anthropic`                   | `POST /v1/messages`, `anthropic-version: 2023-06-01`                     | none                                                                | `x-api-key`                                                  |
-| `google`                      | `models/<model>:generateContent`                                         | `models/<model>:batchEmbedContents`, up to 100 per request\*        | `x-goog-api-key`                                             |
-| `vertex`                      | the same model path under `projects/<p>/locations/<l>/publishers/google` | `:predict`, 250 instances per request, 1 for `gemini-embedding-*`\* | `Authorization: Bearer` from Application Default Credentials |
+| Provider                      | Chat                                                                     | Embeddings                                                                                          | Auth                                                         |
+| ----------------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `openai`, `openai-compatible` | `POST <baseUrl>/chat/completions`                                        | `POST <baseUrl>/embeddings`, up to 512 texts per request                                            | `Authorization: Bearer`                                      |
+| `ollama`                      | same, against the local compatibility API                                | same                                                                                                | none                                                         |
+| `anthropic`                   | `POST /v1/messages`, `anthropic-version: 2023-06-01`                     | none                                                                                                | `x-api-key`                                                  |
+| `google`                      | `models/<model>:generateContent`                                         | `models/<model>:batchEmbedContents`, up to 100 per request\*                                        | `x-goog-api-key`                                             |
+| `vertex`                      | the same model path under `projects/<p>/locations/<l>/publishers/google` | `:predict`, 250 texts per request; for `gemini-embedding-*`, 1 per request and 8 requests at once\* | `Authorization: Bearer` from Application Default Credentials |
 
 \* Batch limits are constants in the adapters, to be verified against the vendor's current
 documentation; a vendor that lowers its limit fails the request with a 400 that names it.

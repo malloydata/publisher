@@ -4,7 +4,11 @@
 import { GoogleAuth } from "google-auth-library";
 import { HttpRequestError } from "../../http_retry";
 import type { RawChat, RawChatRequest } from "./chat_model";
-import { checkVectors, type EmbedChunkFn } from "./embedding_http";
+import {
+   checkVectors,
+   type EmbedChunkFn,
+   type EmbedLimits,
+} from "./embedding_http";
 import { bareModelName, geminiGenerateBody, parseGeminiReply } from "./google";
 import { postJson } from "./http";
 import type { ChatResult, FetchFn } from "./types";
@@ -12,16 +16,22 @@ import type { ChatResult, FetchFn } from "./types";
 /**
  * Instances per `:predict` embedding request for the text-embedding models,
  * which accept up to 250. The gemini-embedding models accept ONE input per
- * request and answer 400 to more, so {@link vertexEmbedMaxBatch} gives 1 for
- * them.
+ * request and answer 400 to more, so they are sent several requests at once.
  */
 const VERTEX_EMBED_MAX_BATCH = 250;
 
-/** The most inputs one `:predict` request may carry for `model`. */
-export function vertexEmbedMaxBatch(model: string): number {
+/**
+ * Requests at once for a model that takes one input in each. It stays far
+ * below the requests and the tokens a minute that Google publishes as these
+ * models' default limits; a 429 is retried with backoff, as any request's is.
+ */
+const VERTEX_ONE_INPUT_REQUESTS_AT_ONCE = 8;
+
+/** How `model` takes texts through `:predict`. */
+export function vertexEmbedLimits(model: string): EmbedLimits {
    return /^gemini-embedding/.test(bareModelName(model))
-      ? 1
-      : VERTEX_EMBED_MAX_BATCH;
+      ? { perRequest: 1, atOnce: VERTEX_ONE_INPUT_REQUESTS_AT_ONCE }
+      : { perRequest: VERTEX_EMBED_MAX_BATCH, atOnce: 1 };
 }
 const VERTEX_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
 

@@ -233,7 +233,7 @@ export async function syncVectors(args: {
          throw new VectorSyncError(
             `The ${kind === "value_vector" ? "value vectors" : "vectors"} step failed after embedding ${embedded} of ${rowsToEmbed} new rows ` +
                `(${reused} reused): ${error instanceof Error ? error.message : String(error)}. ` +
-               `Each embedding request of up to ${batchSize} rows has a ${timeoutMs} ms ` +
+               `Each embedding request has a ${timeoutMs} ms ` +
                `deadline (retrieval.embedding.timeoutMs), and a timeout, a 429 or a 5xx is retried up to ` +
                `${DEFAULT_EMBEDDING_RETRY.maxAttempts} attempts. The rows already embedded are stored, ` +
                "so the next build embeds only the rest.",

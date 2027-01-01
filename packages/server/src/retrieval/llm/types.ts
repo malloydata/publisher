@@ -81,7 +81,10 @@ export interface EmbeddingModel {
    readonly address: string;
    /** Requested vector length; undefined means the vendor's default. */
    readonly dimensions: number | undefined;
-   /** Most texts one HTTP request carries. */
+   /**
+    * Most texts to give one bulk call. It is sent as one request, or as
+    * several at once to a vendor that takes few texts in each.
+    */
    readonly maxBatch: number;
    /** Cosine-similarity floor for this model's vectors. */
    readonly minSimilarity: number;
