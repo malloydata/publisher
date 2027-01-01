@@ -205,9 +205,11 @@ describe.each([
             expect.arrayContaining(["by_sql", "orders"]),
          );
       }
+      // A package with no version is listed under `loadErrors`, as one that is stale.
       expect(await ask("/health/readiness?strict=true")).toMatchObject({
-         status: 200,
+         status: isVersion ? 200 : 503,
       });
+      expect(await ask("/health/readiness")).toMatchObject({ status: 200 });
    };
 
    beforeAll(async () => {

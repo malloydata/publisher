@@ -1079,7 +1079,7 @@ Stored tables and extracts of the new version are built again where the new conn
 **A package with no version** has nothing to publish. Set the connection back, and it answers again
 with no reload. Or change its files as above, and reload it (`?reload=true`, or `reload_package`). Until
 then it is not loaded again by itself, a build of what is refused fails, and `/status` lists it under
-`loadErrors` with `stale: true`. A build, and the SQL that a compile shows, are refused also for a
+`loadErrors` with `stale: true`, so `/health/readiness?strict=true` answers 503. A build, and the SQL that a compile shows, are refused also for a
 source that names in full the table that another name leads to now.
 
 The kind of a `publisher` connection is its remote's, and only the open connection tells it. After an
