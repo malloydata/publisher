@@ -29,7 +29,11 @@
 import { activeName } from "../model/ir/fields";
 import { exploreOf } from "../model/ir/compiled_model";
 import { getDialect } from "@malloydata/malloy";
-import { capabilitiesOf, STORAGE_DIALECT } from "./domain/dialect";
+import {
+   capabilitiesOf,
+   isBinary64Type,
+   STORAGE_DIALECT,
+} from "./domain/dialect";
 import { identifier } from "../core/malloy_text";
 import { quoteIdentifier } from "../core/quoting";
 import { fromSubselect } from "./subselect";
@@ -972,6 +976,73 @@ function exactWarehouseCast(
          : undefined;
    } catch {
       return undefined;
+   }
+}
+
+/**
+ * Which numbers Malloy makes doubles of on the way through a record that it writes and
+ * reads: all on Postgres, Snowflake and MySQL, where a record is JSON, and those that
+ * it types as floats on Trino and Presto, where the record names its members' types.
+ * Asked of the text that it writes, so that it follows Malloy. Not known: all.
+ */
+function doublesOfRecord(dialect: string): "none" | "floats" | "all" {
+   try {
+      const malloy = getDialect(dialect);
+      const read = (type: string) =>
+         malloy.sqlFieldReference("r", "record", "c", type);
+      if (read("number") !== read("boolean")) return "all";
+      const field = { name: "c", type: "number", numberType: "float" };
+      const written = malloy.sqlLiteralRecord({
+         node: "recordLiteral",
+         kids: { c: { node: "field", path: ["c"], sql: "c" } },
+         typeDef: { type: "record", fields: [field] },
+      } as unknown as Parameters<typeof malloy.sqlLiteralRecord>[0]);
+      return /double/i.test(written) ? "floats" : "none";
+   } catch {
+      return "all";
+   }
+}
+
+/** A whole number of at most 15 digits, by the precision that its column declares. */
+const SHORT_INTEGER =
+   /^(?:numeric|number|decimal)\s*\(\s*(?:[1-9]|1[0-5])\s*(?:,\s*0\s*)?\)$/i;
+
+/** Whether the records of `dialect` give every number exactly. */
+export const isRecordExact = (dialect: string): boolean =>
+   doublesOfRecord(dialect) === "none";
+
+/** What is no number, and is the same value when it is read through a record. */
+const HELD_IN_RECORD = new Set([
+   "string",
+   "boolean",
+   "date",
+   "timestamp",
+   "timestamptz",
+]);
+
+/**
+ * Whether a column of `nativeType` is known to be the same value when it is read through
+ * a record on `dialect`. Where a number becomes a double ({@link doublesOfRecord}) that is
+ * an integer of at most 15 digits, an 8-byte float, text, a boolean, a date and a
+ * timestamp. All else is not: a `bigint`, a decimal, a `real`, whose JSON is its shortest
+ * text, and a type that Malloy does not know, such as a domain, which can be over any of
+ * them. It goes by the type and never by a value.
+ */
+export function exactInRecord(nativeType: string, dialect: string): boolean {
+   const doubles = doublesOfRecord(dialect);
+   if (doubles === "none") return true;
+   const type = nativeType.trim();
+   if (isBinary64Type(dialect, type) || /^double( precision)?$/i.test(type)) {
+      return true;
+   }
+   if (SHORT_INTEGER.test(type)) return true;
+   try {
+      const read = getDialect(dialect).sqlTypeToMalloyType(type);
+      if (read.type !== "number") return HELD_IN_RECORD.has(read.type);
+      if (read.numberType === "integer") return true;
+      return doubles === "floats" && read.numberType === "bigint";
+   } catch {
+      return false;
    }
 }
 

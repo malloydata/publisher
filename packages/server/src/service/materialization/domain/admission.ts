@@ -11,6 +11,7 @@
  *   first): a leg past an entry-point gate, and the tables it may read there;
  * - exactness: a column the gates or a row scope read, stored inexactly
  *   ({@link gateColumnsExact});
+ * - a number of an inlined join's record that is not known to be exact there;
  * - collation: the stored-side probe's answers;
  * - row scope: an ungated `where:` re-applied to a stored table is held to
  *   the exactness and comparison rules too;
@@ -155,6 +156,15 @@ export interface ReadFacts {
    readonly queryFilters?: QueryFilterFacts;
    /** The query's result over stored tables; absent, it is not judged. */
    readonly resultOrder?: ResultOrderFacts;
+   /**
+    * The conditions that read a number of an inlined join's record which the record
+    * does not give exactly (`reads/record_reads.ts`). Absent: none does.
+    */
+   readonly inexactMembers?: {
+      readonly gate: boolean;
+      readonly scope: boolean;
+      readonly query: boolean;
+   };
    /** The stored-side probes' answers, by comparison, as far as they were asked. */
    readonly probes?: Partial<Record<Comparison, ProbeAnswer>>;
    /**
@@ -392,6 +402,22 @@ export function admitRead(
       return decline(
          "as_of_build_access",
          "the query carries a gate or reads a given, and reads a table stored as of its build",
+      );
+   }
+   const { inexactMembers } = facts;
+   if (facts.pastEntryPointGate && inexactMembers?.gate) {
+      return decline("row_level_gate", "the answer does not keep the gates");
+   }
+   if (inexactMembers?.scope) {
+      return decline(
+         "row_scope_inexact",
+         "the query's source scopes its rows by a number that its stored table's record does not give exactly",
+      );
+   }
+   if (inexactMembers?.query) {
+      return decline(
+         "query_filter_comparison",
+         "the query compares a number that its stored table's record does not give exactly",
       );
    }
    const scope = rowScopeVerdict(leg, tables, facts);

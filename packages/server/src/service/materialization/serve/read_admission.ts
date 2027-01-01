@@ -52,6 +52,7 @@ import {
    collationLookup,
    mayBeRecollated,
 } from "./admission_lookup";
+import { inexactMembersRead } from "./inexact_members";
 import type { LegAnswer, LegKind, QueryFacts } from "./leg";
 import { type ResultReads, resultReadsOfQuery } from "../reads/result_reads";
 import { type QueryWalkSite, reportQueryWalk } from "./query_walks";
@@ -339,6 +340,15 @@ export class ReadAdmission {
          leg === "served" || leg === "rollup" ? await scopeReads() : undefined;
       const filters = await this.queryFilters(leg, answer);
       const result = await this.resultOrder(leg, answer);
+      const inexactMembers =
+         leg === "served" || leg === "rollup"
+            ? await inexactMembersRead(
+                 this.query.authorRunnable,
+                 answer,
+                 read,
+                 (this.bind as Snapshot | undefined)?.contracts,
+              )
+            : undefined;
       const readsAsOfBuild = [
          ...read,
          ...(answer.tablesRead ?? []),
@@ -363,6 +373,7 @@ export class ReadAdmission {
             columnsListed: judged !== read,
             queryFilters: filters.facts,
             resultOrder: result.facts,
+            ...(inexactMembers ? { inexactMembers } : {}),
             ...(readsAsOfBuild
                ? {
                     readsAsOfBuild,

@@ -965,6 +965,15 @@ The answers are live's, so nothing is wrong, only slower. Each query's path repo
 its declared type and its stored type (or that the table does not hold it); a hidden column is
 named only as "a hidden column", with no types.
 
+**A number of an `inline=` join in a condition.** On Postgres, Snowflake and MySQL, an access rule,
+a `where:` and a query's own filter compare a joined number on its stored table only when the
+column's type is one of these: an integer of 32 bits or fewer, an 8-byte float, or a whole number
+declared with a precision of 15 or less (`NUMBER(15,0)`). On any other, such as a `bigint`, a
+`numeric` with decimals, a `real` or a domain, the query is answered live. The path report says
+`ROW_LEVEL_GATE` for a rule or a source's `where:`, and `COMPARISON_SEMANTICS` for the query's own.
+To answer such a condition from the table, declare the number as a dimension of the source itself
+(`dimension: tenant is accounts.tenant_id`) and compare that: it is stored as a column of its own.
+
 **Integers past 2^53.** A stored table's columns are declared to Malloy as plain numbers, which it
 reads through a JavaScript number, so 9007199254740993 would come back as 9007199254740992. A
 column whose field Malloy types as a big integer (a DuckDB `BIGINT`, `HUGEINT` or `UBIGINT`, a
