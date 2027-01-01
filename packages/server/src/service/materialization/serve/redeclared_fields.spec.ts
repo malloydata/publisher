@@ -110,6 +110,17 @@ source: where_again is o extend { except: owner } extend { dimension: owner is '
 source: where_raw is o extend { except: owner } extend { dimension: owner is 'z' where: org = $RAW }
 source: where_computed is o extend { except: owner } extend { dimension: owner is 'z' where: tag = $TAG }
 source: fixed_again is o extend { except: owner } extend { dimension: owner is 'z' where: who = 'x' }
+
+#(filter) dimension=who type=equal required
+source: asked is o extend {}
+#(filter) dimension=who type=equal required
+source: asked_again is o extend { except: owner } extend { dimension: owner is 'z' }
+#(filter) dimension=tag type=in required
+source: asked_computed is o extend { except: owner } extend { dimension: owner is 'z' }
+#(filter) dimension=own type=equal required
+source: asked_join is j extend {}
+#(filter) dimension=own type=equal required
+source: asked_join_again is j extend { except: d } extend { join_one: d is two with k }
 `;
 const DEEP = `##! experimental { givens access_modifiers }
 import "middle.malloy"
@@ -135,6 +146,7 @@ const IDS = "-> { select: id; order_by: id }";
 interface Answer {
    rows?: unknown;
    error?: string;
+   message?: string;
    from: string | null;
    sql?: string;
 }
@@ -190,6 +202,7 @@ describe("a stored field over a name that is declared again", () => {
       served: ServedVersion,
       query: string,
       file: string,
+      filterParams?: Record<string, string>,
    ): Promise<Answer> {
       // A package holds the files that a model imports too.
       await served.model("base.malloy");
@@ -198,6 +211,7 @@ describe("a stored field over a name that is declared again", () => {
          const answer = await model.runQuery(unrecordedAudit(), {
             query,
             givens: file === "m.malloy" ? GIVENS : undefined,
+            filterParams,
          } as Parameters<typeof model.runQuery>[1]);
          return {
             rows: JSON.parse(
@@ -209,19 +223,25 @@ describe("a stored field over a name that is declared again", () => {
             sql: (answer.result as { sql?: string }).sql,
          };
       } catch (error) {
-         return { error: String(error).split(":")[0], from: null };
+         const message = String(error);
+         return { error: message.split(":")[0], message, from: null };
       }
    }
 
    /** What `query` gives with the tables, which is what it gives live. */
-   async function both(query: string, file = "m.malloy"): Promise<Answer> {
+   async function both(
+      query: string,
+      file = "m.malloy",
+      filterParams?: Record<string, string>,
+   ): Promise<Answer> {
       const [without, withTables] = [
-         await ask(live, query, file),
-         await ask(stored, query, file),
+         await ask(live, query, file, filterParams),
+         await ask(stored, query, file, filterParams),
       ];
-      expect({ query, ...withTables, from: 0, sql: 0 }).toEqual({
+      expect({ query, ...withTables, message: 0, from: 0, sql: 0 }).toEqual({
          query,
          ...without,
+         message: 0,
          from: 0,
          sql: 0,
       });
@@ -346,6 +366,36 @@ describe("a stored field over a name that is declared again", () => {
       ] as const) {
          const answer = await both(`run: ${source} ${IDS}`);
          expect([source, answer.rows]).toEqual([source, rows]);
+      }
+   });
+
+   it("judges a #(filter) of an extension by what its field means there", async () => {
+      const ids = (...some: number[]) => some.map((id) => ({ id }));
+      for (const [source, value, rows, from] of [
+         ["asked", { who: "x" }, ids(1, 3), "database"],
+         ["asked_again", { who: "x" }, ids(), null],
+         ["asked_again", { who: "z" }, ids(1, 2, 3), null],
+         ["asked_computed", { tag: "tx" }, ids(), null],
+         ["asked_computed", { tag: "tz" }, ids(1, 2, 3), null],
+         ["asked_join", { own: "one" }, ids(1), "database"],
+         ["asked_join_again", { own: "one" }, ids(), null],
+         ["asked_join_again", { own: "un" }, ids(1), null],
+      ] as const) {
+         const query = `run: ${source} ${IDS}`;
+         const answer = await both(query, "m.malloy", value);
+         expect([source, value, answer.rows, answer.from]).toEqual([
+            source,
+            value,
+            rows,
+            from,
+         ]);
+         // Without its value, it is refused with the table and without.
+         const { rows: none, message } = await both(query);
+         expect([source, none, message]).toEqual([
+            source,
+            undefined,
+            expect.stringContaining("Required filter"),
+         ]);
       }
    });
 
