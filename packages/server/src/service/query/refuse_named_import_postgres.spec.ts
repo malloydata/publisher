@@ -40,6 +40,8 @@ source: x is s extend { where: id > 0 }
 source: xd is s extend { dimension: half is id / 2 }
 source: xq is sq extend { dimension: twice is c * 2 }
 source: xi is raw extend { join_one: j is s extend { dimension: up is upper(category) } on id = j.id }
+source: rows is sq -> { select: * }
+source: per_half is xd -> { group_by: id, half }
 query: q is s -> { aggregate: n }
 `,
       "c.malloy": `import "b.malloy"
@@ -48,6 +50,8 @@ source: yq is xq extend { except: c }
 source: yi is xi extend { except: amount }
 source: yd is xd extend { except: amount }
 source: z is yd extend { dimension: twice is id * 2 }
+source: over_rows is rows extend { dimension: twice is c * 2 }
+source: count_halves is per_half -> { aggregate: halves is count() }
 source: y_rows is xd -> { group_by: id }
 `,
       "y.malloy": `import { y } from "c.malloy"\n`,
@@ -65,6 +69,14 @@ source: over is z extend { where: id < 9 }
 `,
       "yi_and_s.malloy": `import { yi } from "c.malloy"\nimport { s } from "a.malloy"\n`,
       "in_place_and_s.malloy": `import { in_place } from "alone.malloy"\nimport { s } from "a.malloy"\n`,
+      "over_rows.malloy": `import { over_rows } from "c.malloy"\n`,
+      "over_rows_and_sq.malloy": `import { over_rows } from "c.malloy"\nimport { sq } from "a.malloy"\n`,
+      // It has a model over the tables, for `y`, that does not read the one of `sq`.
+      "whole.malloy": `import "c.malloy"\n`,
+      "whole_and_sq.malloy": `import "c.malloy"\nimport { sq } from "a.malloy"\n`,
+      "count_halves.malloy": `import { count_halves } from "c.malloy"\n`,
+      "count_halves_and_s.malloy": `import { count_halves } from "c.malloy"\nimport { s } from "a.malloy"\n`,
+      "q_and_s.malloy": `import { q } from "b.malloy"\nimport { s } from "a.malloy"\n`,
       "q.malloy": `import { q } from "b.malloy"\n`,
       "q_and_x.malloy": `import { q, x } from "b.malloy"\n`,
    };
@@ -80,12 +92,19 @@ const QUERIES = {
    y_rows: "run: y_rows -> { select: id }",
    again: "run: over -> { aggregate: n }",
    q_and_x: "run: q",
+   q_and_s: "run: q",
+   over_rows_and_sq: "run: over_rows -> { select: twice }",
+   whole_and_sq: "run: over_rows -> { select: twice }",
+   count_halves_and_s: "run: count_halves -> { select: halves }",
 };
-/** Their files have no source to read the table through: a query, and a join written in place. */
+/** In their files nothing leads to the table: each needs the stored source beside it. */
 const ALONE = {
    q: "run: q",
    yi: "run: yi -> { aggregate: t is j.id.sum() }",
    in_place: "run: in_place -> { aggregate: t is j.id.sum() }",
+   over_rows: "run: over_rows -> { select: twice }",
+   whole: "run: over_rows -> { select: twice }",
+   count_halves: "run: count_halves -> { select: halves }",
 };
 
 const TABLES = {
@@ -180,11 +199,11 @@ function readsThroughNamedImports(
       expect(await answers("live", QUERIES, {})).toEqual(each("live"));
    }, 200_000);
 
-   it("says what to import where a file has no source to read the table through", async () => {
+   it("says what to import where nothing in the file leads to the table", async () => {
       expect(await answers("refuse", ALONE, TABLES)).toEqual(
          each(
             expect.stringMatching(
-               /^load-table-withdrawn: .*import the source that the query runs on or joins/,
+               /^load-table-withdrawn: .*Import the stored source into this file too/,
             ),
             ALONE,
          ),

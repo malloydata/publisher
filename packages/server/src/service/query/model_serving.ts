@@ -3395,7 +3395,7 @@ function unreadTableWhy(
       return `${never}the model that reads it could not be read this time. The next query tries again.`;
    }
    return reason === undefined
-      ? `${never}no source of this file reads its table. If the file imports only a query, or a source whose join extends a stored one in place, import the source that the query runs on or joins too.`
+      ? `${never}no source of this file reads its table. Import the stored source into this file too.`
       : `${never}its text over its table does not compile or reads something else (${reason}). Neither a retry nor a rebuild repairs that. The package's served-copy-not-served warning says what to change.`;
 }
 

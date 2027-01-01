@@ -100,11 +100,14 @@ Three rules hold from 0.33.0:
   there now: it names up to ten and counts the rest. Neither the warning nor the 409 names the
   refused source or its file, unless the reader can see it. Two kinds are held with no warning: a
   source that `b.malloy` joins as it is (`join_one: s`), since the compiled source shows that to
-  every file, and all those of a version whose tables could not be planned. A file that imports only
-  named queries (`import { q } from "b.malloy"`) has no source to read the table through, so such a
-  query answers 409 there even when the table is good, and no build changes that: import the source
-  too, or the whole file. The same goes for a source imported by name whose join is written in
-  place over a stored one (`join_one: j is s extend { … }`): import `s` too. A **stored view or named query** is held only under its own name on its own source:
+  every file, and all those of a version whose tables could not be planned. In some files
+  nothing leads to the table, so a query answers 409 there even when the table is good, and no build
+  changes that: import the stored source into the file too. So it is for a file that imports only a
+  named query (`import { q } from "b.malloy"`), or a source that reaches the stored one through a join
+  written in place (`join_one: j is s extend { … }`) or through a query in another file
+  (`source: rows is s -> { … }`, extended in the file that is imported).
+
+  A **stored view or named query** is held only under its own name on its own source:
   `run: far -> v`, where `far` extends the source that declares the stored view `v`, and a query
   imported under another name run live, since no table can answer them. To hold those too, put
   `refuse` on the source itself.

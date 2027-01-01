@@ -182,8 +182,15 @@ export function chooseForQuery(
 export function storedTablesReached(
    pinned: Pinned,
    reached: ReadonlySet<string>,
-   /** The addresses that the form was made without, with why they did not compile. */
-   leftOut: ReadonlyMap<string, ServedCopyProblemReason>,
+   {
+      leftOut,
+      notFound,
+   }: {
+      /** The addresses that the form was made without, with why they did not compile. */
+      leftOut: ReadonlyMap<string, ServedCopyProblemReason>;
+      /** Those that no source of the file was found to read. */
+      notFound: ReadonlySet<string>;
+   },
 ): ReachedTable[] {
    const { snapshot, store } = pinned;
    const out: ReachedTable[] = [];
@@ -223,7 +230,7 @@ export function storedTablesReached(
               }),
          ...(at !== h.address && { ownRefusal: h.refusing?.unplanned ?? null }),
          ...(h.refusing?.heldFor && { heldFor: h.refusing.heldFor }),
-         inForm: bindings.length > 0 && !leftOut.has(at),
+         inForm: bindings.length > 0 && !leftOut.has(at) && !notFound.has(at),
       });
    }
    return out;
