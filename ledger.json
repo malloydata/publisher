@@ -1,7 +1,7 @@
 {
   "release": "0.33.1",
   "previous": "0.33.0",
-  "plan": "This ledger is the patch plan. Built on release/0.33.1, cut from main at b64e4dd56c after 0.33.0. Why a patch: an answer can be wrong without a sign (#3576), and the 0.33 upgrade guide says that the next release corrects #3629. The maintainer (kjnesbit) approved the scope on 2027-01-02, two fixes by name: #3576, a narrow breaking fix, since a query that answered 200 then answers 502; and the bind of an unchanged manifest, which is about speed. Landing on main and publishing are not approved. People do: the maintainer (1) approves the landing PR's head, the patch's one approval; (2) says yes to publish. The maintainer's main session posts each PR's markers. A repository admin lifts hold-release and dispatches the release. Security review: fix-3629, fix-3576, fix-same-manifest and perf-status touch security paths. The first start of 0.33.1 makes the file of each published version again (its listing and the plan of its stored tables), because fix-3629 changes a file whose hash is in that key; no model is compiled again. The upgrade guide says so.",
+  "plan": "This ledger is the patch plan. Built on release/0.33.1, cut from main at b64e4dd56c after 0.33.0. Why a patch: an answer can be wrong without a sign (#3576), and the 0.33 upgrade guide says that the next release corrects #3629. The maintainer (kjnesbit) approved the scope on 2027-01-02, two fixes by name: #3576, a narrow breaking fix, since a query that answered 200 then answers 502; and the bind of an unchanged manifest, which is about speed. Landing on main and publishing are not approved. People do: the maintainer (1) approves the landing PR's head, the patch's one approval; (2) says yes to publish. The maintainer's main session posts each PR's markers. A repository admin lifts hold-release and dispatches the release. Security review: fix-3629, fix-3576, fix-same-manifest and perf-status touch security paths. The first start of 0.33.1 makes the file of each published version again (its listing and the plan of its stored tables), because fix-3629 changes a file whose hash is in that key. The upgrade guide says what that start needs.",
   "patchGates": "patch-gate.mjs against b64e4dd56c, the code of v0.33.0: pass on the fixes together, notices only (message texts added). API spec unchanged; no error code, reason value, default or existing message text changes. To run again on the branch's tip against v0.33.0. By name, not seen by the gate: #3576 turns a 200 into a 502.",
   "caps": {
     "fixes": 5
@@ -39,16 +39,26 @@
       ],
       "inputs": {
         "issue": 3629,
-        "pr": null,
+        "pr": 3640,
         "branch": "fix/after-033-duckdb-pair",
         "title": "A package's DuckDB: a version published again at once reads its own files, and a closed connection stays closed"
       },
       "doneCheck": "test-first evidence; one full independent review passed at the final head; security review where its paths need one; patch gates pass; patch changeset; merged into release/0.33.1",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": [],
+      "outputs": {
+        "pr": 3640,
+        "reviewedHead": "bceebdc77cd9009097293478eafefec8bfffc056",
+        "commit": "469841c824540febc0a215bb996e51d886f6af8b"
+      },
+      "evidence": [
+        "independent review passed at bceebdc77c, code and security",
+        "red first: 7 of 12 tests fail without the change, none with it",
+        "build 53325426344 and connection tests 53325429422 passed at the reviewed head",
+        "Windows runs on the release branch; it is part of branch-green",
+        "merged into release/0.33.1 as 469841c824"
+      ],
       "regressionTest": "tests/component/version_republished_after_delete.component.spec.ts and duckdb/duckdb_sandbox_late_open.spec.ts: a version deleted and published again reads its own files; duckdb/duckdb_statement_beside_close.spec.ts: a statement that starts beside a close opens no second instance",
       "rolloutCheck": "no 424 INPUTS_REFUSED with \"Cannot access file\" on a package's own files after a version is deleted and published again",
       "crossPlatform": true
@@ -60,16 +70,25 @@
       ],
       "inputs": {
         "issue": 3576,
-        "pr": null,
+        "pr": 3639,
         "branch": "fix/033x-text-in-a-number-column",
         "title": "A live query answers 502, not null or 0, where a number column holds text"
       },
       "doneCheck": "test-first evidence; one full independent review passed at the final head; security review where its paths need one; patch gates pass; patch changeset; merged into release/0.33.1; its changeset is marked [breaking], and it has a (0.33.1) row in the 0.33 upgrade guide",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": [],
+      "outputs": {
+        "pr": 3639,
+        "reviewedHead": "320b9494c8ec32393815fc563521a772c8cdcbfc",
+        "commit": "37f306f05b16d432321585442dea92f5488908c1"
+      },
+      "evidence": [
+        "independent review passed at 320b9494c8, code and security",
+        "red first: 11 of 61 tests fail without the change, none with it",
+        "build 53325320510 and connection tests 53325323809 passed at the reviewed head",
+        "merged into release/0.33.1 as 37f306f05b"
+      ],
       "regressionTest": "service/query/result_records.spec.ts and malloy_behaviour/q6_result_wrapping.spec.ts: text that is no number in a number column is refused, text that reads as a number and null are not",
       "rolloutCheck": "count the 502 answers with \"does not fit the result's schema\" before and after: each new one names a column whose type changed in the database"
     },
@@ -79,7 +98,7 @@
         "cut"
       ],
       "inputs": {
-        "pr": null,
+        "pr": 3641,
         "branch": "fix/033x-same-manifest-bind",
         "title": "Naming the manifest that a version already serves costs no bind"
       },
@@ -88,7 +107,11 @@
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": [],
+      "evidence": [
+        "independent review passed at c80f2fc40f, code and security",
+        "red first: 22 of 85 tests fail without the change, none with it",
+        "build 53331778237 and connection tests 53331782063 dispatched at that head"
+      ],
       "regressionTest": "tests/component/same_manifest_bind.component.spec.ts: the same manifest named again reads no stored table, and an entry, a connection or a storage destination that changed still binds in full",
       "rolloutCheck": "a repeated PUT of an unchanged manifest answers at once, and reads no table of the stored sources"
     },
@@ -98,17 +121,25 @@
         "cut"
       ],
       "inputs": {
-        "pr": null,
+        "pr": 3638,
         "branch": "perf/033x-status-keys",
         "title": "GET /status does less work at each poll, and the real columns spec closes one database before it opens the next",
         "slot": "none: behavior-preserving, and a spec"
       },
       "doneCheck": "test-first evidence; one full independent review passed at the final head; security review where its paths need one; patch gates pass; patch changeset; merged into release/0.33.1",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": [],
+      "outputs": {
+        "pr": 3638,
+        "reviewedHead": "48f4ea7e91fdbd8300e6cdbe80921e9febdf888e",
+        "commit": "d11e2dfa9568bf90bdc2fdc36684a7b471fba9d9"
+      },
+      "evidence": [
+        "independent review passed at 48f4ea7e91, code and security",
+        "merged before its own build had run; build 53325292399 on the merge commit passed",
+        "merged into release/0.33.1 as d11e2dfa95"
+      ],
       "regressionTest": "service/inputs/observations.spec.ts: a poll hashes no input again; service/start/served_versions.spec.ts: the answer is unchanged",
       "rolloutCheck": "the time of GET /status with many packages is no longer than on 0.33.0"
     },
