@@ -34,6 +34,7 @@ import {
    neededColumns,
    type RefusedBefore,
 } from "./judge";
+import { KeptVerdicts } from "./kept_verdicts";
 import type { InputObservations } from "./observations";
 import {
    type InputName,
@@ -122,6 +123,8 @@ export interface InputState {
 
 export class InputChecker {
    private readonly connections = new Map<string, ConnectionChecks>();
+   private readonly verdicts = new KeptVerdicts();
+
    constructor(private readonly parts: CheckerParts) {}
 
    /**
@@ -409,7 +412,7 @@ export class InputChecker {
          name,
       );
       const verdict = asBefore(
-         judge(contract, seen, now, capturedBy),
+         this.verdicts.of(contract, seen, now, capturedBy),
          refusedBefore,
       );
       const ofNow =
