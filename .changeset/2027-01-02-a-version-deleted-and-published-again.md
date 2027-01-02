@@ -8,4 +8,4 @@ If you deleted a version of a package and published the same version again short
 
 What a package's DuckDB may read is now settled once, so the new version reads its files. You do not have to do anything.
 
-A top-level folder that is added to a package after its DuckDB connection is made, and before the first statement on it, is refused by its relative path until the next reload of the package.
+A top-level file or folder that is added to a package after its DuckDB connection is made, and before the first statement on it, is refused by its relative path until the next reload of the package.
