@@ -11,6 +11,7 @@ SPDX-License-Identifier: MIT
 2. [API clients and hosts](#2-api-clients-and-hosts): statuses, request shapes and response fields.
 3. [Operators](#3-operators): settings, startup, the store, logs and metrics.
 4. [Check before you upgrade](#4-check-before-you-upgrade): find what changes first.
+5. [Known problems](#5-known-problems): faults that this release does not fix.
 
 If you skip 0.32, read the [0.32 guide](../../upgrading-to-0.32.md) first.
 
@@ -60,3 +61,21 @@ Go back to the newest 0.32.x release. Each 0.32.x opens the store that 0.33.0 us
 Read the rows above that apply to you, then check:
 
 <!-- checks -->
+
+## 5. Known problems
+
+These are in earlier releases too.
+
+- **A live query can answer null or 0 for a number column that now holds text.** This happens after a column changes from
+  a number to text in the database, where the source is still answered. Text that is no number comes back as null, and
+  an empty text as 0, with no message. Where `inputs.policy` is `standalone`, the source is refused once the change is
+  seen. Under `host` with no contract that the host named, it is only reported, as `load-type-field-mismatch` on
+  `GET /api/v0/status`. Publish a new version after such a change.
+  ([#3576](https://github.com/malloydata/publisher/issues/3576))
+- **A listing of a large schema can leave tables out.** It reads at most 100,000 columns. The tables past that are missing
+  from the answer and from its total, with no sign of it. BigQuery is not affected.
+  ([#3601](https://github.com/malloydata/publisher/issues/3601))
+- **A stored source can stop answering from its table for a time.** This happens when a version was accepted with an input
+  that could not be read, and that input can be read later while the column types of another table cannot. The source is
+  then answered live, or refused under `freshness.fallback="refuse"`, until the types can be read.
+  ([#3542](https://github.com/malloydata/publisher/issues/3542))
