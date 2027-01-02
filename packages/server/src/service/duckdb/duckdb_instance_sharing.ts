@@ -98,7 +98,7 @@ import {
    openTimeLockdownOptions,
    preloadExcel,
    recordInstancePin,
-   relativeReadEntries,
+   relativeReadsAtOpen,
    removeInstanceSecretDirectory,
    runAsInternalStatement,
    runAsOperatorSetup,
@@ -795,7 +795,7 @@ export function installDuckDBInstanceSharing(): void {
             const files =
                typeof workingDirectory === "string" &&
                Array.isArray(this.normalized.allowedDirectories)
-                  ? relativeReadEntries(workingDirectory).files
+                  ? relativeReadsAtOpen(this, workingDirectory).files
                   : [];
             if (files.length > 0) {
                // Refused on an instance a sharer already restricted, which
@@ -934,7 +934,7 @@ export function installDuckDBInstanceSharing(): void {
 
    // A confined connection's allowlist also takes its root's cwd-anchored
    // entries, so its relative reads pass (duckdb_lockdown.ts,
-   // relativeReadEntries). Malloy sets the allowlist from the normalized
+   // relativeReadsAtOpen). Malloy sets the allowlist from the normalized
    // options, which key the instance, so the entries ride along for this
    // baseline only and the options are left as they were.
    proto.applyFinalBaseline = async function (
@@ -947,7 +947,7 @@ export function installDuckDBInstanceSharing(): void {
       ) {
          return applyFinalBaseline.call(this);
       }
-      const extra = relativeReadEntries(workingDirectory).directories;
+      const extra = relativeReadsAtOpen(this, workingDirectory).directories;
       if (extra.length === 0) return applyFinalBaseline.call(this);
       const normalized = this.normalized;
       this.normalized = {
