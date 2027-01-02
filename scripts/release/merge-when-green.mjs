@@ -21,7 +21,8 @@
 //      check name counts, so a cancelled run a newer run superseded is
 //      ignored). A required check that failed is reported, never retried: a
 //      flake gets its `ci:flake` issue first, then a rerun, then this again.
-//      Into `release/<minor>` the rules require `DCO` only: no CI runs on its PRs;
+//      Into `release/<minor>` the rules require `DCO` only, and no other check
+//      starts by itself: see FULL_RUNS below;
 //   4. checks the reviews AT THE PINNED HEAD, by where the PR goes
 //      (docs/release-process.md):
 //      - a PR of ours (opened from this repository by the maintainer's account,
@@ -80,7 +81,14 @@
 //        renames refuses only when GitHub does not report the PR MERGEABLE.
 //        A sync merge must sit on the tip. A sync merge is
 //        compared with a clean merge of its parents (syncMergeExtra): equal,
-//        it carries no tier; any difference is tiered and checked as above;
+//        it carries no tier; any difference is tiered and checked as above.
+//        And the full Linux build and the connection integration tests
+//        (FULL_RUNS) passed on the pinned head, in runs dispatched on its
+//        branch: GitHub does not list those among the PR's checks, so they are
+//        read by workflow and commit (fullRuns). A failed or cancelled
+//        one refuses; a missing one, or one of another commit, refuses after
+//        UNLISTED_LOOKS rounds; an unfinished one is waited for. Only a documentation-only PR (scripts/ci/docs-only.mjs)
+//        needs none; a sync merge needs them too;
 //      - this repository's `release/<major>.<minor>` into `main`, the landing:
 //        main's required checks, every check on the branch's tip passed
 //        (its push run, the security scans and the release gates' GATE_CHECKS
@@ -94,13 +102,21 @@
 //        approval at the head with the independent review marker. A patch
 //        line (`release/<x.y.z>`, z above 0) needs no exception file, and is
 //        refused, whoever approves, when a commit on it has a breaking title or
-//        a changeset it adds or changes is above `patch`. An edited or hidden
+//        a changeset it adds or changes is above `patch`, or when it fails the
+//        patch gate or has more than five fixes and its ledger does not quote
+//        the maintainer's yes to that (patch-landing.mjs). An edited or hidden
 //        approval comment counts for nothing, here and for a code-owned path;
 //   5. runs `gh pr merge <n> --<method> --admin --match-head-commit <sha>`:
 //      `--squash` for a PR, its subject the title checked above, `--merge` for a sync merge (a `sync/<minor>-<sha10>`
 //      branch whose head is a merge of that main commit into
 //      `release/<minor>`: isSyncMerge, realSyncMerge) and
-//      LANDING_METHOD for the landing.
+//      LANDING_METHOD for the landing;
+//   6. into a release branch, reads what landed: it must be the clean merge of
+//      the pinned head onto the branch's tip read before the decision, straight
+//      after that tip (landedAt). If not, it says so, merges nothing more and
+//      exits 1.
+//
+// This script, and merge-group.mjs through it, is the only way a PR is merged.
 //
 // With PUBLISHER_AGENT_IDENTITY=apps, a review marker counts only from the
 // reviewer App's bot or a maintainer by user id (identities.mjs).
@@ -127,6 +143,7 @@ import { branchApi, branchState as readBranchState, FIX_LABEL, IGNORED, isMac, w
 import {
   checksVerdict,
   ghRun,
+  isGitTransient,
   isTransient,
   newestPerRun,
   requiredCheckNames,
@@ -172,7 +189,9 @@ import {
 import { ALL_SECURITY_PATHS as SECURITY_PATHS, ASK_PATHS } from "./security-paths.mjs";
 import { parseTitle } from "./titles.mjs";
 import { GATE_PREFIX, macNames, macsNotPassed, macsToSkip, macTests, NOTE, ROLLUP } from "./unavailable-macs.mjs";
+import { checkPatch } from "./patch-landing.mjs";
 import { check as checkUpgradeGuide, gitTree } from "./upgrade-guide.mjs";
+import { isDocsOnly } from "../ci/docs-only.mjs";
 import { fromPullRequestFiles, match as platformRuleMatch } from "../ci/cross-platform-match.mjs";
 
 export { checksVerdict, ghRun, isTransient, requiredCheckNames, TransientError };
@@ -210,6 +229,19 @@ export const LOCAL_CHECKS = ["drift", "typecheck", "lint"];
 
 /** The one CI check a PR into a release branch needs: the DCO App's. */
 export const DCO_CHECK = "DCO";
+
+/**
+ * The full Linux build and the connection integration tests, which a PR into a
+ * release branch needs on its head, or its group on the combined version.
+ */
+export const FULL_RUNS = ["build.yml", "connection-integration-tests.yml"];
+
+/** How often what landed is looked for, and the wait between, in milliseconds. */
+const LOOKS = 6;
+const LOOK_WAIT = 5000;
+
+/** How many rounds a full run may be missing before it is refused: a run dispatched a moment ago is not listed at once. */
+const UNLISTED_LOOKS = 3;
 
 /** The macOS and Windows roll-up and its label are markers.mjs's. */
 export { PLATFORM_CHECK, PLATFORM_LABEL };
@@ -722,6 +754,125 @@ function ghJson(gh, args, { okStatuses = [0] } = {}) {
 export const view = (gh, pr, fields) =>
   ghJson(gh, ["pr", "view", String(pr), "--json", fields]);
 
+/** `gh`'s output; a failure throws. */
+export function ghOut(gh, args) {
+  const r = ghCall(gh, args);
+  if (r.status !== 0) throw new Error(`gh ${args.slice(0, 2).join(" ")}: ${(r.stderr || r.stdout).trim()}`);
+  return r.stdout.trim();
+}
+
+/** The commit a branch is at. */
+export const tipOf = (gh, branch) =>
+  ghOut(gh, ["api", `repos/{owner}/{repo}/git/ref/heads/${branch}`, "--jq", ".object.sha"]);
+
+// ---- The full runs, and what landed ----------------------------------------
+
+/** The commands that start the full runs on a branch. */
+export const dispatchFullRuns = (ref) => FULL_RUNS.map((w) => `gh workflow run ${w} --ref ${ref}`).join(" && ");
+
+/** Whether changed files, as `{ file, status }`, are documentation only, which needs no full runs. */
+export const docsOnly = (changes) =>
+  isDocsOnly(changes.map(({ file, status }) => `${{ added: "A", modified: "M" }[status] ?? "other"}\t${file}`).join("\n"));
+
+/**
+ * What keeps the FULL_RUNS of one version from counting: null when the newest
+ * dispatched run of each passed, else `{ action, why }`, "wait" for a run still
+ * going and "skip" for one that is missing or did not pass. `query` narrows
+ * GitHub's list of runs and `of` decides which of them tested the version. Only
+ * dispatched runs count: a pull request's own run tests another merge. `unlisted`
+ * says that nothing but a missing run is wrong: GitHub may not list it yet.
+ */
+export function fullRuns({ gh, query, of, version, ref }) {
+  const missing = [];
+  const failed = [];
+  const going = [];
+  for (const workflow of FULL_RUNS) {
+    const runs = ghOut(gh, [
+      "api", `repos/{owner}/{repo}/actions/workflows/${workflow}/runs?event=workflow_dispatch&${query}&per_page=100`,
+      "--jq", ".workflow_runs[] | {id, event, sha: .head_sha, tree: .head_commit.tree_id, status, conclusion, url: .html_url} | tojson",
+    ]).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const run = runs.filter((r) => r.event === "workflow_dispatch" && of(r)).sort((a, b) => b.id - a.id)[0];
+    if (!run) missing.push(workflow);
+    else if (run.status !== "completed") going.push(`${workflow} (${run.url})`);
+    else if (run.conclusion !== "success") failed.push(`${workflow}: ${run.conclusion} (${run.url})`);
+  }
+  if (!missing.length && !failed.length && !going.length) return null;
+  const why = [
+    failed.length && `did not pass on ${version}: ${failed.join("; ")}. Not retried: if it is a flake, record it on its ci:flake issue first, then run it again`,
+    missing.length && `no dispatched run on ${version} of ${missing.join(" and ")}; a run of another commit does not count. Start them: ${dispatchFullRuns(ref)}`,
+    going.length && `not finished on ${version}: ${going.join("; ")}`,
+  ].filter(Boolean).join("; ");
+  return { action: failed.length || missing.length ? "skip" : "wait", unlisted: missing.length > 0 && !failed.length, why: `the full Linux build and connection tests: ${why}` };
+}
+
+/**
+ * Runs git and returns its output; a status not in `ok` throws, a network
+ * failure as the outage it is.
+ * @param {string[]} args
+ * @param {{ ok?: number[], cwd?: string, env?: object, input?: string }} [options]
+ */
+export function defaultGit(args, { ok = [0], ...opts } = {}) {
+  const r = spawnSync("git", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, ...opts });
+  if (!ok.includes(r.status) && isGitTransient(r)) throw new TransientError(`git ${args[0]}: ${r.stderr.trim().split("\n").pop()}`);
+  if (!ok.includes(r.status)) throw new Error(`git ${args[0]}: ${(r.stderr ?? "").trim() || `exited ${r.status}`}`);
+  return r.stdout;
+}
+
+/** The merge of `head` onto `onto`, as GitHub makes it: `{ tree, conflicts }`, the conflicting files. */
+export function mergeTree({ onto, head, git = defaultGit }) {
+  // Exit 1 is a conflict: the tree, then the files.
+  const [tree, ...conflicts] = git([
+    "-c", "merge.renames=true", "-c", "merge.directoryRenames=conflict",
+    "merge-tree", "--write-tree", "--name-only", "--no-messages", onto, head,
+  ], { ok: [0, 1] }).split("\n").filter(Boolean);
+  return { tree, conflicts };
+}
+
+/** The tree `head` gives on the branch's tip, both fetched into the clone this runs in; a conflict throws. */
+function defaultLandsAs({ tip, head }) {
+  defaultGit(["fetch", "-q", "origin", tip, head]);
+  const { tree, conflicts } = mergeTree({ onto: tip, head });
+  if (conflicts.length) throw new Error(`it conflicts with the branch in ${conflicts.join(", ")}`);
+  return tree;
+}
+
+/**
+ * Where a PR landed: null while it has not, else `{ sha, problem }`. The
+ * problem says how the branch's commit is not the `step` that was tested,
+ * `{ pr, head, tree, method }`: another branch or head, a commit in between, or
+ * another tree.
+ */
+export function landedAt({ gh, branch, step, tip }) {
+  const now = view(gh, step.pr, "state,headRefOid,baseRefName,mergeCommit");
+  if (now.state !== "MERGED" || !now.mergeCommit?.oid) return null;
+  const sha = now.mergeCommit.oid;
+  const [tree, ...parents] = ghOut(gh, [
+    "api", `repos/{owner}/{repo}/git/commits/${sha}`, "--jq", '[.tree.sha, .parents[].sha] | join(" ")',
+  ]).split(" ");
+  const short = (s) => String(s).slice(0, 10);
+  const wrong = [
+    now.baseRefName !== branch && `into ${now.baseRefName}`,
+    now.headRefOid !== step.head && `at head ${short(now.headRefOid)}, not the tested ${short(step.head)}`,
+    parents.join() !== (step.method === "merge" ? [tip, step.head] : [tip]).join() && `on ${parents.map(short).join(", ")}, not straight after ${short(tip)}`,
+    tree !== step.tree && `with the tree ${short(tree)}, not the tested ${short(step.tree)}`,
+  ].filter(Boolean);
+  return { sha, problem: wrong.length ? `#${step.pr} landed as ${short(sha)} ${wrong.join(", ")}` : null };
+}
+
+/** landedAt, looked for again while GitHub does not show it; null when it never does. */
+export async function lookLanded({ sleep, ...at }) {
+  for (let i = 0; i < LOOKS; i++) {
+    if (i) await sleep(LOOK_WAIT);
+    try {
+      const landed = landedAt(at);
+      if (landed) return landed;
+    } catch {
+      // Unreadable is not landed and not refused: look again, then stop.
+    }
+  }
+  return null;
+}
+
 /**
  * The runs for `sha` of the workflows that report a required check, that have
  * not finished: `{ name, status, createdAt }`. A workflow counts when one of its
@@ -780,7 +931,7 @@ export function decide({
   gh, rules, pr, pinned, base = "main", required,
   since = Date.now(), now: clock = Date.now(), waitTimeout = 5400,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
-  platformMatch = defaultPlatformMatch, landingTree = defaultLandingTree,
+  platformMatch = defaultPlatformMatch, landingTree = defaultLandingTree, patchCheck = checkPatch,
   snap = null, derived = new Map(), group = null,
 }) {
   // With the poller's entry (`snap`), the PR, its runs and its checks are read
@@ -864,7 +1015,7 @@ export function decide({
   if (isReleaseBranch(now.baseRefName)) {
     return decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchState, clock, repoAt, env, mergeExtra, derived, group });
   }
-  if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree });
+  if (isLanding(now)) return decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree, patchCheck });
   const pull = readPull(gh, pr, now);
   const owned = pull.ours ? [] : ownedFiles(rules, files);
   let approved = owned.length ? "; owner approved this head" : "";
@@ -1088,11 +1239,12 @@ function defaultBranchState(gh) {
 
 /**
  * A PR into release/<minor>: DCO, the independent reviewer's marker with its
- * clean local run, and a branch that is not red. No CI, and the maintainer's
- * approval only for a PR of ours they are asked about (maintainerAsk).
+ * clean local run, the full runs at its head (fullRuns), and a branch that is
+ * not red; the maintainer's approval only for a PR of ours they are asked about
+ * (maintainerAsk).
  *
- * In a `group` one thing differs: the derived checks ran once, on the combined
- * version, and merge-group.mjs holds them to its marker. So the PR's own marker
+ * In a `group` one thing differs: the derived checks and the full runs ran
+ * once, on the combined version, and merge-group.mjs holds them to it. So the PR's own marker
  * may name no checks; one that names any is held to all of them, as outside a
  * group. And what the head lacks is read against the commit the group was tested on, not the
  * branch, which by then holds the group's earlier PRs.
@@ -1223,6 +1375,12 @@ function decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchS
     const ask = maintainerAsk({ gh, rules, pr, pinned, pull, changes: sync ? extra : changes, comments, env, tree: repoAt(pinned) });
     if (ask.hold) return { action: "skip", why: `into ${now.baseRefName}: ${ask.hold}` };
   }
+  const noRuns = !sync && docsOnly(changes);
+  const untested = group || noRuns ? null : fullRuns({
+    gh, query: `head_sha=${pinned}`, of: (r) => r.sha === pinned, version: `the head ${pinned.slice(0, 10)}`,
+    ref: now.isCrossRepository ? "<a branch here, pushed at the reviewed head of this fork's PR>" : now.headRefName,
+  });
+  if (untested) return { ...untested, why: `into ${now.baseRefName}: ${untested.why}` };
   if (!cleanSync) {
     const b = branchState(now.baseRefName, clock);
     // A branch-fix PR does not merge through it either: telling whether one
@@ -1251,7 +1409,7 @@ function decideIntoRelease({ gh, rules, pr, pinned, now, files, changes, branchS
     action: "merge",
     method: sync ? "merge" : "squash",
     title: pull?.title,
-    why: `required checks (${DCO_CHECK}) pass; ${cleanSync ? "clean sync merge, " : `${sync ? "sync merge, its difference from a clean merge at " : ""}${tier.tier} tier, `}${group ? "reviewed at this head" : "reviewed with a clean local run at this head"}` +
+    why: `required checks (${DCO_CHECK})${group ? "" : noRuns ? ", documentation only," : " and the full runs at this head"} pass; ${cleanSync ? "clean sync merge, " : `${sync ? "sync merge, its difference from a clean merge at " : ""}${tier.tier} tier, `}${group ? "reviewed at this head" : "reviewed with a clean local run at this head"}` +
       (secure.length ? "; security review passed" : "") + noTestNote(review),
     note: noTestNote(review),
   };
@@ -1484,9 +1642,10 @@ function abovePatch({ messages, changes, tree }) {
  * review marker, logged as an exception, docs/process-decisions/exceptions/<pr>.md, on main.
  * A patch (PATCH_LINE) needs that approval and marker only: its one approval is
  * the landing's (docs/release-process.md, "The patch flow"). One that carries
- * more than patches (abovePatch) is refused, whoever approved it.
+ * more than patches (abovePatch), or that checkPatch finds over a patch's
+ * limits, is refused, whoever approved it.
  */
-function decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree }) {
+function decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree, patchCheck }) {
   const short = pinned.slice(0, 10);
   // Read from the commit, not from its checks: the PR's run fails without the
   // guide, but the branch's push run at the same commit passes, and only the
@@ -1565,6 +1724,9 @@ function decideLanding({ gh, rules, pr, pinned, now, changes, env, landingTree }
         why: `landing ${now.headRefName}: not a patch, whatever its name: it carries ${above.join("; ")}; land it as a minor. Not merged`,
       };
     }
+    const version = releaseMinor(now.headRefName);
+    const problems = patchCheck({ gh, version, head: pinned });
+    if (problems.length) return { action: "skip", why: `landing ${now.headRefName}: ${problems.join("; ")}; not merged` };
   }
   if (rows.some(([author]) => !author)) {
     return { action: "skip", why: "a commit on the branch has no GitHub author, so the approver cannot be shown not to have written it; refused" };
@@ -1705,7 +1867,9 @@ const backoff = (interval, outages) =>
   outages ? Math.min(Math.max(interval, 1) * 2 ** outages, Math.max(MAX_BACKOFF, interval)) : interval;
 
 /**
- * Pin, wait, decide and merge. Returns `{ merged, held, timedOut }` PR lists;
+ * Pin, wait, decide and merge. Returns `{ merged, held, timedOut }` PR lists,
+ * and `mismatched`, a PR that landed as something else than what was tested:
+ * it stops the run, and the rest are held;
  * `log` receives each line. `waitTimeout` is in seconds; `now` gives the time in
  * milliseconds.
  *
@@ -1723,7 +1887,7 @@ export async function mergeWhenGreen({
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)), interval = 120, base = "main",
   waitTimeout = 5400, now = Date.now,
   branchState = defaultBranchState(gh), repoAt = defaultRepoAt, env = process.env, mergeExtra = defaultMergeExtra,
-  platformMatch = defaultPlatformMatch, landingTree = defaultLandingTree,
+  platformMatch = defaultPlatformMatch, landingTree = defaultLandingTree, patchCheck = checkPatch, landsAs = defaultLandsAs,
   poller = null,
 }) {
   // A dry run decides each PR once, from GitHub: it never waits, so it never waits on the poller.
@@ -1765,11 +1929,28 @@ export async function mergeWhenGreen({
   }
 
   async function rounds() {
-    const result = { merged: [], held: [], timedOut: [] };
+    const result = { merged: [], held: [], timedOut: [], mismatched: [] };
+    // What each merge into a release branch was sent to leave there, and the tip it was sent on.
+    const sent = new Map();
+    /** Whether `pr` landed as something else than what was sent. If so the run ends: the rest are held. */
+    const landedWrong = async (pr) => {
+      if (!sent.has(pr)) return false;
+      const { step, tip } = sent.get(pr);
+      const at = await lookLanded({ gh, branch: base, step, tip, sleep });
+      const problem = at ? at.problem : `#${pr} was merged, and the commit it landed as could not be read`;
+      if (!problem) return false;
+      log(`${pr} MERGED, and not as tested: ${problem}. Nothing more is merged; compare ${base} with what was tested`);
+      result.mismatched.push(pr);
+      const settled = new Set(Object.values(result).flat());
+      result.held.push(...prs.filter((p) => !settled.has(p)));
+      return true;
+    };
     // When each PR's platform run was dispatched, and when its first dispatch
     // was tried, in milliseconds: a dispatch that never succeeds still times out.
     const dispatched = new Map();
     const attempted = new Map();
+    // How many rounds each PR's full runs were missing.
+    const unlisted = new Map();
     // A flagged PR's platform run starts at the pin, beside its Linux CI.
     for (const pr of dryRun ? [] : prs) {
       const d = platformAtPin({ gh, pr, pinned: pinned.get(pr), base, platformMatch, env });
@@ -1803,7 +1984,7 @@ export async function mergeWhenGreen({
       try {
         const d = decide({
           gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState: roundState, repoAt, env,
-          mergeExtra, snap: s.entry, platformMatch, landingTree,
+          mergeExtra, snap: s.entry, platformMatch, landingTree, patchCheck,
         });
         return d.action === "wait" && !d.platform ? d.why : null;
       } catch {
@@ -1845,11 +2026,18 @@ export async function mergeWhenGreen({
       let unreachable = false;
       for (const pr of direct) {
         let d;
+        let step = null;
         try {
+          // Read before the decision, so a push to the branch during it shows in what landed.
+          const tip = isReleaseBase(base) ? tipOf(gh, base) : null;
           d = decide({
             gh, rules, pr, pinned: pinned.get(pr), base, required, since, now: now(), waitTimeout, branchState: roundState, repoAt, env,
-            mergeExtra, derived, platformMatch, landingTree,
+            mergeExtra, derived, platformMatch, landingTree, patchCheck,
           });
+          if (tip && d.action === "merge") {
+            const head = pinned.get(pr);
+            step = { tip, step: { pr, head, method: d.method, tree: landsAs({ tip, head }) } };
+          }
         } catch (e) {
           if (e instanceof TransientError) {
             log(`${pr} waiting: GitHub unreachable (${e.message})`);
@@ -1859,9 +2047,14 @@ export async function mergeWhenGreen({
           }
           d = { action: "skip", why: `error: ${e.message}` };
         }
+        if (d.unlisted && !dryRun) {
+          unlisted.set(pr, (unlisted.get(pr) ?? 0) + 1);
+          if (unlisted.get(pr) < UNLISTED_LOOKS) d = { ...d, action: "wait" };
+        }
         const refused = d.action === "merge" ? methodRefused(base, d) : null;
         if (refused) d = { action: "skip", why: refused };
         if (d.action === "merged") {
+          if (await landedWrong(pr)) return result;
           log(`${pr} MERGED at ${pinned.get(pr).slice(0, 10)}`);
           result.merged.push(pr);
           continue;
@@ -1914,7 +2107,9 @@ export async function mergeWhenGreen({
         } else if (dryRun) {
           log(`${pr} would merge (--${d.method ?? "squash"}) at ${pinned.get(pr).slice(0, 10)}: ${d.why}`);
         } else {
+          if (step) sent.set(pr, step);
           const m = gh(mergeArgs({ pr, head: pinned.get(pr), method: d.method, title: d.title }));
+          if (m.status === 0 && (await landedWrong(pr))) return result;
           if (m.status === 0) {
             log(`${pr} MERGED at ${pinned.get(pr).slice(0, 10)}${d.note ?? ""}`);
             result.merged.push(pr);
@@ -1944,7 +2139,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const args = parseArgs(process.argv.slice(2));
     const r = await mergeWhenGreen({ ...args, rules: ownerRules() });
-    process.exit(r.timedOut.length ? 2 : r.held.length ? 1 : 0);
+    process.exit(r.mismatched.length ? 1 : r.timedOut.length ? 2 : r.held.length ? 1 : 0);
   } catch (e) {
     console.error(e.message);
     process.exit(2);

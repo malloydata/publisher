@@ -9,13 +9,15 @@
 //   node scripts/release/merge-group.mjs --base <branch> --run <pr>...
 //   node scripts/release/merge-group.mjs --base <branch> --merge [--dry-run] <pr>...
 //
-// The PRs are given in landing order. The base is one of GROUP_BASES.
+// The PRs are given in landing order. The base is any release branch.
 //
 // 1. With no mode it makes the combined version: from the branch's tip, one
 //    squash commit per PR, in order, with the title and message a single merge
 //    gives. The same tip and heads always give the same commits. A conflict
 //    stops it. It prints the last commit, to check out in a scratch worktree,
-//    and the checks the group needs.
+//    the checks the group needs, and the commands that push that commit to the
+//    branch `group/<its tree>` and start the full Linux build and connection
+//    tests there. Those runs are the full runs of every PR of the group.
 // 2. --run, in that worktree, runs those checks once and prints the group's
 //    marker (markers.mjs, formatGroupMarkers): the tip, the PRs and their heads
 //    in order, the tree and the results. It is posted on the group's last PR.
@@ -24,7 +26,8 @@
 //    naming the combined version's tree goes beside it.
 // 3. --merge makes the combined version again from what the marker names, and
 //    lands nothing unless the PRs, heads, tree and checks are the same, every
-//    check passed, and the branch is still at that tip. Then each PR goes
+//    check passed, the two full runs passed on that tree (none for a group that
+//    is documentation only), and the branch is still at that tip. Then each PR goes
 //    through merge-when-green.mjs's own decision, with its reviews, approvals
 //    and required checks at its head, and is squashed by the same command. After
 //    each one the branch must be one commit further, with that step's tree, or
@@ -36,21 +39,29 @@
 // commit, so a push to the branch between the last look and the merge is seen
 // after that merge, not before it.
 
-import { spawnSync } from "node:child_process";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { formatGroupMarker, formatGroupMarkers, formatMarker, newestGroupMarker, newestMarker } from "./markers.mjs";
+import { formatGroupMarker, formatGroupMarkers, formatMarker, newestGroupMarker, newestMarker, releaseMinor } from "./markers.mjs";
 import {
   checksDiff,
   decide,
+  defaultGit,
+  dispatchFullRuns,
+  docsOnly,
+  fullRuns,
   ghCall,
+  ghOut,
   ghRun,
+  landedAt,
+  lookLanded,
   markerSource,
   mergeArgs,
+  mergeTree,
   noSkipReason,
   noTestNote,
   ownerRules,
   securityFiles,
+  tipOf,
   view,
   writeAccess,
 } from "./merge-when-green.mjs";
@@ -68,15 +79,10 @@ import {
 } from "./review-tier.mjs";
 import { ALL_SECURITY_PATHS } from "./security-paths.mjs";
 
-/** The branches a group may land on. The maintainer adds each one. */
-export const GROUP_BASES = ["release/0.31", "release/0.32"];
+export { defaultGit };
 
 /** The most PRs in one group. */
 export const GROUP_LIMIT = 5;
-
-/** How often a merge GitHub took is looked for, and the wait between, in milliseconds. */
-const LOOKS = 6;
-const LOOK_WAIT = 5000;
 
 const short = (sha) => String(sha).slice(0, 10);
 const list = (prs) => prs.map((p) => `#${p.pr}`).join(", ") || "none";
@@ -91,8 +97,8 @@ export function parseArgs(argv) {
     else if (/^[1-9]\d*$/.test(a)) out.prs.push(Number(a));
     else throw new Error(`unknown argument: ${a}`);
   }
-  if (!GROUP_BASES.includes(out.base)) {
-    throw new Error(`a group lands only on ${GROUP_BASES.join(", ")}, not ${out.base || "a branch left unnamed (--base)"}`);
+  if (releaseMinor(out.base) === null) {
+    throw new Error(`a group lands only on a release branch, not ${out.base || "a branch left unnamed (--base)"}`);
   }
   if (!out.prs.length || out.prs.length > GROUP_LIMIT) throw new Error(`name 1 to ${GROUP_LIMIT} pull requests, in landing order`);
   if (new Set(out.prs).size !== out.prs.length) throw new Error("a pull request is named twice");
@@ -100,28 +106,11 @@ export function parseArgs(argv) {
   return out;
 }
 
-/**
- * Runs git and returns its output; a status not in `ok` throws.
- * @param {string[]} args
- * @param {{ ok?: number[], cwd?: string, env?: object, input?: string }} [options]
- */
-export function defaultGit(args, { ok = [0], ...opts } = {}) {
-  const r = spawnSync("git", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, ...opts });
-  if (!ok.includes(r.status)) throw new Error(`git ${args[0]}: ${(r.stderr ?? "").trim() || `exited ${r.status}`}`);
-  return r.stdout;
-}
-
 const PULL = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
     headRefOid title viewerMergeBodyText(mergeType: SQUASH)
   } }
 }`;
-
-function ghOut(gh, args) {
-  const r = ghCall(gh, args);
-  if (r.status !== 0) throw new Error(`gh ${args.slice(0, 2).join(" ")}: ${(r.stderr || r.stdout).trim()}`);
-  return r.stdout.trim();
-}
 
 /** Each PR as it stands: `{ pr, head, message }`, the message being a single squash's. */
 function readPulls(gh, prs) {
@@ -133,9 +122,6 @@ function readPulls(gh, prs) {
     return { pr, head: p.headRefOid, message: `${p.title} (#${pr})\n\n${p.viewerMergeBodyText ?? ""}\n` };
   });
 }
-
-const tipOf = (gh, branch) =>
-  ghOut(gh, ["api", `repos/{owner}/{repo}/git/ref/heads/${branch}`, "--jq", ".object.sha"]);
 
 /**
  * The combined version: from `base`, each PR as one squash commit, in order.
@@ -151,11 +137,7 @@ export function combine({ base, pulls, git = defaultGit }) {
   }
   let from = base;
   return pulls.map((p) => {
-    // Exit 1 is a conflict: the tree, then the files.
-    const [tree, ...conflicts] = git([
-      "-c", "merge.renames=true", "-c", "merge.directoryRenames=conflict",
-      "merge-tree", "--write-tree", "--name-only", "--no-messages", from, p.head,
-    ], { ok: [0, 1] }).split("\n").filter(Boolean);
+    const { tree, conflicts } = mergeTree({ onto: from, head: p.head, git });
     if (conflicts.length) throw new Error(`#${p.pr} conflicts with what lands before it, in ${conflicts.join(", ")}`);
     if (tree === git(["rev-parse", `${from}^{tree}`]).trim()) throw new Error(`#${p.pr} changes nothing on top of ${short(from)}: it may have landed already`);
     const commit = git(["commit-tree", tree, "-p", from, "-F", "-"], { env, input: p.message }).trim();
@@ -173,6 +155,27 @@ export function groupChecks(steps, git = defaultGit) {
   const repo = gitRepo(steps.at(-1).commit, git);
   const files = steps.flatMap((s) => filesFromGit(`${s.from}..${s.commit}`, git));
   return deriveChecks(files, repo).filter((c) => !c.startsWith("spec:") || repo.exists(c.slice("spec:".length)));
+}
+
+/** The branch the combined version is pushed to for its full runs, by its tree. */
+const groupBranch = (tree) => `group/${tree}`;
+
+/** Whether the group changes documentation only, and so needs no full runs. */
+const groupDocsOnly = (steps, git = defaultGit) => docsOnly(filesFromGit(`${steps[0].from}..${steps.at(-1).commit}`, git));
+
+/** The commands that start the full runs on the combined version. */
+const startFullRuns = ({ commit, tree }) =>
+  `git push origin ${commit}:refs/heads/${groupBranch(tree)} && ${dispatchFullRuns(groupBranch(tree))}`;
+
+/** Why the combined version has not passed its full runs, or null. Read by tree: an edited PR text changes the commit only. */
+function groupUntested(gh, steps, git) {
+  if (groupDocsOnly(steps, git)) return null;
+  const last = steps.at(-1);
+  const ref = groupBranch(last.tree);
+  const runs = fullRuns({
+    gh, query: `branch=${encodeURIComponent(ref)}`, of: (r) => r.tree === last.tree, version: `the combined version (tree ${short(last.tree)})`, ref,
+  });
+  return runs && `${runs.why}. To push the combined version first: ${startFullRuns(last)}`;
 }
 
 /** The steps whose PRs change a security path, the same or not, when there are more than one; else none. */
@@ -239,27 +242,6 @@ function resultsProblem(marker, steps, git) {
 }
 
 /**
- * Where a PR landed: null while it has not, else `{ sha, problem }`. The
- * problem says how the branch's commit is not the step that was tested: another
- * branch or head, a commit in between, or another tree.
- */
-function landedAt({ gh, branch, step, tip }) {
-  const now = view(gh, step.pr, "state,headRefOid,baseRefName,mergeCommit");
-  if (now.state !== "MERGED" || !now.mergeCommit?.oid) return null;
-  const sha = now.mergeCommit.oid;
-  const [tree, ...parents] = ghOut(gh, [
-    "api", `repos/{owner}/{repo}/git/commits/${sha}`, "--jq", '[.tree.sha, .parents[].sha] | join(" ")',
-  ]).split(" ");
-  const wrong = [
-    now.baseRefName !== branch && `into ${now.baseRefName}`,
-    now.headRefOid !== step.head && `at head ${short(now.headRefOid)}, not the tested ${short(step.head)}`,
-    parents.join() !== tip && `on ${parents.map(short).join(", ")}, not straight after ${short(tip)}`,
-    tree !== step.tree && `with the tree ${short(tree)}, not the tested ${short(step.tree)}`,
-  ].filter(Boolean);
-  return { sha, problem: wrong.length ? `#${step.pr} landed as ${short(sha)} ${wrong.join(", ")}` : null };
-}
-
-/**
  * What a single merge leaves to GitHub, or does not hold on, and a group must
  * know before its first PR lands: a draft, or any failed check. Null for neither.
  */
@@ -309,6 +291,8 @@ export async function mergeGroup({
     left = combine({ base: marker.base, pulls, git });
     const untested = resultsProblem(marker, left, git);
     if (untested) return untested;
+    const unrun = groupUntested(gh, left, git);
+    if (unrun) return unrun;
     const secure = securitySteps(left, git);
     // Read again before each merge, as each PR's own markers are: a later fail stops the rest.
     const voided = () => {
@@ -376,7 +360,7 @@ export async function mergeGroup({
       if (why) return why;
       const m = gh(mergeArgs({ pr: step.pr, head: step.head, title: d.title }));
       // The answer is no proof either way: a lost one may have merged.
-      const at = await look(step, tip);
+      const at = await lookLanded({ gh, branch, step, tip, sleep });
       if (!at) {
         const said = m.status === 0 ? "GitHub took it" : (m.stderr || m.stdout).trim().split("\n").pop();
         return `the merge of #${step.pr} was sent and is not seen on ${branch} (${said})`;
@@ -384,19 +368,6 @@ export async function mergeGroup({
       const problem = take(at);
       if (problem) return problem;
       log(`#${step.pr} landed as ${short(at.sha)}, with its tested tree`);
-    }
-    return null;
-  }
-
-  async function look(step, tip) {
-    for (let i = 0; i < LOOKS; i++) {
-      if (i) await sleep(LOOK_WAIT);
-      try {
-        const at = landedAt({ gh, branch, step, tip });
-        if (at) return at;
-      } catch {
-        // Unreadable is not landed and not refused: look again, then stop.
-      }
     }
     return null;
   }
@@ -422,6 +393,10 @@ async function main(argv) {
   const secure = securitySteps(steps);
   if (secure.length) console.log(securityLook(secure, steps.at(-1).tree));
   console.log(`next, in a scratch worktree: git checkout --detach ${steps.at(-1).commit}, build it, and run this again with --run`);
+  if (!groupDocsOnly(steps)) {
+    console.log(`and its full runs: ${startFullRuns(steps.at(-1))}`);
+    console.log(`delete ${groupBranch(steps.at(-1).tree)} once the group has landed`);
+  }
   return 0;
 }
 

@@ -56,6 +56,14 @@ The plan copies this table and keeps it current.
 | ---- | ---- | -------------------- |
 |      |      |                      |
 
+## Upgrade, as run
+
+What users saw and had to do when `main` was started on the previous release's store, and again with each
+database a package depends on away: the commits, and the result in a few lines
+([the rule](../release-process.md#1-plan-the-release)).
+
+-
+
 ## Open questions
 
 At most five, each with a recommendation. More means the brief is not finished.

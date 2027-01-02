@@ -36,8 +36,7 @@ name the blocked step in your report.
 - **Base on `main`**, or on `release/<minor>` for a PR into that branch. A sync of `main` into a
   release branch is branched by `scripts/release/sync-release-branch.mjs` itself, from
   `release/<minor>`. Do not stack a draft on an unmerged release PR unless it needs that
-  PR's code, which has then passed its review (and its security review on a security path), or the two are in one
-  [batch](../../../docs/release-process.md#batches-of-prs-that-share-files); then say so, with the PR number, in the body.
+  PR's code, which has then passed its review (and its security review on a security path); then say so, with the PR number, in the body.
 
 ## Pushing
 
@@ -51,13 +50,14 @@ name the blocked step in your report.
   Each push costs CI runners.
 - **Let the pre-push checks run** (`test:scripts`, `test:drift`, prettier on changed files). `SKIP_PREPUSH=1` is
   for a person who knows why a check fails, not a way past a red one.
-- **Full suites run in PR CI.** Locally, run only the specs your change touches.
+- **Full suites run in PR CI.** Locally, run only the specs your change touches. On a PR into a release branch they start only
+  when [dispatched](../../../docs/release-process.md#the-full-runs).
 - **Queue local specs when agents share a machine**: `scripts/dev/spec-slot.sh run [--exclusive] [--places 2] -- <cmd>`, with `--exclusive` only for a run against the local Postgres (`PG_URL`) and `--places 2` for one with containers or a JVM build.
   Exit code 124 means the time limit stopped the run.
   Never run a suite, review-tier or a load loop outside it. The pre-push checks are suites, so queue
   the push too: `scripts/dev/spec-slot.sh run -- git push …`.
 - **A merging release goes first.** While one is merging, its spec runs take the next free slot before
-  new patch or planning work ([the rule](../../../docs/release-process.md#batches-of-prs-that-share-files)).
+  new patch or planning work ([the rule](../../../docs/release-process.md#groups-tested-once)).
 - **Before raising `SPEC_SLOTS`**, count what memory is free, Docker included.
 
 ## Shared pages
@@ -140,4 +140,4 @@ The repository is public.
   approval comment. Only the maintainer's main session does either, and it posts an approval only
   after the maintainer's own yes.
   The one exception is the patch agent's fix merge in
-  [the release process](../../../docs/release-process.md#the-patch-flow).
+  [the release process](../../../docs/release-process.md#the-patch-flow), through the same script.

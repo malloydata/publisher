@@ -179,12 +179,14 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
    fix outside it goes to a person.
 
 4. **Merge.** A patch is always built on its own `release/<x.y.z>` branch, cut from `main`, and its fix
-   PRs merge there one at a time under the release-branch rules, each with a patch changeset. A security
+   PRs merge there one at a time under the release-branch rules, [the full runs](../../../docs/release-process.md#the-full-runs) at the merged head included, each with a patch changeset. A security
    fix has its code review and its separate security review first
    ([the patch flow](../../../docs/release-process.md#the-patch-flow)). If a minor's release branch is open, it gets the patch with the minor's own sync of `main`, at the end.
 5. **Land, announce, then release.** The patch's branch lands on `main` as a minor's does
    ([section 3](../../../docs/release-process.md#3-release)), and that landing's approval is the patch's
-   only one. Before asking for it, run `node scripts/release/landing-report.mjs <x.y.z>` and close the
+   only one. Before asking for it, run `node scripts/release/patch-landing.mjs <x.y.z>`, which checks the patch gate and the
+   limit of five fixes as the landing will. On exit 1 change the patch, or ask the maintainer about that exception first and record
+   it as a waiver with their words ([Limits](../../../docs/release-process.md#limits)). Then run `node scripts/release/landing-report.mjs <x.y.z>` and close the
    gaps if it exits 1. For the fixes already on `main` that the patch also ships, run it with
    `--patch <x.y.z> <prev-tag>..<the main commit the branch contains>` too. Put everything either one
    flags, security fixes included, at the top of the request. If any code changes after the

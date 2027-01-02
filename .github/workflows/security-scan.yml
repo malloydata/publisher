@@ -14,7 +14,7 @@ name: Security Scan
 # - `secret-scan` job: scans the working tree for committed secrets / keys.
 # - All three run on a PR into main, on a push to main or a release/<minor>
 #   branch, and on a weekly schedule (so new advisories show up against
-#   unchanged code). A PR into a release branch runs no CI: each merge's push
+#   unchanged code). A PR into a release branch is not scanned: each merge's push
 #   is scanned, the branch watcher holds a red scan against the merge that
 #   caused it, and a landing needs every scan green on the branch's tip
 #   (docs/release-process.md, "What runs where").

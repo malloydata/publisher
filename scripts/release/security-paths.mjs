@@ -138,6 +138,8 @@ export const SECURITY_PATHS = [
   "/scripts/release/security-paths.mjs", // this list
   "/scripts/release/branch-watch.mjs", // holds, bisects and reverts
   "/scripts/release/ledger.mjs", // the release run's record
+  "/scripts/release/patch-landing.mjs", // what a patch must hold to land
+  "/scripts/release/patch-gate.mjs", // which changes a patch may not carry
   "/REVIEW.md", // the review checklist
   "/.claude/skills/pr-review/", // the independent reviewer's brief
   "/.claude/skills/release-run/", // the coordinator's brief
@@ -215,6 +217,7 @@ export const ASK_PATHS = [
   "/scripts/release/older-line.mjs", // holds that release to its conditions
   "/scripts/release/merge-when-green.mjs",
   "/scripts/release/merge-group.mjs",
+  "/scripts/release/patch-landing.mjs", // what a patch must hold to land
   "/scripts/release/security-paths.mjs", // this list
   "/scripts/release/markers.mjs",
   "/scripts/release/titles.mjs", // what counts as breaking

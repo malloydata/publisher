@@ -30,6 +30,8 @@ import {
   securityFiles,
   syncMergeExtra,
   tipVerdict,
+  defaultGit,
+  TransientError,
 } from "./merge-when-green.mjs";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -43,6 +45,9 @@ const MIN = 60_000;
 
 const HEAD = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 const OLD = "0000000000ffffffffffffffffffffffffffffff";
+/** The release branch's tip, and the tree the PR gives on it. */
+const TIP = "3333333333cccccccccccccccccccccccccccccc";
+const TREE = "4444444444dddddddddddddddddddddddddddddd";
 /** A sync PR's head: a merge of the release branch (P1) and main at MAIN_AT. */
 const P1 = "1111111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MAIN_AT = "2222222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -162,6 +167,8 @@ const jobOf = ({ name, bucket }: { name: string; bucket: string }) => ({
   conclusion: ({ pass: "success", fail: "failure", cancel: "cancelled", skipping: "skipped" } as Record<string, string>)[bucket] ?? null,
 });
 
+type FullRun = { id?: number; event?: string; sha?: string; status?: string; conclusion?: string | null };
+
 type Fixture = {
   state?: string;
   head?: string;
@@ -250,6 +257,10 @@ type Fixture = {
   body?: string;
   /** Comments a design approval links, by REST id, as GraphQL's node. */
   linked?: Record<string, unknown>;
+  /** The dispatched full runs, by workflow; default one of each, passed at the head. */
+  fullRuns?: Partial<Record<"build.yml" | "connection-integration-tests.yml", FullRun[]>>;
+  /** What landed on the release branch, where it is not what was tested. */
+  landed?: { head?: string; base?: string; parents?: string[]; tree?: string };
   /** `gh workflow run` fails with a server error every time. */
   dispatchDown?: boolean;
 };
@@ -295,6 +306,24 @@ function fakeGh(fx: Fixture, headSequence?: string[]) {
       dispatches.push(args);
       if (fx.dispatchDown) return { status: 1, stdout: "", stderr: "HTTP 502: Bad Gateway" };
       return { status: 0, stdout: "", stderr: "" };
+    }
+    const full = /\/actions\/workflows\/(build|connection-integration-tests)\.yml\/runs\?event=workflow_dispatch&head_sha=([0-9a-f]{40})&/.exec(args[1] ?? "");
+    if (full) {
+      const of = fx.fullRuns?.[`${full[1]}.yml` as "build.yml"] ?? [{}];
+      return tsv(of.map((run) => [JSON.stringify({
+        id: 1, event: "workflow_dispatch", sha: full[2], tree: TREE, status: "completed", conclusion: "success", url: `https://github.com/o/r/${full[1]}`, ...run,
+      })]));
+    }
+    if (args[0] === "api" && args[1]?.includes("/git/ref/heads/release/")) return tsv([[TIP]]);
+    if (fields === "state,headRefOid,baseRefName,mergeCommit") {
+      const sent = merges.find((m) => m[2] === args[2]);
+      return out(sent && !fx.mergeStatus
+        ? { state: "MERGED", headRefOid: fx.landed?.head ?? HEAD, baseRefName: fx.landed?.base ?? fx.base ?? "release/0.29", mergeCommit: { oid: "landed" } }
+        : { state: "OPEN", headRefOid: HEAD, baseRefName: fx.base, mergeCommit: null });
+    }
+    if (args[0] === "api" && args[1]?.endsWith("/git/commits/landed")) {
+      const merged = merges.at(-1)!.includes("--merge") ? [TIP, HEAD] : [TIP];
+      return tsv([[[fx.landed?.tree ?? TREE, ...(fx.landed?.parents ?? merged)].join(" ")]]);
     }
     // The branch's gate runs and their jobs. As on GitHub, `gh pr checks` never lists them (below).
     const gateRuns = fx.gateRuns ??
@@ -486,6 +515,8 @@ async function run(
     mergeExtra?: () => unknown;
     platformMatch?: () => unknown;
     landingTree?: (sha: string) => unknown;
+    patchCheck?: (o: { version: string; head: string }) => string[];
+    landsAs?: (o: { tip: string; head: string }) => string;
   } = {},
 ) {
   const { gh, merges, calls, dispatches } = fakeGh(fx, opts.heads);
@@ -508,6 +539,8 @@ async function run(
     repoAt: () => fakeRepo(fx.repo),
     mergeExtra: opts.mergeExtra ?? (() => fx.mergeExtra ?? []),
     landingTree: opts.landingTree ?? (() => ({ list: () => [], read: () => null })),
+    patchCheck: opts.patchCheck ?? (() => []),
+    landsAs: opts.landsAs ?? (() => TREE),
     ...(opts.platformMatch ? { platformMatch: opts.platformMatch } : {}),
     env: opts.env ?? {},
   });
@@ -647,7 +680,7 @@ describe("a failed re-read of the rules stops the run without losing it", () => 
       { checks: [{ name: "ci", bucket: "pending" }], files: ["README.md"] },
       { waitTimeout: 600, afterSleep: (fx) => { fx.outage = 1e6; } },
     );
-    expect(r.result).toEqual({ merged: [], held: [], timedOut: [7] });
+    expect(r.result).toEqual({ merged: [], held: [], timedOut: [7], mismatched: [] });
     expect(r.lines).toContain("past the wait timeout");
     expect(r.sleeps.reduce((a, b) => a + b, 0)).toBeLessThan(600_000 + 3_600_000);
   });
@@ -661,7 +694,7 @@ describe("a failed re-read of the rules stops the run without losing it", () => 
       { checks: [{ name: "ci", bucket: "pending" }], files: ["README.md"] },
       { afterSleep: (fx) => { fx.required = []; } },
     );
-    expect(r.result).toEqual({ merged: [], held: [7], timedOut: [] });
+    expect(r.result).toEqual({ merged: [], held: [7], timedOut: [], mismatched: [] });
     expect(r.lines).toContain("require no status checks");
     expect(r.merges).toEqual([]);
   });
@@ -1120,7 +1153,7 @@ describe("mergeWhenGreen into a release branch", () => {
     expect(claimed.merges).toEqual([]);
     expect(claimed.lines).toContain("nothing in it can skip");
   });
-  it("needs no CI on the PR but DCO, and waits for or refuses DCO", async () => {
+  it("needs no listed check on the PR but DCO, and waits for or refuses DCO", async () => {
     const ok = await run({ ...into, files: ["README.md"], comments: [reviewed], checks: [dco, { name: "npx test", bucket: "fail", startedAt: "x" }] });
     expect(ok.result.merged).toEqual([7]);
     const failed = await run({ ...into, files: ["README.md"], comments: [reviewed], checks: [scan("DCO", "fail")] });
@@ -1142,7 +1175,7 @@ describe("mergeWhenGreen into a release branch", () => {
     const lines: string[] = [];
     const result = await mergeWhenGreen({
       prs: [7], gh, rules, base: "release/0.29", log: (l: string) => lines.push(l), sleep: async () => { states.shift(); }, interval: 0,
-      branchState: () => states[0], repoAt: () => fakeRepo(),
+      branchState: () => states[0], repoAt: () => fakeRepo(), landsAs: () => TREE,
     });
     expect(result.merged).toEqual([7]);
     expect(merges).toHaveLength(1);
@@ -1168,7 +1201,7 @@ describe("mergeWhenGreen into a release branch", () => {
       prs: [7, 8, 9], gh, rules, base: "release/0.29", log: () => {}, interval: 0,
       sleep: async () => { round++; },
       branchState: () => { reads.push(round); return round ? { state: "green" } : red; },
-      repoAt: () => fakeRepo(),
+      repoAt: () => fakeRepo(), landsAs: () => TREE,
     });
     expect(reads.filter((r) => r === 0)).toHaveLength(1);
   });
@@ -1183,7 +1216,7 @@ describe("mergeWhenGreen into a release branch", () => {
       prs: [7, 8], gh, rules, base: "release/0.29", log: (l: string) => lines.push(l), interval: 0,
       sleep: async () => {},
       branchState: () => states.shift() ?? { state: "green" },
-      repoAt: () => fakeRepo(),
+      repoAt: () => fakeRepo(), landsAs: () => TREE,
     });
     expect(lines.findIndex((l) => l.startsWith("7 MERGED"))).toBeLessThan(
       lines.findIndex((l) => l.startsWith("8 waiting")),
@@ -1323,6 +1356,130 @@ describe("mergeWhenGreen into a release branch", () => {
   it("merges a sync merge with a merge commit", async () => {
     const r = await run({ ...into, ...pureSync(), files: ["README.md"], comments: [reviewed] });
     expect(r.merges[0][3]).toBe("--merge");
+  });
+});
+
+describe("the full runs a PR into a release branch needs", () => {
+  const into = { base: "release/0.29", required: ["DCO"], checks: [dco], files: ["packages/server/src/service/query/q.ts"], comments: [reviewed] };
+  const BUILD = "build.yml";
+  const CONNECTIONS = "connection-integration-tests.yml";
+  /** The same PR at every look: the harness otherwise turns its checks green after a sleep. */
+  const same = { afterSleep: () => {} };
+  it("merges when both passed on the head", async () => {
+    const r = await run(into);
+    expect(r.result.merged).toEqual([7]);
+    expect(r.calls.filter((c) => c[1]?.includes("event=workflow_dispatch&head_sha=")).map((c) => c[1].split("/").at(-2))).toEqual([BUILD, CONNECTIONS]);
+  });
+  it("refuses a missing one, one of another commit, and one a pull request started, and names the commands", async () => {
+    // As on #3638: DCO and the title check are green, and no test ran.
+    for (const fullRuns of [{ [BUILD]: [] }, { [BUILD]: [{ sha: OLD }] }, { [BUILD]: [{ event: "pull_request" }] }]) {
+      const r = await run({ ...into, fullRuns }, same);
+      expect([r.merges, r.result.held]).toEqual([[], [7]]);
+      expect(r.lines).toContain(`no dispatched run on the head ${HEAD.slice(0, 10)} of ${BUILD}; a run of another commit does not count`);
+      expect(r.lines).toContain(`gh workflow run ${BUILD} --ref fix/x && gh workflow run ${CONNECTIONS} --ref fix/x`);
+    }
+    const none = await run({ ...into, fullRuns: { [BUILD]: [], [CONNECTIONS]: [] } }, same);
+    expect(none.lines).toContain(`of ${BUILD} and ${CONNECTIONS}`);
+  });
+  it("refuses one that failed or was cancelled, and reads the newest", async () => {
+    for (const conclusion of ["failure", "cancelled", "skipped", "timed_out"]) {
+      const r = await run({ ...into, fullRuns: { [CONNECTIONS]: [{ conclusion }] } });
+      expect(r.merges).toEqual([]);
+      expect(r.lines).toContain(`${CONNECTIONS}: ${conclusion}`);
+    }
+    const older = await run({ ...into, fullRuns: { [BUILD]: [{ id: 1, conclusion: "failure" }, { id: 2 }] } });
+    expect(older.result.merged).toEqual([7]);
+    const newer = await run({ ...into, fullRuns: { [BUILD]: [{ id: 2, conclusion: "failure" }, { id: 1 }] } });
+    expect(newer.merges).toEqual([]);
+  });
+  it("waits for one that is not finished, then reads how it ended", async () => {
+    const going = { [BUILD]: [{ status: "in_progress", conclusion: null }] };
+    const dry = await run({ ...into, fullRuns: going }, { dryRun: true });
+    expect(dry.lines).toContain("7 would wait: into release/0.29: the full Linux build and connection tests: not finished");
+    const passed = await run({ ...into, fullRuns: going }, { afterSleep: (fx) => { fx.fullRuns = {}; } });
+    expect([passed.result.merged, passed.sleeps.length]).toEqual([[7], 1]);
+    const failed = await run({ ...into, fullRuns: going }, { afterSleep: (fx) => { fx.fullRuns = { [BUILD]: [{ conclusion: "failure" }] }; } });
+    expect(failed.merges).toEqual([]);
+  });
+  it("gives a run dispatched a moment ago time to be listed", async () => {
+    const none = { [BUILD]: [] };
+    const late = await run({ ...into, fullRuns: none }, { afterSleep: (fx) => { fx.fullRuns = {}; } });
+    expect([late.result.merged, late.sleeps.length]).toEqual([[7], 1]);
+    const never = await run({ ...into, fullRuns: none }, same);
+    expect([never.result.held, never.sleeps.length]).toEqual([[7], 2]);
+    // One that failed is refused at once, and a dry run looks once.
+    const failed = await run({ ...into, fullRuns: { ...none, [CONNECTIONS]: [{ conclusion: "failure" }] } }, same);
+    expect([failed.result.held, failed.sleeps.length]).toEqual([[7], 0]);
+    const dry = await run({ ...into, fullRuns: none }, { dryRun: true });
+    expect([dry.result.held, dry.sleeps.length]).toEqual([[7], 0]);
+  });
+  it("needs none for a documentation-only PR, and both for a sync and for documentation a test reads", async () => {
+    const none = { [BUILD]: [], [CONNECTIONS]: [] };
+    const docs = await run({ ...into, files: ["docs/x.md"], comments: [reviewedAt("low")], fullRuns: none }, same);
+    expect(docs.result.merged).toEqual([7]);
+    const removed = await run({ ...into, files: ["docs/x.md"], removed: ["docs/x.md"], comments: [reviewed], fullRuns: none }, same);
+    expect(removed.merges).toEqual([]);
+    const readByATest = await run({ ...into, files: ["docs/configuration.md"], comments: [reviewed], fullRuns: none }, same);
+    expect(readByATest.merges).toEqual([]);
+    const docsSync = await run({ ...into, ...pureSync(), files: ["docs/x.md"], fullRuns: none }, same);
+    expect(docsSync.merges).toEqual([]);
+    expect(docsSync.lines).toContain("no dispatched run");
+    const sync = await run({ ...into, ...pureSync(), fullRuns: none }, same);
+    expect(sync.merges).toEqual([]);
+    expect(sync.lines).toContain("no dispatched run");
+  });
+  it("needs them of a branch fix too", async () => {
+    const red = { state: "red", redAt: "2026-12-20T10:00:00Z", culprit: { sha: OLD, pr: 41 } };
+    const r = await run({ ...into, branch: red, labels: ["branch-fix"], fullRuns: { [BUILD]: [] } }, same);
+    expect(r.merges).toEqual([]);
+  });
+});
+
+describe("defaultGit", () => {
+  const says = (text: string) => () => defaultGit(["-c", `alias.x=!echo '${text}' >&2; exit 128`, "x"]);
+  it("throws a network failure as an outage, and any other as an error", () => {
+    expect(says("fatal: unable to access: Could not resolve host: github.com")).toThrow(TransientError);
+    expect(says("fatal: not our ref")).toThrow("not our ref");
+    expect(says("fatal: not our ref")).not.toThrow(TransientError);
+  });
+});
+
+describe("what landed on a release branch", () => {
+  const into = { base: "release/0.29", required: ["DCO"], checks: [dco], files: ["README.md"], comments: [reviewed] };
+  it("is the tested merge: the head on the tip that was read", async () => {
+    const asked: object[] = [];
+    const r = await run(into, { landsAs: (o) => { asked.push(o); return TREE; } });
+    expect(asked).toEqual([{ tip: TIP, head: HEAD }]);
+    expect(r.result).toEqual({ merged: [7], held: [], timedOut: [], mismatched: [] });
+    const sync = await run({ ...into, ...pureSync() });
+    expect(sync.result.merged).toEqual([7]);
+  });
+  it("stops the run, and says how it differs, when it is not", async () => {
+    for (const [landed, why] of [
+      [{ tree: OLD }, `with the tree ${OLD.slice(0, 10)}, not the tested ${TREE.slice(0, 10)}`],
+      [{ parents: [OLD] }, `on ${OLD.slice(0, 10)}, not straight after ${TIP.slice(0, 10)}`],
+      [{ head: OLD }, `at head ${OLD.slice(0, 10)}, not the tested ${HEAD.slice(0, 10)}`],
+      [{ base: "main" }, "into main"],
+    ] as [Fixture["landed"], string][]) {
+      const { gh, merges } = fakeGh({ ...into, landed });
+      const lines: string[] = [];
+      const result = await mergeWhenGreen({
+        prs: [7, 8], gh, rules, base: "release/0.29", log: (l: string) => lines.push(l), sleep: async () => {}, interval: 1,
+        branchState: () => ({ state: "green" }), repoAt: () => fakeRepo(), landsAs: () => TREE,
+      });
+      expect(result).toEqual({ merged: [], held: [8], timedOut: [], mismatched: [7] });
+      expect(merges).toHaveLength(1);
+      expect(lines.join("\n")).toContain(why);
+    }
+  });
+  it("is checked after a merge whose answer was lost", async () => {
+    const r = await run({ ...into, mergeLost: true, landed: { tree: OLD } });
+    expect(r.result.mismatched).toEqual([7]);
+  });
+  it("sends no merge that git cannot make", async () => {
+    const r = await run(into, { landsAs: () => { throw new Error("it conflicts with the branch in a.ts"); } });
+    expect(r.merges).toEqual([]);
+    expect(r.lines).toContain("it conflicts with the branch in a.ts");
   });
 });
 
@@ -1625,6 +1782,22 @@ describe("mergeWhenGreen landing a release branch on main", () => {
     // The tip's checks and gates are still needed.
     const noGates = await run({ ...patch, comments: [maintainerOk, reviewed], allChecks: [...pass, ...scansPass] }, { dryRun: true });
     expect(noGates.merges).toEqual([]);
+  });
+  it("refuses a patch that goes past a patch's limits, whoever approves, and asks nothing of a minor", async () => {
+    const asked: object[] = [];
+    const patchCheck = ({ version, head }: { version: string; head: string }) => {
+      asked.push({ version, head });
+      return ["the patch gate fails against v0.28.8: codes:x", "6 user-visible fixes"];
+    };
+    const patch = { ...landing, headRef: "release/0.28.9", commits: ["kylenesbit\tweb-flow"], comments: [maintainerOk, reviewed] };
+    for (const fx of [patch, { ...patch, reviews: [approve("ada")] }]) {
+      const r = await run(fx, { patchCheck });
+      expect(r.merges).toEqual([]);
+      expect(r.lines).toContain("landing release/0.28.9: the patch gate fails against v0.28.8: codes:x; 6 user-visible fixes; not merged");
+    }
+    expect(asked[0]).toEqual({ version: "0.28.9", head: HEAD });
+    const minor = await run({ ...landing, reviews: [approve("ada")] }, { patchCheck });
+    expect([minor.result.merged, asked.length]).toEqual([[7], 2]);
   });
   it("counts no edited or hidden approval comment, with the Apps on or off", async () => {
     const patch = { ...landing, headRef: "release/0.28.9", commits: ["kylenesbit\tweb-flow"] };

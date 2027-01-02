@@ -56,9 +56,9 @@
 //      concludes;
 //   3. still red, it opens a revert of the culprit as a PR into the branch,
 //      labelled FIX_LABEL (`git revert -m 1` for a merge commit, a plain
-//      revert for a squash), made in --worktree, which the agent merges after
-//      its local checks; a revert that does not apply cleanly is left to a
-//      person;
+//      revert for a squash), made in --worktree, which the agent merges as
+//      any PR, after its review and its full runs; a revert that does not
+//      apply cleanly is left to a person;
 //   4. green again: a revert PR still open is closed (a fix landed); one that
 //      merged reopens the original PR (a new PR from its branch, recreated at
 //      the original head if it was deleted), with the failing job's link.
@@ -1131,7 +1131,7 @@ export function openRevert({ gh, git, branch, culprit }) {
     "--title",
     `revert: ${culprit.title}`.slice(0, 250),
     "--body",
-    `Reverts ${culprit.sha}${culprit.pr ? ` (#${culprit.pr})` : ""}, which turned ${branch} red, after the ${FIX_WINDOW_MINUTES}-minute fix window (docs/release-process.md, "The branch watcher").\n\nFailing:\n${failing}\n\nMerge after the reviewer's local checks; the original PR is reopened once ${branch} is green.`,
+    `Reverts ${culprit.sha}${culprit.pr ? ` (#${culprit.pr})` : ""}, which turned ${branch} red, after the ${FIX_WINDOW_MINUTES}-minute fix window (docs/release-process.md, "The branch watcher").\n\nFailing:\n${failing}\n\nMerge it like any PR, after its review and its full runs. Start them now: \`gh workflow run build.yml --ref ${head}\` and \`gh workflow run connection-integration-tests.yml --ref ${head}\`. The original PR is reopened once ${branch} is green.`,
   ]).trim();
 }
 

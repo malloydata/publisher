@@ -5,7 +5,7 @@ name: App Playwright E2E
 
 # Every pull request but one into a release branch, as build.yml does: a PR
 # stacked on another PR's branch changes the Console as much as one into main.
-# A PR into release/<minor> runs no CI; each push to the branch (one per
+# A PR into release/<minor> does not run it; each push to the branch (one per
 # merge) runs the suite instead, never cancelled (docs/release-process.md,
 # "What runs where").
 # A draft runs no shard: the gate passes, and `ready_for_review` starts the

@@ -56,7 +56,7 @@ Sonnet. Anything that needs code or design judgement goes to that tier, never to
    merge, a publish, a decision) and what depends on it. Do now the work before it that needs no further approval and fits the
    machine's limits; a merge or a publish keeps its own rules.
 7. **Stop or continue.** Continue with the next ready step. Stop when none is ready, when every lane
-   is blocked, or at a cap. Before you stop, post the question digest if one is due, and name what each
+   is blocked, or at a cap. Before you stop, bring the status page up to date, and name what each
    step that is not running waits for. Never name private security work in a public comment, or say that something
    waits for it: tell the maintainer privately.
 
@@ -185,7 +185,12 @@ Its files and lease are set in the process doc's
 - `waivers` lists each process rule the maintainer set aside for this release, such as the
   two-business-hour announcement window:
   `{ "rule": "...", "why": "...", "approvedBy": "maintainer", "date": "2026-12-20" }`. It is
-  present only when a rule was waived, and `SUMMARY.md` lists it.
+  present only when a rule was waived, and `SUMMARY.md` lists it. A waiver of one of
+  [a patch's limits](../../../docs/release-process.md#limits) has the rule `patch gate` or `five fixes`, and two more fields:
+  `"items"`, what goes past the limit (patch-gate ids as `<surface>:<item>`, or the `fix-` steps beyond five), and
+  `"quote"`, the maintainer's words. The ledger is public, so `why` stays in neutral words. `patch-landing.mjs` lets through only what such a waiver names.
+  It also refuses a ledger that `validate` refuses or that has no `fix-` step, a `*` in a named exception's `adds`, and a `fix` pull request on the
+  patch's branch that is not the `outputs.pr` of a `fix-` step.
 - A patch ledger's `gates-on-main` step dispatches the gates on the candidate,
   `gh workflow run release-gates.yml --ref main -f commit=<full sha>` (no push to `main` starts
   them), and records the commit they passed on, as `"outputs": { "commit": "<full sha>" }`
@@ -197,7 +202,8 @@ Its files and lease are set in the process doc's
   back on as soon as the release is confirmed. `release.yml` has no schedule, so nothing releases
   without that dispatch. The plan refuses a commit off `main`'s line since the last release or
   without the three gate marks. Later merges ride the next patch or minor.
-- A patch gets one approval, at its landing. Before asking, run `landing-report.mjs <x.y.z>`: exit 1
+- A patch gets one approval, at its landing. Before asking, run `patch-landing.mjs <x.y.z>`: on exit 1 change the patch, or
+  ask about that exception first and record the yes as a waiver. Then run `landing-report.mjs <x.y.z>`: exit 1
   lists gaps to close, exit 3 that something is flagged, exit 0 that nothing is. Run it with
   `--patch <x.y.z> <prev-tag>..<the main commit the branch contains>` too, for the fixes already on
   `main` that the patch ships. Put everything flagged, security fixes included, at the top of the request
@@ -227,32 +233,29 @@ Finish everything you can before you ask anything.
   in the form it gives. Mark the step `blocked` with the question
   and your recommended answer. A question
   blocks only its own PR; keep the other lanes moving.
-- **Never:** admin actions (one exception, below), cloud permissions, repository settings, merges to `main`, a release
+- **Never:** admin actions or merges past `merge-when-green.mjs` and `merge-group.mjs`, cloud permissions, repository settings, merges to `main`, a release
   branch's landing, setting or lifting `hold-release` for a minor, posting a review marker or an
   approval (only the maintainer's main session posts either), anything published in a person's name. Never
   approve or dispatch a consumer's production deploy or rollback.
-- **The admin exception:** as the coordinating agent you may merge a PR into `release/**` with
-  administrator rights, past `merge-when-green.mjs`, without asking each time, when you judge it right and it speeds
-  up development. Never `main`, a landing, publishing, `skip_gates`, repository settings or a colleague's PR. Two existing
-  rules still stand: PRs that share files merge as a batch, and what is on the asked list is still asked. It skips
-  waiting, not checking: at the head being merged, `DCO` passed, the independent review and its derived checks passed,
-  and so did the security review on a security path, and the branch has no Linux or Windows failure that the merge
-  would hide. The command and what to record:
-  [Merging into a release branch with administrator rights](../../../docs/release-process.md#merging-into-a-release-branch-with-administrator-rights).
-- **The other exceptions:** a patch fix PR is merged into the patch's release branch by the agent, under the
+- **The exceptions:** a patch fix PR is merged into the patch's release branch by the agent, under the
   rule in the `patch-triage` skill. A minor's PRs, and sync merges of `main`, are merged into the release
   branch by the agent with `merge-when-green.mjs`. A minor reaches `main` only by its landing PR,
   approved as the process doc's section 3 says and merged with the maintainer's credentials.
 
-**How to ask.** Ask when the question comes up. Collect what is still open into one daily digest on the tracking issue:
+**How to ask.** Ask when the question comes up. What is still open stands on the status page (below),
 numbered, each with its options and a recommendation, answerable with "all recommended" or by
-number. Post it once a day, or when every lane is blocked. In the evening, also
+number. In the evening,
 send the pending questions as one list ([Decisions](../../../docs/release-process.md#decisions)). A reversible process decision (a change
 to repo scripts, CI thresholds, or review or process docs that one revert undoes, touching no
 published package, API, annotation, stored state, secret or permission) unanswered 24 hours after
 it was asked takes its recommended default: apply it, and log it as "default taken (<date>)"; the
-maintainer can overturn it at any time. What is on the asked list waits for an answer. Each status carries the
-status list that section describes. Write each answer back into the plan (Decisions) and the
+maintainer can overturn it at any time. What is on the asked list waits for an answer.
+
+**How to report.** Keep the one private status page that [Throughput](../../../docs/release-process.md#throughput-keep-work-moving) describes, with the
+status list, and change it in place. Send a message only for a decision, a release or a problem. Put neither the page nor its
+link in a public place, the tracking issue included.
+
+Write each answer back into the plan (Decisions) and the
 ledger, so nothing is asked twice.
 
 **The weekly standing review.** One area a week, in rotation:
@@ -291,7 +294,7 @@ When the plan PR merges (it merges once, at kickoff, on the maintainer's review)
 
 A row's PR merges into the release branch only once
 `plan-check.mjs docs/plans/<minor>-plan.md --row <order> --stage land` exits 0; until then the PR
-waits, reviewed, and its missing cells (Consumers, Rollout, Monitoring) go into the digest.
+waits, reviewed, and its missing cells (Consumers, Rollout, Monitoring) go on the status page.
 
 ## Release branch steps
 
@@ -299,19 +302,19 @@ Keep work moving ([Throughput](../../../docs/release-process.md#throughput-keep-
 prepare the next PR (rebase, review tier, review) while the current one merges, and write the
 landing report and open the landing PR while the gates run on the final tip.
 
-- When the branch opens, group the rows that will share files. They merge as a batch, under the rules
-  in [Batches of PRs that share files](../../../docs/release-process.md#batches-of-prs-that-share-files),
-  which also say whose test runs come first and what to confirm by hand before each merge. When the
+- When the branch opens, group the rows that will share files. They are tested once and land
+  [as a group](../../../docs/release-process.md#groups-tested-once). When the
   scope closes, and what may still go in, is in
-  [Plan the release](../../../docs/release-process.md#1-plan-the-release). Merging a batch with `--admin` is never yours: ask for the maintainer's yes, naming the batch.
-- A ready PR into `release/<minor>` (it runs no CI): its independent review, with fixes until no
+  [Plan the release](../../../docs/release-process.md#1-plan-the-release). Before you ask about the scope, run the upgrade as that section says, and quote what you saw.
+- A ready PR into `release/<minor>`: dispatch [its full runs](../../../docs/release-process.md#the-full-runs) on its head, because no
+  test starts there by itself. Its independent review, with fixes until no
   major finding remains, posted with
   the result block of `review-tier.mjs <base>..<head> --run`,
   `<!-- review: pass @<full head sha> tier: <tier> checks: <check>=pass,... -->` (a low tier needs no review), the checks run
   clean by the REVIEWER on a scratch worktree of that head (`pr-review`), never the author's own
   run; and on a security path (`scripts/release/security-paths.mjs`)
   a separate agent's security review (`security-review`) posted with
-  `<!-- security-review: pass @<full head sha> -->`. Then `merge-when-green.mjs --base release/<minor> <pr>` squash-merges it.
+  `<!-- security-review: pass @<full head sha> -->`. Then `merge-when-green.mjs --base release/<minor> <pr>` squash-merges it. The script is the only way: what it refuses does not merge.
   Conflicts are resolved on the PR. Code fixes are PRs into the branch with their own review.
 - The branch watcher: from the cut until the landing, keep
   `node scripts/release/branch-watch.mjs release/<minor> --act --worktree <scratch dir>` running in
@@ -320,7 +323,7 @@ landing report and open the landing PR while the gates run on the final tip.
   `merge-when-green.mjs` holds every PR but a sync merge or a `branch-fix` one meanwhile. Start a
   fix agent once the culprit is named: it has 30 minutes from then to land a fix-forward PR
   labelled `branch-fix`, with the usual review. After that (and after any push run still going on a
-  later commit) the watcher opens the revert as a `branch-fix` PR; merge it after its local checks,
+  later commit) the watcher opens the revert as a `branch-fix` PR. Dispatch the full runs of the fix and of the revert when each opens; merge the one that is ready first,
   and the watcher reopens the original PR once the branch is green, or closes the revert if a fix
   turned it green first. It never reverts a red it cannot bound (a Windows failure the earlier
   merges never ran): it opens a `branch-fix` issue and exits 1, as at the 3-hour backstop; then ask
@@ -343,6 +346,8 @@ start --first-parent <bad> <good>`) and revert the PR that broke it with a PR in
   minor. Run the main-thread check and a short load test on the large change as soon as it works end to end, and at the latest before the review of the PR that switches it on. Order heavy jobs by priority, as the process doc's
   [section 2](../../../docs/release-process.md#2-build-the-release-branch), step 8, and
   [Heavy test jobs](../../../docs/release-process.md#heavy-test-jobs) say.
+- Start memory and the time of a usual restart: measure both halfway through the minor and again before its scope closes (section 2, step 9).
+  Over a limit, start the fix or ask the maintainer the same day.
 - Consumer tier: before release, at the last heavy run, the downstream consumer runs its own checks
   (its load test and plan-diff) against the release branch. Record the result as a ledger row; a
   break is fixed on the branch while the PR that caused it is fresh.

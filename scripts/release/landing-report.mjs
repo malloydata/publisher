@@ -45,8 +45,8 @@
 // PRs landed as a group (merge-group.mjs) have one marker for their checks, on
 // the last of them. The report shows it for each when the branch landed as it
 // says, and for the PRs a stopped group landed when the next group starts
-// straight after them (coverGroups). On a branch that takes groups, a PR whose
-// own marker names no checks and that no group covers is a gap.
+// straight after them (coverGroups). On a release branch, a PR whose own marker
+// names no checks and that no group covers is a gap.
 // Main arrives on a release branch only through a sync PR (a
 // `sync/<minor>-<main sha10>` head, markers.mjs SYNC_BRANCH, whose minor is
 // the branch's; one commit of its own, a merge whose second parent is that
@@ -113,7 +113,6 @@ import {
   releaseMinor,
   syncBranch,
 } from "./markers.mjs";
-import { GROUP_BASES } from "./merge-group.mjs";
 import { deriveChecks, gitRepo } from "./review-tier.mjs";
 import { ALL_SECURITY_PATHS } from "./security-paths.mjs";
 import { GATES } from "./statuses.mjs";
@@ -1253,7 +1252,7 @@ export function assess(data) {
     }
   }
   // Where groups land, a PR's own marker may leave its checks to a group's.
-  for (const pr of GROUP_BASES.includes(data.branch) ? prs : []) {
+  for (const pr of releaseMinor(data.branch) ? prs : []) {
     if (!pr.reviewed || pr.checks.length || pr.batch || pr.group) continue;
     gaps.push(
       `#${pr.number}: its review marker names no checks, and ${pr.groupProblem ?? "no group marker names it"}; run its checks at its merged head and post the marker with them`,
