@@ -7187,6 +7187,16 @@ export class Environment {
       return loaded;
    }
 
+   /** What the copy that serves now found of its extracts, for the one that replaces it. */
+   private differedBefore({ packageName, versionId }: Version) {
+      return this.loadedCopyOf(packageName, versionId)?.extractsThatDiffer();
+   }
+
+   /**
+    * A new copy of a package, to answer from `held`. No variable here may be the copy
+    * that it replaces: what this function still has at an `await` stays in memory with
+    * the functions that it gives the new copy, so each copy would hold the one before.
+    */
    private async packageOf(
       held: HeldVersion,
       folder: string,
@@ -7205,9 +7215,6 @@ export class Environment {
                  packageName,
                  held.row.versionId,
               );
-      const replaced = isUnversioned
-         ? this.packages.get(packageKeyOf(packageName))
-         : this.versionService?.cache.peek(packageName, held.row.versionId);
       const missingInputs = missingInputsAnswer(held);
       const loaded = await Package.ofVersion({
          environmentName: this.environmentName,
@@ -7238,7 +7245,7 @@ export class Environment {
          unreadContract: held.unreadContract,
          extracts: {
             ...this.extractEnvironment(),
-            differed: replaced?.extractsThatDiffer(),
+            differed: this.differedBefore(held.row),
          },
          origins: isUnversioned
             ? undefined

@@ -190,6 +190,15 @@ const failedIn = ({ files }: VersionFile): ToRun["leftOut"] =>
          : [],
    );
 
+/**
+ * Answers `value`, and holds nothing else. A function made in {@link HeldVersions.prepare},
+ * which a new copy keeps, would hold what was held of the version before.
+ */
+const answering =
+   <T>(value: T) =>
+   async () =>
+      value;
+
 export class HeldVersions implements VersionHolder {
    readonly #entries = new Map<string, Entry>();
    readonly #stopped = new AbortController();
@@ -419,8 +428,8 @@ export class HeldVersions implements VersionHolder {
             held: {
                ...this.#shown({ ...version, loadedAt: new Date() }),
                // The store may not have it yet.
-               contract: async () => contract,
-               storedContract: stored && (async () => stored),
+               contract: answering(contract),
+               storedContract: stored && answering(stored),
                asIfBuilt: built,
             },
             commit,
