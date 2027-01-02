@@ -127,9 +127,8 @@ async function addresses(version: string, project: Project) {
 }
 
 /**
- * Writes the copies at `at` as a build over `project` does, and answers their entries.
- * The address of a copy of another extract's copy tells no project, so each project's is a
- * generation of its own.
+ * Writes the copies at `at` as a build over `project` does, and answers their entries,
+ * each project's as a generation of its own.
  */
 async function build(at: string[], project: Project) {
    const generation = project === "p-1" ? 1 : 2;
@@ -208,6 +207,10 @@ it.each(["refuse", "follow"] as const)(
       await lead("q-1");
       await server.publish({ "m.malloy": MODEL }, { version: "2.0.0" });
       const ofQ = await addresses("2.0.0", "q-1");
+      // Both move with the project, under either mode: the copy of the copy has the
+      // address of the extract that it reads in its own.
+      expect(ofQ[0]).not.toBe(ofP[0]);
+      expect(ofQ[1]).not.toBe(ofP[1]);
       const overQ = await build(ofQ, "q-1");
       await bind("2.0.0", overQ);
       expect(await ask("2.0.0")).toEqual(rows("q-1"));

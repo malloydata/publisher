@@ -36,6 +36,29 @@ describe("an extract's physical name", () => {
       expect(name((i) => i)).toBe(extractPhysicalName(BASE));
    });
 
+   it("takes in the address of each extract it reads, in no order, and only when it reads one", () => {
+      const same = extractPhysicalName(BASE);
+      expect(name((i) => ({ ...i, upstreams: [] }))).toBe(same);
+      const up = { target: "credible.up", address: "up__x0000000000000001" };
+      const other = { target: "credible.z", address: "z__x0000000000000002" };
+      const over = name((i) => ({ ...i, upstreams: [up, other] }));
+      expect(over).not.toBe(same);
+      expect(name((i) => ({ ...i, upstreams: [other, up] }))).toBe(over);
+      expect(name((i) => ({ ...i, upstreams: [up] }))).not.toBe(over);
+      expect(
+         name((i) => ({
+            ...i,
+            upstreams: [{ ...up, address: "up__x0000000000000003" }, other],
+         })),
+      ).not.toBe(over);
+      expect(
+         name((i) => ({
+            ...i,
+            upstreams: [{ ...up, address: "up__xrefused" }, other],
+         })),
+      ).not.toBe(over);
+   });
+
    it("is a new table when the query, an ancestor, or a connection it reads changes", () => {
       const same = extractPhysicalName(BASE);
       expect(
