@@ -10,4 +10,4 @@ What a package's DuckDB may read is now settled once, so the new version reads i
 
 A top-level file or folder that is added to a package after its DuckDB connection is made, and before the first statement on it, is refused by its relative path until the next reload of the package.
 
-The first start on this release makes the file of each published version again, so it takes longer than the next ones. The saved models of its files and its stored tables stay as they are.
+The first start on this release makes the file of each published version again, so it takes longer than the next ones. The saved models of its files and its stored tables stay as they are. A version that declares an `#(extract)` needs the managed database it extracts into for this: while that database is away, the version is not loaded, where a usual restart serves it. It is tried again when the package is queried or reloaded. Have those databases reachable at that start.
