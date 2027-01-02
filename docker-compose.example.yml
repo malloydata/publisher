@@ -34,9 +34,12 @@ services:
     # For production deployments, pin a specific release rather than
     # tracking `:latest` (e.g. `ms2data/malloy-publisher:0.0.196`).
     image: ms2data/malloy-publisher:latest
+    # Published on 127.0.0.1 because neither REST nor MCP authenticates anyone
+    # by default, and whoever reaches a port can read what the models can: to
+    # serve other machines, put an authenticating gateway in front.
     ports:
-      - "4000:4000" # REST
-      - "4040:4040" # MCP
+      - "127.0.0.1:4000:4000" # REST
+      - "127.0.0.1:4040:4040" # MCP
     volumes:
       # Read only: the server only needs to read it, so bind it :ro. It must be
       # readable by uid 1000 (a 0644 file is).
@@ -52,11 +55,13 @@ services:
       # application-default credentials file is 0600 and uid 1000 cannot read
       # it; bind a copy made with `sudo install -o 1000 -g 1000 -m 0400`.
       # - ./secrets/key.json:/var/secrets/google/key.json:ro
-    # Uncomment to override defaults. See packages/server/README.docker.md
-    # for the full env-var table.
-    # environment:
-    #   PUBLISHER_LOGGING_LEVEL: info
-    #   PUBLISHER_SHUTDOWN_DRAIN_DURATION_SECONDS: "10"
+    # See packages/server/README.docker.md for the full env-var table.
+    environment:
+      # Inside the container MCP listens on loopback by default, where a
+      # published port does not reach it.
+      PUBLISHER_MCP_HOST: "0.0.0.0"
+      # PUBLISHER_LOGGING_LEVEL: info
+      # PUBLISHER_SHUTDOWN_DRAIN_DURATION_SECONDS: "10"
     restart: unless-stopped
     # The first boot clones sample packages from GitHub, which can
     # take ~30s on a slow link; `start_period` keeps the container
