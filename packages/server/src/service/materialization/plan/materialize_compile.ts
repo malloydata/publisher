@@ -18,6 +18,7 @@ import {
 import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import { storesOwnOutput } from "../domain/identity_build";
 import { errorCodeOf } from "../../../error_code";
+import { redactSecrets } from "../../../redaction";
 import type { RefusedReason } from "../domain/types";
 import {
    hiddenAccess,
@@ -1923,9 +1924,12 @@ export function compileProblemOf(
 } {
    const problems = problemsOf(failure);
    const problem = locatedProblems(problems)[0] ?? problems[0];
-   const message = (
-      typeof problem?.message === "string" ? problem.message : failure.message
-   ).split("\n")[0];
+   const message = redactSecrets(
+      (typeof problem?.message === "string"
+         ? problem.message
+         : failure.message
+      ).split("\n")[0],
+   );
    const url = problem?.at?.url;
    const line = problem?.at?.range?.start?.line;
    return {

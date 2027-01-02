@@ -22,6 +22,7 @@ import {
    recordBuildPlanComputeFailed,
 } from "../../materialization_metrics";
 import type { LoadPackageOutcome } from "../package/load/package_load_pool";
+import { redactSecrets } from "../../redaction";
 import { errMessage } from "../../utils";
 import { withheldFatalMessage } from "../../duckdb_fatal";
 import type { BuildPlanPackage } from "./domain/plan_input";
@@ -212,6 +213,20 @@ interface PlanState {
    serving: PlanRecord | null;
    /** The last derivation failed. */
    failed: boolean;
+}
+
+/** `plan` with why each source is refused redacted: a plan that was saved holds it as the compile gave it. */
+function withRefusalsRedacted<P extends BuildPlan | null>(plan: P): P {
+   if (!plan?.refusedSources) return plan;
+   return {
+      ...plan,
+      refusedSources: Object.fromEntries(
+         Object.entries(plan.refusedSources).map(([id, refused]) => [
+            id,
+            { ...refused, message: redactSecrets(refused.message) },
+         ]),
+      ),
+   };
 }
 
 export class PlanLifecycle {
@@ -649,7 +664,7 @@ export class PlanLifecycle {
       outcome: PackagePlan<PackageAnnotationFinding>,
    ): PlanRecord {
       return {
-         plan: outcome.plan,
+         plan: withRefusalsRedacted(outcome.plan),
          materializePlans: outcome.materializePlans,
          rollupsKeepingGates: new Set(outcome.rollupsKeepingGates),
          refusedRollups: outcome.refusedRollups,

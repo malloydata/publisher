@@ -100,6 +100,8 @@ import {
 } from "./stored_base_copy";
 import { modelDefOf } from "../../model/ir/compiled_model";
 import { overlayKey } from "../../core/overlay_key";
+import { redactSecrets } from "../../../redaction";
+import { errMessage } from "../../../utils";
 import type { Omission } from "../domain/omitted_sources";
 import type { RefusedReason } from "../domain/types";
 import {
@@ -229,7 +231,7 @@ async function persistedViewRefusalReason(
          : [];
    } catch (error) {
       return {
-         reason: `the view does not compile on its own (${error instanceof Error ? error.message.split("\n")[0] : String(error)})`,
+         reason: `the view does not compile on its own (${redactSecrets(errMessage(error).split("\n")[0])})`,
          refusal: "generated_build_failed",
       };
    }
@@ -470,7 +472,7 @@ async function persistedQueryRefusalReason(
       structRef = prepared.structRef;
    } catch (error) {
       return {
-         reason: `the query does not compile on its own (${error instanceof Error ? error.message.split("\n")[0] : String(error)})`,
+         reason: `the query does not compile on its own (${redactSecrets(errMessage(error).split("\n")[0])})`,
          refusal: "generated_build_failed",
       };
    }

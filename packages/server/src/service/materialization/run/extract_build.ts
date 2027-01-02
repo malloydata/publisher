@@ -72,6 +72,7 @@ import {
 } from "./run_walk";
 import type { ManifestEntry, SourceFailure } from "../domain/types";
 import { refusedInputFields } from "./build_failure_class";
+import { managedWriteConfigs } from "./managed_build";
 import type { BuildEnvironment } from "./build_upstreams";
 import {
    ExtractBuildRefusedError,
@@ -137,7 +138,10 @@ export interface ExtractBuildContext {
    owner: string;
    environment: Pick<
       BuildEnvironment,
-      "getApiConnection" | "getStorageDestination" | "getEnvironmentPath"
+      | "getApiConnection"
+      | "getStorageDestination"
+      | "listStorageDestinations"
+      | "getEnvironmentPath"
    >;
    /**
     * The schemas managed connection `connection` reads (its `main` and its
@@ -451,7 +455,7 @@ export function extractBuilder(
                : undefined,
          );
          await checkpoint?.failed();
-         const failure = extractFailureOf(order, error);
+         const failure = failureOf(planned, order, error, context);
          failures[planned.sourceEntityId] = failure;
          reportSourceFailed(
             {
@@ -699,6 +703,38 @@ function configuredConnection(
    } catch {
       return undefined;
    }
+}
+
+/** How `planned` failed, with the secrets of its connections redacted. */
+function failureOf(
+   planned: PlannedExtract,
+   order: ExtractBuildOrder,
+   error: unknown,
+   context: ExtractBuildContext,
+): SourceFailure {
+   return extractFailureOf(order, error, configsOf(planned, context));
+}
+
+/** The settings of every connection whose secrets a failure of `planned` may quote. */
+function configsOf(
+   { originConnection, connection, destination }: PlannedExtract,
+   context: ExtractBuildContext,
+): unknown[] {
+   const destinations = context.environment.listStorageDestinations?.() ?? [];
+   const configs: unknown[] = [originConnection, connection].flatMap((name) => {
+      const config = configuredConnection(context, name);
+      return config ? managedWriteConfigs(config, destinations) : [];
+   });
+   if (destination) {
+      try {
+         configs.push(
+            context.environment.getStorageDestination(destination.name),
+         );
+      } catch {
+         // Removed since the run began: what it held is not known.
+      }
+   }
+   return configs;
 }
 
 /** The query's columns as its passthrough origin describes them now. */

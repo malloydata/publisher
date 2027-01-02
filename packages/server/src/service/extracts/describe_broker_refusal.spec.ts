@@ -108,3 +108,15 @@ describe("an extract describe the session broker turns away", () => {
       ).toBe(false);
    });
 });
+
+it("keeps no credential in the finding of an origin that refuses the describe", async () => {
+   const origin = {
+      name: "dbx",
+      dialectName: "databricks",
+      runSQL: async () => {
+         throw new Error("refused at postgres://u:FAKEPW9@h/db");
+      },
+   } as unknown as Connection;
+   const { findings } = await describeExtractColumns(origin, query, { target });
+   expect(findings[0].message).toEndWith("refused at postgres://u:***@h/db");
+});

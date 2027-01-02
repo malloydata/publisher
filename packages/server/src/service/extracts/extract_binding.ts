@@ -7586,7 +7586,8 @@ export class ExtractBinder {
                ? {
                     refusal: {
                        code: refusal.code,
-                       message: refusal.message,
+                       // As a scan that was saved holds it.
+                       message: redactSecrets(refusal.message),
                        ...(refusal.why ? { why: refusal.why } : {}),
                        ...(!decided && unreadInput
                           ? { detail: `it reads ${unreadInput}` }

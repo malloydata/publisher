@@ -238,4 +238,22 @@ describe("the plan lifecycle's extract plan", () => {
          }),
       );
    });
+
+   it("keeps no credential in why a source is refused", async () => {
+      const plan = await lifecycle(
+         {},
+         {
+            sources: {},
+            refusedSources: {
+               [VIEW.sourceID]: {
+                  name: VIEW.name,
+                  message: "no such table: postgres://u:FAKEPW9@h/db",
+               } as never,
+            },
+         },
+      );
+      expect(plan.buildPlan?.refusedSources?.[VIEW.sourceID].message).toBe(
+         "no such table: postgres://u:***@h/db",
+      );
+   });
 });

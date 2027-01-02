@@ -48,7 +48,10 @@ async function allMasked(pkg: Package) {
    expect(models.find((model) => model.path === "b.malloy")!.error).toBe(
       undefined,
    );
-   for (const entities of [pkg.getEntities()!, pkg.getSurfaceEntities()]) {
+   for (const entities of [
+      pkg.getEntities()!,
+      await pkg.getSurfaceEntities(),
+   ]) {
       const failed = entities.filter((model) => model.error !== undefined);
       expect(failed.map((model) => model.modelPath)).toContain("a.malloy");
       for (const { error } of failed) isMasked(error);
