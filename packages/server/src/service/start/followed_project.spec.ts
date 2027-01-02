@@ -1150,3 +1150,37 @@ source: stored_items is items -> { group_by: id }
    },
    120_000,
 );
+
+it("calls refused only the input that a refused file alone reads, wherever the others are read now", async () => {
+   await publish(
+      {
+         "users.malloy": USERS,
+         "broken.malloy": `source: in_full is warehouse.table('r.d.users') extend { dimension: x is region }
+`,
+      },
+      (input) => {
+         if (input.handle !== "r.d.users") return input;
+         const schema = structuredClone(input.schema) as {
+            fields: { name: string }[];
+         };
+         schema.fields = schema.fields.filter(({ name }) => name !== "region");
+         return { ...input, schema } as never;
+      },
+   );
+   const told = async () =>
+      (await loaded())
+         .inputsAnswer()
+         .inputs!.map(({ handle, verdict, findings }) => [
+            handle,
+            verdict,
+            findings?.map(({ code }) => code) ?? [],
+         ]);
+   const expected = [
+      ["p.d.users", "bound", []],
+      ["r.d.users", "refused", ["load-model-refused"]],
+   ];
+   expect((await told()).sort()).toEqual(expected);
+   await edit({ project: "q" });
+   expect(await ask("users")).toMatchObject(rows(5));
+   expect((await told()).sort()).toEqual(expected);
+}, 60_000);

@@ -27,6 +27,7 @@ import {
    finishFinding,
    modelRefused,
    nothingServable,
+   readByRefusedFiles,
    inputCheckMode,
    type CheckRead,
    type FindingDraft,
@@ -2987,10 +2988,12 @@ export class Package implements LoadGatedPackage {
    private rowsByStored(permits: VersionPermits, found: LoadFinding[]) {
       const stored = this.getStoredContract()!;
       const rows = inputRowsOf(stored);
+      const lost = this.lostWithFiles();
       return stored.inputs.map((input, i) => {
          const row = rows[i]!;
+         const places = this.placesOfInput(input);
          const at = permits.withStanding(
-            this.placesOfInput(input).map((handle) => ({
+            places.map((handle) => ({
                ...row,
                handle,
                ...(row.relation !== undefined && { relation: handle }),
@@ -2998,7 +3001,7 @@ export class Package implements LoadGatedPackage {
          );
          const now = at.find(({ state }) => state === "broken") ?? at[0]!;
          const virtualName = redactSecrets(row.handle, "operator");
-         return this.toldOfInput(
+         const told = this.toldOfInput(
             { ...now, handle: row.handle },
             findingsOn(found, now).map((finding) => ({
                ...finding,
@@ -3006,6 +3009,17 @@ export class Package implements LoadGatedPackage {
             })),
             now.handle,
          );
+         const isRead = places.some((place) =>
+            lost?.read.has(inputKey(row.connectionName, place)),
+         );
+         return !lost || isRead
+            ? told
+            : {
+                 ...told,
+                 verdict: "refused" as const,
+                 reason: "refused" as const,
+                 findings: [lost.finding, ...(told.findings ?? [])],
+              };
       });
    }
 
@@ -3155,6 +3169,43 @@ export class Package implements LoadGatedPackage {
       return told.length > 0
          ? [...this.inputFindings, ...told]
          : this.inputFindings;
+   }
+
+   /**
+    * What is said of an input that is not in `read`, the inputs that the files
+    * which compiled read. Undefined when no file was refused, and when what
+    * reads an input is not known.
+    */
+   private lostWithFiles():
+      | { read: ReadonlySet<string>; finding: LoadFinding }
+      | undefined {
+      const [first] = this.refusedFiles.values();
+      const version = this.held?.version;
+      if (!first || !version) return undefined;
+      // A file whose input could not be read is not refused, and may read any.
+      const isOneUnread = version.paths.some(
+         (path) => version.errorOf(path) && !this.refusedFiles.has(path),
+      );
+      // The models read an extract's target, never what its own query reads.
+      const extracts = extractBinderOf(this.malloyConfig)
+         ? this.mz.plan.lastExtractPlan
+         : [];
+      const ofExtracts = extracts
+         ?.filter(({ modelPath }) => !this.refusedFiles.has(modelPath))
+         .map(({ inputs }) => inputs);
+      if (isOneUnread || !ofExtracts?.every((inputs) => inputs)) {
+         return undefined;
+      }
+      return {
+         read: new Set([
+            ...this.inputReads.map((r) => inputKey(r.connectionName, r.handle)),
+            ...ofExtracts.flatMap((inputs) => inputs ?? []),
+         ]),
+         finding: this.finished(
+            readByRefusedFiles([...this.refusedFiles.keys()]),
+            new Date(first.detectedAt),
+         ),
+      };
    }
 
    /** `row`, as the checks say it stands, with what they and a host's record found of it. */

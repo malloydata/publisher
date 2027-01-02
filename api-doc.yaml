@@ -2893,8 +2893,9 @@ paths:
       description: |
         One row per `{connection, handle}` the version reads (docs/inputs.md, §7): the relation
         it resolved to, why, its contract's origin, its verdict (`bound`, or `refused` when its
-        binding check fails, which refuses the sources that read it with 409 `SOURCE_REFUSED`),
-        and the binding check's findings. Empty for a version with no contract yet. Loads the
+        binding check fails, which refuses the sources that read it with 409 `SOURCE_REFUSED`, or
+        when only model files that the load refused read it, whose queries answer 409
+        `MODEL_REFUSED`), and the findings of each. Empty for a version with no contract yet. Loads the
         version when it is not loaded. It tells what the last checks found, and starts none.
         `appliedGeneration` is the generation of the binding
         record this server has applied to the version (`PUT …/inputs`), or null when none has
@@ -8227,16 +8228,22 @@ components:
           description: >-
             Why the handle is bound as it is (docs/inputs.md, §3): the runtime
             default; `refused`, bound to the refusal provider because its
-            binding check fails; `healed`, bound again after a refusal. An
-            open set.
+            binding check fails, or read only by model files that the load
+            refused; `healed`, bound again after a refusal. An open set.
         verdict:
           type: string
           enum: [bound, refused]
           description: >-
             Whether the handle is bound (its sources serve) or bound to the
             refusal provider (its sources, and what depends on them, answer
-            409 SOURCE_REFUSED). Absent where nothing is enforced: a load that
-            captured the contract, or `refuseOnDrift` off.
+            409 SOURCE_REFUSED). Refused too when no model file that compiled
+            reads it and the load refused one, unless what some file reads is
+            not known: `findings` holds one
+            `load-model-refused` that says how many it refused and names the
+            first three, and their queries answer 409 MODEL_REFUSED. That is
+            said also with `refuseOnDrift` off. Otherwise absent where nothing
+            is enforced: a load that captured the contract, or `refuseOnDrift`
+            off.
         contractOrigin:
           type: string
           enum: [declared, inferred]
@@ -8248,16 +8255,20 @@ components:
           description: >-
             What the binding check found when this load held the input to its
             contract (docs/inputs.md, §4); absent when the load checked
-            nothing (a load that captured the contract). An error refuses the
-            input (`verdict: refused`); a warning refuses nothing.
+            nothing (a load that captured the contract), unless only refused
+            model files read the input. An error refuses the input
+            (`verdict: refused`); a warning refuses nothing. For an input that
+            only refused model files read, that finding comes first.
           items:
             $ref: "#/components/schemas/LoadFinding"
         state:
           type: string
           enum: [bound, waiting, broken]
           description: >-
-            Since 0.31.0. `bound`: the last finished check found what the
-            contract says, or none is needed (a file of the package itself).
+            Since 0.31.0. How the check of the input itself ended, whatever
+            `verdict` says of the model files that read it. `bound`: the last
+            finished check found what the contract says, or none is needed (a
+            file of the package itself).
             `waiting`: no finished check counts yet, as after an edit of the
             connection. `broken`: the last finished check found something else,
             or the connection was removed or is another kind of database.
