@@ -58,10 +58,13 @@ In a fresh git worktree, `scripts/dev/worktree-bootstrap.sh` checks Bun's versio
 In Docker, with a `publisher.config.json` in the current directory (copy [`packages/server/publisher.config.example.duckdb.json`](packages/server/publisher.config.example.duckdb.json) to serve the same example packages):
 
 ```bash
-docker run -d -p 4000:4000 -p 4040:4040 \
+docker run -d -p 127.0.0.1:4000:4000 -p 127.0.0.1:4040:4040 \
+  -e PUBLISHER_MCP_HOST=0.0.0.0 \
   -v $(pwd)/publisher.config.json:/publisher/publisher.config.json:ro \
   ms2data/malloy-publisher
 ```
+
+Inside the container MCP listens on loopback by default, where a published port does not reach it, so the command sets `PUBLISHER_MCP_HOST=0.0.0.0`. The ports are published on `127.0.0.1` because neither REST nor MCP authenticates anyone by default, and whoever reaches a port can read what the models can: to serve other machines, put an authenticating gateway in front.
 
 Once it is serving, the Publisher Console is at **http://localhost:4000** and the MCP endpoint is at `http://localhost:4040/mcp`. The REST port is `--port` (env `PUBLISHER_PORT`, default 4000) and the MCP port is `--mcp-port` (env `PUBLISHER_MCP_PORT`, default 4040). The REST port binds `0.0.0.0` by default; the MCP port binds `127.0.0.1` (env `PUBLISHER_MCP_HOST`, falling back to `PUBLISHER_HOST`). Pass `--host 127.0.0.1` to keep both loopback-only, or set `PUBLISHER_MCP_HOST=0.0.0.0` to expose MCP on the network. The server is stateless and unauthenticated on both ports and can read any data the models connect to, so keep it on localhost, or put an authenticating gateway in front before exposing it further ([docs/security-posture.md](docs/security-posture.md) lists what it defends against and what it leaves to the gateway). [docs/deployment.md](docs/deployment.md) covers npx, Docker, and Compose in full.
 
