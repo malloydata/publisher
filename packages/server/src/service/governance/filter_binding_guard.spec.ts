@@ -445,3 +445,111 @@ describe("filter_binding_guard — a row filter's writer in another file's compi
       });
    });
 });
+
+describe("filter_binding_guard — an inherited where: in a generated copy of the author's file", () => {
+   const base = "file:///pkg/base.malloy";
+   const stores = "file:///pkg/stores.malloy";
+   const at = (url: string, line: number, character = 0) => ({
+      url,
+      range: {
+         start: { line, character },
+         end: { line, character: character + 5 },
+      },
+   });
+   /** A new object each time, as each compile makes its own. */
+   const term = () =>
+      ({
+         node: "filterCondition",
+         code: "region != 'west'",
+         e: { node: "field", path: ["region"] },
+         refSummary: {
+            fieldUsage: [{ path: ["region"], at: at(base, 2, 10) }],
+         },
+      }) as unknown as FilterCondition;
+   const source = (
+      name: string,
+      url: string,
+      filter: FilterCondition,
+      region: Record<string, unknown> = { type: "string" },
+   ) =>
+      ({
+         type: "table",
+         name: "t",
+         as: name,
+         dialect: "duckdb",
+         tablePath: "t",
+         connection: "duckdb",
+         fields: [{ name: "region", ...region }],
+         filterList: [filter],
+         sourceID: `${name}@${url}`,
+         location: at(url, 1),
+      }) as unknown as SourceDef;
+   const compileOf = (modelID: string, ...sources: SourceDef[]) =>
+      ({
+         modelID,
+         contents: Object.fromEntries(
+            sources.map((s) => [(s as { as?: string }).as, s]),
+         ),
+         sourceRegistry: {},
+      }) as unknown as ModelDef;
+   const written = term();
+   const author = compileOf(
+      stores,
+      source("plain", base, written),
+      source("orders", stores, written),
+   );
+   /** Proves `orders` of a file that no compile is held of, beside `files`. */
+   const prove =
+      (url: string, files: ModelDef[], region?: Record<string, unknown>) =>
+      () =>
+         assertInheritedSourceFiltersBind(
+            source("orders", url, term(), region),
+            compileOf("file:///pkg/top.malloy"),
+            {},
+            (asked) =>
+               files.find((f) => (f as { modelID?: string }).modelID === asked),
+         );
+   const copies = [
+      `${stores}.rollup-author.malloy`,
+      `${stores}.view-author.malloy`,
+      `${stores}.orders.rollup-build.malloy`,
+      `${stores}.rollup-author.malloy.orders.rollup-build.malloy`,
+   ];
+
+   for (const copy of copies) {
+      it(`is proven through the author's file: ${copy.slice(stores.length)}`, () => {
+         expect(prove(copy, [author])).not.toThrow();
+      });
+   }
+
+   it("is refused where the copy reads another field than the author's file", () => {
+      for (const copy of copies) {
+         expect(
+            prove(copy, [author], {
+               type: "string",
+               e: { node: "field", path: ["city"] },
+            }),
+         ).toThrow(/resolves to a different field/);
+      }
+   });
+
+   it("is refused where the author's file is not held, or has no such source or where:", () => {
+      const other = { ...term(), code: "region = 'x'" } as FilterCondition;
+      for (const files of [
+         [],
+         [compileOf(stores, source("plain", base, written))],
+         [compileOf(stores, source("orders", stores, other))],
+      ]) {
+         expect(prove(copies[0], files)).toThrow(
+            /declaring source could not be resolved/,
+         );
+      }
+   });
+
+   it("is refused in a generated file that holds a stored source in place of the author's", () => {
+      const stored = `${stores}.orders.rollup-stored-base.malloy`;
+      expect(prove(stored, [author])).toThrow(
+         /declaring source could not be resolved/,
+      );
+   });
+});

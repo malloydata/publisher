@@ -57,7 +57,8 @@ interface CompiledDeclaringFileVariant {
    error?: string;
    /**
     * For an error of the compile: the lines of the leg's declaration it is
-    * at, from 0. Absent when it is not in the declaration alone.
+    * at, from 0. Absent when none is in the declaration, or one is beside it
+    * in its file.
     */
    errorLines?: number[];
 }
@@ -329,7 +330,11 @@ export function lineBreaksIn(text: string): number {
    return text.split("\n").length - 1;
 }
 
-/** The lines of `text` the errors are at, or undefined when one is elsewhere. */
+/**
+ * The lines of `text` the errors are at, or undefined when there is none, or
+ * one is in the rest of its file. One in another file is left out: a file
+ * that imports this one fails with it, since a file in error gives no names.
+ */
 function linesWithin(
    text: string,
    problems: MalloyError["problems"],
@@ -338,9 +343,8 @@ function linesWithin(
    const lines: number[] = [];
    for (const { severity, at: place } of problems) {
       if (severity !== "error") continue;
-      if (!place || overlayKey(place.url) !== overlayKey(at.url)) {
-         return undefined;
-      }
+      if (!place) return undefined;
+      if (overlayKey(place.url) !== overlayKey(at.url)) continue;
       const line = place.range.start.line - at.firstLine;
       if (line < 0 || line > lineBreaksIn(text)) return undefined;
       lines.push(line);
