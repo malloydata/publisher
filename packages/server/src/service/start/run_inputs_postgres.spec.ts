@@ -264,14 +264,14 @@ describe("a run from the version file and the worker's build models", () => {
       await forRuns(pool, (ask, given) =>
          ask({
             ...given,
-            read: async (missing) => {
+            read: async (missing, stopped) => {
                if (isDead) {
                   const { workers } = pool as unknown as {
                      workers: { worker: { terminate(): unknown } }[];
                   };
                   for (const { worker } of workers) worker.terminate();
                }
-               return given.read(missing);
+               return given.read(missing, stopped);
             },
          }),
       );

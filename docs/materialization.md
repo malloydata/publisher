@@ -965,6 +965,43 @@ The answers are live's, so nothing is wrong, only slower. Each query's path repo
 its declared type and its stored type (or that the table does not hold it); a hidden column is
 named only as "a hidden column", with no types.
 
+**A number of an `inline=` join in a condition.** On Postgres, Snowflake and MySQL, an access rule,
+a `where:` and a query's own filter compare a joined number on its stored table only when the
+column's type is one of these: an integer of 32 bits or fewer, an 8-byte float, or a whole number
+declared with a precision of 15 or less (`NUMBER(15,0)`). On any other, such as a `bigint`, a
+`numeric` with decimals, a `real` or a domain, the query is answered live. The path report says
+`ROW_LEVEL_GATE` for a rule or a source's `where:`, and `COMPARISON_SEMANTICS` for the query's own.
+To answer such a condition from the table, declare the number as a dimension of the source itself
+(`dimension: tenant is accounts.tenant_id`) and compare that: it is stored as a column of its own.
+On Postgres the same holds for a query that reads such a number in any other way, as an output, a
+group or in an aggregate, and for a rollup's joined grain and a pair table: it is answered live, and
+the path report says `MISSING_FIELD`. Every other query still reads the table. A source with
+`freshness.fallback="refuse"` answers such a query live too.
+
+**A name that is declared again.** An extension, or a query, can leave out (`except:`) or rename a
+field of a materialized source and declare its name again. A stored field that reads that name, at
+any depth, has another value there, so a query that reads it is answered live, and the path report
+says `MISSING_FIELD`. The fields that do not read the name, and the new field itself, are still
+answered from the table, and so is a source where the name is only left out.
+
+A stored table, view, query or rollup whose own build would read such a field from the other
+source's table is not built (`upstream_table_unusable`, whose message names the field), nor is a
+stored table that reads that one. Each is answered live, or, with `freshness.fallback="refuse"`,
+with 409 `SOURCE_REFUSED` until the model changes. To have it built, declare the field that the
+message names again as well, in the same extension, or give the new definition a name of its own.
+
+**A sum or an average of a field that reads a join.** Where a dimension of a source with `inline=`
+reads a field of a join (`dimension: rate is carriers.rate`), Malloy takes `rate.sum()` and
+`rate.avg()` once per row of that join, and the source's table holds `rate` once per row of the
+source. So a query that has one, in a measure too, is answered live, on every database, and the path
+report names `sum(rate)` and `avg(rate)`, which count each row of the source and are answered from
+the table. A stored table, view or query whose own build would take such a sum over the source's
+table is not built (`upstream_table_unusable`). It is answered live, or, with
+`freshness.fallback="refuse"`, with 409 `SOURCE_REFUSED` until the model changes. To have it built,
+take the `inline=` off the source, or write the aggregate through the join (`carriers.rate.sum()`).
+A query that takes such a sum over a source whose own table is built is answered live with
+`freshness.fallback="refuse"` too.
+
 **Integers past 2^53.** A stored table's columns are declared to Malloy as plain numbers, which it
 reads through a JavaScript number, so 9007199254740993 would come back as 9007199254740992. A
 column whose field Malloy types as a big integer (a DuckDB `BIGINT`, `HUGEINT` or `UBIGINT`, a
@@ -976,11 +1013,18 @@ value comes back with every digit and the field keeps live's `bigint` subtype; s
 grouping, filtering and aggregating it all stay served from the table, and a `primary_key:`,
 dimension or measure over it keeps compiling. Because the cast is to exactly the stored type, no
 value is narrowed: a DuckDB `UHUGEINT` past 2^127 − 1 is read as `UHUGEINT`, and SQL Server's
-`decimal(38,0)` as itself. A `count()` or a sum of 32-bit integers is an ordinary integer live too,
+`decimal(38,0)` as itself. A sum of `BIGINT`s can be stored as a type that Malloy reads as a float:
+Postgres stores it as `numeric`, and a build into DuckLake as `DECIMAL(38,0)`. Both hold every digit,
+and since 0.33.0 both are read as a big integer: the `numeric` with a `bigint` zero added, which
+Postgres still computes as `numeric`, and the `DECIMAL(38,0)` through `HUGEINT`. Before, such a
+column was left out, as below. A `numeric` column of an inlined join is still left out. A `count()` or a sum of 32-bit integers is an ordinary integer live too,
 and is not touched. A column no cast reads exactly is left out per query: a query that reads it is
-answered live, every other query still reads the table. That is a column stored as a float, whose
-digits are already gone; a database column whose warehouse type Malloy does not read as a big
-integer, such as the `numeric` Postgres stores a sum of `BIGINT`s as; a MySQL integer column, since
+answered live, every other query still reads the table. Where the model's own text names the column,
+as a measure of an extension does, the copy does not compile without it, and the whole source is left
+out with a `served-copy-not-served` warning: it is answered live, or refused under
+`freshness.fallback="refuse"`. Left out is a column stored as a float, whose
+digits are already gone; a database column of any other warehouse type that Malloy does not read as a big
+integer; a MySQL integer column, since
 MySQL's `CAST` names no integer type; and a database column whose type its build did not record (a
 table built before this, a manifest whose producer does not record it, or an unqualified table name
 the warehouse's `information_schema` finds in more than one schema, where the build cannot tell
@@ -990,7 +1034,7 @@ serves. Either way the package reports the source as a warning with code
 `database-native-type-missing`, naming its columns and whether each is read as `INT64` or answered
 live; the next full rebuild records the types and clears it. Served never exceeds live where Malloy's dialect says live rounds: on a source whose live answer
 itself rounds such values (Postgres returns its rows through JSON), a database table reads it
-through Postgres's own `bigint` type, on live's own path ([known limitation
+as Postgres's own `bigint` or `numeric`, on live's own path ([known limitation
 12](materialization-v2-plan.md#known-limitations-to-revisit)). Snowflake's `NUMBER(p,0)` keeps every
 digit live as well as served (see "Snowflake: how live reads integers and timestamps" below).
 
@@ -1013,8 +1057,10 @@ cannot tell which it has. A plain DuckDB table keeps every digit. So:
   Such a column is left out at serve (a list or struct holding a big integer has no stored
   declaration, above), and a chained build never stacks on its table, so the rounding is never
   served; only the stored table holds it.
-- A database build on a `ducklake` connection still stores the 128-bit type, which is answered
-  live as above.
+- A column that a database build into a DuckLake catalog computes as a 128-bit integer, such as a
+  sum of `BIGINT`s, is stored as `DECIMAL(38,0)` since 0.27.0, and read back as a big integer since
+  0.33.0 (above). Only a value past 38 digits is still stored as the 128-bit type, and a table built
+  before 0.27.0 holds it until a full rebuild: those are answered live as above.
 
 **Snowflake: how live reads integers and timestamps.** Every Snowflake connection Publisher
 builds, password or key pair, reads its rows so that a live answer equals the served one:
@@ -1158,7 +1204,9 @@ measures are answered from the source's own table, when it has one, or live.
 An extract follows the same rule: one whose query reads a stored table is built over that table,
 through the serve router, and waits for it in the build graph. It has no live answer, so where a
 stored downstream answers live, an extract over a refused upstream is refused, and one no stored
-table answers fails its build ([docs/extracts.md](extracts.md#targets-and-running-them)).
+table answers fails its build ([docs/extracts.md](extracts.md#targets-and-running-them)). There is
+one exception: where the table is there and current and does not hold a field as the extract's query
+reads it live, the whole extract is built from its origin.
 
 The other direction is refused: no stored table is built over an extract's copy, so an extract's
 new generation rebuilds nothing stored. A stored source over an extract's reader is refused
@@ -2560,6 +2608,9 @@ Publisher decides what it may build, refresh and serve on a warehouse by one tab
 
 | Capability                      | `duckdb`             | `postgres`         | `standardsql` | `snowflake`      | `databricks` | `trino` | `presto` | `mysql` | `sqlserver` |
 | ------------------------------- | -------------------- | ------------------ | ------------- | ---------------- | ------------ | ------- | -------- | ------- | ----------- |
+| `answersInexactLive`            | no                   | **yes**            | no            | no               | no           | no      | no       | no      | no          |
+| `bigIntegerSumCast`             | **`HUGEINT`**        | none               | none          | none             | none         | none    | none     | none    | none        |
+| `bigIntegerSumType`             | **`DECIMAL(38,0)`**  | **`numeric`**      | none          | none             | none         | none    | none     | none    | none        |
 | `binary64Types`                 | **2 types**          | **1 type**         | none          | 6 types?         | none         | none    | none     | none    | none        |
 | `bytewiseStringCompare`         | yes?                 | yes?               | yes?          | yes?             | no           | no      | no       | no      | no          |
 | `caseBlindColumnNames`          | **yes**              | no                 | yes?          | no               | yes?         | yes?    | yes?     | yes?    | yes?        |

@@ -7,6 +7,7 @@
  * no package loaded.
  */
 
+import type { ModelDef } from "@malloydata/malloy";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { PostgresConnection } from "@malloydata/db-postgres";
 import type { SQLSourceRequest } from "@malloydata/malloy";
@@ -54,6 +55,7 @@ import {
 import { refreshStringCapabilities } from "../service/materialization/serve/source_capability";
 import type { WrittenSaves } from "../service/materialization/domain/binding";
 import { originOf } from "../service/materialization/domain/table_plans";
+import { compileURL } from "../service/core/compile_root";
 import { ModelPolicy } from "../service/model/model_policy";
 import type { Model } from "../service/package/model";
 import { contractFor } from "./contract_fixture";
@@ -308,6 +310,38 @@ export interface ServedVersion {
    lose(source: string): void;
 }
 
+const siblingsByVersion = new WeakMap<
+   MadeVersion,
+   Promise<Map<string, ModelDef>>
+>();
+
+/** What each file of `made` compiled to, by its URL: a model finds the others, as in a package. */
+function siblingsOf(
+   made: MadeVersion,
+   connections: Map<string, Database>,
+): Promise<Map<string, ModelDef>> {
+   let found = siblingsByVersion.get(made);
+   if (!found) {
+      found = (async () => {
+         const out = new Map<string, ModelDef>();
+         for (const { path: modelPath } of made.version.files) {
+            const model = await modelFromFile({
+               packageName: "pkg",
+               packagePath: made.folder,
+               modelPath,
+               connections,
+               policy: ModelPolicy.fixed({}),
+            });
+            const def = model.getModelDef();
+            if (def) out.set(compileURL(modelPath).href, def);
+         }
+         return out;
+      })();
+      siblingsByVersion.set(made, found);
+   }
+   return found;
+}
+
 /** `made`, with a table of what each query of `tables` gives bound in place of the source it names. */
 export async function servedVersion(
    made: MadeVersion,
@@ -400,6 +434,7 @@ export async function servedVersion(
       } as unknown as Parameters<typeof registerExtractRerooter>[1]);
    }
    const lost = new Set<string>();
+   const siblings = await siblingsOf(made, config);
    return {
       record,
       bound,
@@ -421,6 +456,7 @@ export async function servedVersion(
                discoveryCuration: as.curated,
                snapshot: () => snapshot,
                materializedTables: { planned, bound: snapshot.entries },
+               siblingModelDefResolver: (url) => siblings.get(url),
             }),
          });
          model.setServedCopyContext(folder, config, plan.materializePlans);

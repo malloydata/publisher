@@ -271,6 +271,9 @@ const READER_SITES: readonly string[] = [
    "controller/connection.controller.ts#ConnectionController.getConnectionSqlSource describeSelect",
    "service/connections/db_utils.ts#withRecordMembers.readFresh readTableSchemas",
    "service/connections/types/bigquery.ts#listTablesForBigQuery describeTable",
+   // A file as written, over the contract; an extract's target, which it does not hold, from its bound connection.
+   "service/extracts/extract_binding.ts#ExtractBinder.answeredFile.sql readSqlSchema",
+   "service/extracts/extract_binding.ts#ExtractBinder.answeredFile.tables readTableSchemas",
    "service/extracts/extract_binding.ts#ExtractBoundConnection.copySchema readSqlOn",
    "service/extracts/extract_binding.ts#ExtractBoundConnection.readSqlSchema readSqlOn",
    "service/extracts/extract_binding.ts#ExtractBoundConnection.readTableSchemas readTablesOn",

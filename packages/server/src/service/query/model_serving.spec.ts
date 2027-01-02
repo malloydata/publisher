@@ -7,6 +7,8 @@
  * pinned in is what flows out of the stage and nothing reads a warehouse.
  */
 
+import { contractFor } from "../../test_helpers/contract_fixture";
+import { parseContract } from "../materialization/domain/column_contract";
 import type { QueryMaterializer, VirtualMap } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
 import {
@@ -126,7 +128,13 @@ function host(
       governor,
       snapshot: () => {
          counts.snapshots++;
-         return makeSnapshot([], {});
+         const contract = parseContract(contractFor())!;
+         return makeSnapshot(
+            [],
+            {},
+            undefined,
+            new Map([["eid-orders", contract]]),
+         );
       },
       legs: () => legs,
       storedMayAnswer: async () => true,

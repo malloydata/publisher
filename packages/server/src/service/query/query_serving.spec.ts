@@ -414,7 +414,7 @@ describe("the #(rollup) rollup candidate past an entry-point gate (row 1)", () =
             await candidate?.keepsContractsFor?.({
                runnable,
                tablesRead: undefined,
-               gateTablesRead: [{ tier: "database" }],
+               gateTablesRead: [binding("rollup")],
                shapeBindings: [],
             } as never),
          ).toBe(true);
@@ -431,7 +431,7 @@ describe("the #(rollup) rollup candidate past an entry-point gate (row 1)", () =
             candidate!.keepsContractsFor!({
                runnable,
                tablesRead: undefined,
-               gateTablesRead: [{ tier: "database" }],
+               gateTablesRead: [binding("rollup")],
                shapeBindings: [],
             } as never),
          ).rejects.toThrow("its source may compare it in another way");

@@ -13,9 +13,10 @@ The pool is required: there is no in-process fallback, and
 `packageLoad.workers` must be at least 1. A pool failure rejects the load,
 which `Package.loadViaWorker` rewraps as a 503.
 
-What it does not do: hold any native connection. Connections, schema fetches
-and non-file URL reads are proxied back to the main thread, because DuckDB
-cannot be loaded into a second isolate of one process. Turning the result
+What it does not do: open a database. Connections, schema fetches, non-file URL
+reads and the check of the authors' SQL are proxied back to the main thread,
+because a load worker opens no DuckDB instance
+([`no_duckdb_here.ts`](../../duckdb/no_duckdb_here.ts)). Turning the result
 into a `Package` is [`../package.ts`](../package.ts). Nor does a load or its
 schema cache decide whether a stored table still serves a source
 ([`docs/design/bindings.md`](../../../../../../docs/design/bindings.md)).

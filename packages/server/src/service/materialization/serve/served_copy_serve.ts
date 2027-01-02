@@ -112,7 +112,12 @@ import {
    storedMalloyType,
    TIMEFRAMES,
 } from "./served_copy";
-import { savedCopyOf, servedCopyOf, type SavedServedCopy } from "./saved_copy";
+import {
+   SavedCopyMismatchError,
+   savedCopyOf,
+   servedCopyOf,
+   type SavedServedCopy,
+} from "./saved_copy";
 import { type CopyReport, reportOf, rerootedIn } from "./copy_report";
 import { failingReroots, rerootKey } from "./served_copy_containment";
 import { logger } from "../../../logger";
@@ -453,6 +458,8 @@ export class ServedCopyServe {
    private packageConfig?: ModelConnectionInput;
    /** The log says it once for the file of a version. */
    private saidEmbedsAlike = false;
+   /** Why a saved copy was not read, as last logged: each query tries it again. */
+   private saidUnread?: string;
    private materializePlans: Readonly<Record<string, MaterializePlan>> = {};
    /** A declaration's definition from the package model that holds it. */
    private declarationOf?: (sourceID: string) => unknown;
@@ -1383,6 +1390,7 @@ export class ServedCopyServe {
             const copy = servedCopyOf(save.value as SavedServedCopy, over, {
                ...lanes,
                authorModelDef: this.host.modelDef(),
+               authorIDOf: (id) => this.materializePlans[id]?.sourceID ?? id,
                over: {
                   packagePath: this.packagePath!,
                   config: servedCopyConfig(this.packageConfig!),
@@ -1394,6 +1402,11 @@ export class ServedCopyServe {
             }
             return copy;
          } catch (error) {
+            this.logCopyUnread(
+               error instanceof SavedCopyMismatchError
+                  ? error.message
+                  : errorCodeOf(error),
+            );
             // The next query reads again what could not be read.
             return {
                ...lanes,
@@ -1641,7 +1654,10 @@ export class ServedCopyServe {
          readSourceClassifications(def.fields as IrField[] | undefined),
          read.lane,
          (field, column) =>
-            bigIntegerReadOf(field, column, bigIntegerOptionsOf(def, binding)),
+            bigIntegerReadOf(field, column, {
+               ...bigIntegerOptionsOf(def, binding),
+               inRecord: true,
+            }),
          // The leaf's key check, as the build that wrote the table
          // recorded it in its contract (`pairLeafKeyChecksOf`), read only
          // while it checked the key the leaf declares now: nothing
@@ -2615,6 +2631,24 @@ export class ServedCopyServe {
          return "failed";
       }
       return { materializer, servedDef, servedRuntime };
+   }
+
+   /** Says once, for each reason, that the saved copy is not used. */
+   private logCopyUnread(reason: string): void {
+      if (this.saidUnread === reason) return;
+      this.saidUnread = reason;
+      const versionId = this.host.versionId?.();
+      logger.warn(
+         "The saved model over the stored tables could not be used; its materialized sources are not answered from their tables",
+         {
+            modelPath: this.host.modelPath(),
+            ...(this.host.packageName && {
+               packageName: this.host.packageName,
+            }),
+            ...(versionId && { versionId }),
+            reason,
+         },
+      );
    }
 
    /**

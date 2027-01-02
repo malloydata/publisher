@@ -29,8 +29,12 @@
 import { activeName } from "../model/ir/fields";
 import { exploreOf } from "../model/ir/compiled_model";
 import { getDialect } from "@malloydata/malloy";
-import { capabilitiesOf, STORAGE_DIALECT } from "./domain/dialect";
-import { identifier } from "../core/malloy_text";
+import {
+   capabilitiesOf,
+   isBinary64Type,
+   STORAGE_DIALECT,
+} from "./domain/dialect";
+import { identifier, NUMERIC_AS_BIGINT } from "../core/malloy_text";
 import { quoteIdentifier } from "../core/quoting";
 import { fromSubselect } from "./subselect";
 import type { Binding } from "./domain/binding";
@@ -499,7 +503,10 @@ export function storedColumnReadPlan(
          casts.push({ column: d.name, castTo: big.castTo, native: true });
          cast.add(d.name);
       } else {
-         refusals.push({ column: d.name, storedType: stored.type });
+         refusals.push({
+            column: d.name,
+            storedType: options.nativeTypeOf?.(d.name) ?? stored.type,
+         });
       }
    }
    return { mismatches, casts, leftOut: unservable, refusals };
@@ -803,7 +810,7 @@ export function liveKeepsBigIntegers(dialect: unknown): boolean {
 export interface BigIntegerRead {
    /** The stored column, as the schema spells it. */
    column: string;
-   /** The native type it is read as, or none: left out. */
+   /** The native type it is read as ({@link bigIntegerReadText}), or none: left out. */
    castTo?: string;
 }
 
@@ -831,8 +838,11 @@ export interface BigIntegerRead {
  *   through a cast to exactly the type its build captured from the
  *   warehouse's catalog (`nativeTypeOf`, `ManifestEntry.nativeSchema`), when
  *   Malloy types that type as a `bigint` number, so nothing is narrowed and
- *   the value keeps live's representation. A column of any other type (a
- *   `numeric`, which Malloy reads as a float), or one whose type its build
+ *   the value keeps live's representation. Two types Malloy reads as a float
+ *   hold a sum of BIGINTs with every digit, and are read as one: Postgres's
+ *   `numeric` ({@link NUMERIC_AS_BIGINT}; not in a record,
+ *   {@link BigIntegerReadOptions.inRecord}) and DuckDB's `DECIMAL(38,0)`, through
+ *   `HUGEINT`. A column of any other type, or one whose type its build
  *   did not capture, is left out, except on BigQuery, whose only integer
  *   type is INT64 ({@link exactWarehouseCast}).
  */
@@ -910,6 +920,7 @@ export function bigIntegerReadOf(
    const castTo = exactWarehouseCast(
       options.dialect,
       options.nativeTypeOf?.(column.name),
+      options.inRecord,
    );
    return { column: column.name, ...(castTo ? { castTo } : {}) };
 }
@@ -931,15 +942,22 @@ export interface BigIntegerReadOptions {
     * stored column is matched to a field by first ({@link bigIntegerReads}).
     */
    storesOutputNames?: boolean;
+   /**
+    * The column is read through a record, as an inlined join's is. A Postgres
+    * `numeric` has no read there, so it is left out, as before.
+    */
+   inRecord?: boolean;
 }
 
 /**
  * A database column's captured warehouse type, as the cast that reads it
  * exactly, when Malloy types that type as a `bigint` number (`bigint`,
- * `NUMBER(38,0)`, `decimal(38,0)`, `UHUGEINT`); undefined for any other type
- * (`numeric`, read as a float), a type the dialect's CAST does not take by
- * that name (MySQL's `bigint`), or none captured: no cast keeps both the
- * value and live's representation, so the column is left out.
+ * `NUMBER(38,0)`, `decimal(38,0)`, `UHUGEINT`), or as the one exact read of a
+ * sum of BIGINTs Malloy reads as a float (Postgres's `numeric`, DuckDB's
+ * `DECIMAL(38,0)`); undefined for any other type (`BIGNUMERIC`), a type the
+ * dialect's CAST does not take by that name (MySQL's `bigint`), or none
+ * captured: no cast keeps both the value and live's representation, so the
+ * column is left out.
  *
  * BigQuery is the one exception to "none captured": it has exactly one
  * integer type, INT64, and it is the only BigQuery type Malloy reads as a
@@ -950,6 +968,7 @@ export interface BigIntegerReadOptions {
 function exactWarehouseCast(
    dialect: unknown,
    nativeType: string | undefined,
+   inRecord = false,
 ): string | undefined {
    if (typeof dialect !== "string") return undefined;
    if (!nativeType?.trim()) {
@@ -964,6 +983,15 @@ function exactWarehouseCast(
    ) {
       return undefined;
    }
+   // A sum of BIGINTs, stored as a type Malloy reads as a float.
+   const { bigIntegerSumType, bigIntegerSumCast } = capabilitiesOf(dialect);
+   const spelled = (type: string) => type.replace(/\s+/g, "").toLowerCase();
+   if (
+      bigIntegerSumType !== undefined &&
+      spelled(nativeType) === spelled(bigIntegerSumType)
+   ) {
+      return bigIntegerSumCast ?? (inRecord ? undefined : NUMERIC_AS_BIGINT);
+   }
    try {
       return isBigIntegerField(
          getDialect(dialect).sqlTypeToMalloyType(nativeType),
@@ -972,6 +1000,73 @@ function exactWarehouseCast(
          : undefined;
    } catch {
       return undefined;
+   }
+}
+
+/**
+ * Which numbers Malloy makes doubles of on the way through a record that it writes and
+ * reads: all on Postgres, Snowflake and MySQL, where a record is JSON, and those that
+ * it types as floats on Trino and Presto, where the record names its members' types.
+ * Asked of the text that it writes, so that it follows Malloy. Not known: all.
+ */
+function doublesOfRecord(dialect: string): "none" | "floats" | "all" {
+   try {
+      const malloy = getDialect(dialect);
+      const read = (type: string) =>
+         malloy.sqlFieldReference("r", "record", "c", type);
+      if (read("number") !== read("boolean")) return "all";
+      const field = { name: "c", type: "number", numberType: "float" };
+      const written = malloy.sqlLiteralRecord({
+         node: "recordLiteral",
+         kids: { c: { node: "field", path: ["c"], sql: "c" } },
+         typeDef: { type: "record", fields: [field] },
+      } as unknown as Parameters<typeof malloy.sqlLiteralRecord>[0]);
+      return /double/i.test(written) ? "floats" : "none";
+   } catch {
+      return "all";
+   }
+}
+
+/** A whole number of at most 15 digits, by the precision that its column declares. */
+const SHORT_INTEGER =
+   /^(?:numeric|number|decimal)\s*\(\s*(?:[1-9]|1[0-5])\s*(?:,\s*0\s*)?\)$/i;
+
+/** Whether the records of `dialect` give every number exactly. */
+export const isRecordExact = (dialect: string): boolean =>
+   doublesOfRecord(dialect) === "none";
+
+/** What is no number, and is the same value when it is read through a record. */
+const HELD_IN_RECORD = new Set([
+   "string",
+   "boolean",
+   "date",
+   "timestamp",
+   "timestamptz",
+]);
+
+/**
+ * Whether a column of `nativeType` is known to be the same value when it is read through
+ * a record on `dialect`. Where a number becomes a double ({@link doublesOfRecord}) that is
+ * an integer of at most 15 digits, an 8-byte float, text, a boolean, a date and a
+ * timestamp. All else is not: a `bigint`, a decimal, a `real`, whose JSON is its shortest
+ * text, and a type that Malloy does not know, such as a domain, which can be over any of
+ * them. It goes by the type and never by a value.
+ */
+export function exactInRecord(nativeType: string, dialect: string): boolean {
+   const doubles = doublesOfRecord(dialect);
+   if (doubles === "none") return true;
+   const type = nativeType.trim();
+   if (isBinary64Type(dialect, type) || /^double( precision)?$/i.test(type)) {
+      return true;
+   }
+   if (SHORT_INTEGER.test(type)) return true;
+   try {
+      const read = getDialect(dialect).sqlTypeToMalloyType(type);
+      if (read.type !== "number") return HELD_IN_RECORD.has(read.type);
+      if (read.numberType === "integer") return true;
+      return doubles === "floats" && read.numberType === "bigint";
+   } catch {
+      return false;
    }
 }
 

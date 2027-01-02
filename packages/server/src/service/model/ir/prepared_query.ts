@@ -93,6 +93,12 @@ export function viewRunTarget(view: PreparedQueryView): string | undefined {
    return structRefName(view.structRef);
 }
 
+/** The query that the source a compiled query reads is made of. Undefined when that source is no query's. */
+export function readSourceQuery(view: PreparedQueryView): unknown {
+   const source = resolveStructRef(view.structRef, view.modelDef);
+   return (source as { query?: unknown } | undefined)?.query;
+}
+
 /**
  * `_query.givenUsage` of a prepared query: the ids of the givens the query
  * reads, through the fields and joins it uses and their defaults, and not

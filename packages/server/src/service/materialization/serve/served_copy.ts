@@ -29,6 +29,7 @@
  */
 
 import {
+   bigIntegerReadText,
    doubleQuotedString,
    identifier,
    nowComparison,
@@ -579,12 +580,12 @@ export function timeframeRestatements(
    const renames = redefined
       .map((c, i) => `    ${identifier(internal[i])} is ${identifier(c.name)}`)
       .join("\n");
-   // malloy-text: the author's own notes, then names through identifier, a cast to DATE, boolean or a native type through doubleQuotedString, and a timeframe from TIMEFRAMES
+   // malloy-text: the author's own notes, then names through identifier, a cast to DATE, boolean or a native type through bigIntegerReadText, and a timeframe from TIMEFRAMES
    const dims = redefined
       .map((c, i) => {
          const stored = identifier(internal[i]);
          const read = c.nativeCast
-            ? `${stored}::${doubleQuotedString(c.nativeCast)}`
+            ? bigIntegerReadText(stored, c.nativeCast)
             : c.castTo === "DATE"
               ? `${stored}::"DATE"`
               : c.castTo === "BOOLEAN"
@@ -1505,7 +1506,7 @@ function timeframeExpression(c: Timeframed): string {
    const stored = identifier(c.internalName);
    // A big-integer column read as its native type, which Malloy types as a
    // `bigint` number.
-   if (c.nativeCast) return `${stored}::${doubleQuotedString(c.nativeCast)}`;
+   if (c.nativeCast) return bigIntegerReadText(stored, c.nativeCast);
    const read =
       c.castTo === "date"
          ? `${stored}::"DATE"`

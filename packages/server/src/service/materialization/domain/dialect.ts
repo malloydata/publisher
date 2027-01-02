@@ -137,6 +137,20 @@ export interface Capabilities {
     */
    onlyBigIntegerType: string | undefined;
    /**
+    * The type its tables hold a sum of BIGINTs in, with every digit, where
+    * Malloy reads that type as a float (Postgres's `numeric`; in DuckLake the
+    * `DECIMAL(38,0)` a build writes for a `HUGEINT`): a column of it is read
+    * as a big integer where live's field is one. Undefined: Malloy reads the
+    * type of such a sum as a `bigint` number, or none is known.
+    */
+   bigIntegerSumType: string | undefined;
+   /**
+    * The type a {@link bigIntegerSumType} column is cast to, which holds
+    * every value of it and which Malloy reads as a `bigint` number. Undefined
+    * where no type is both (Postgres): a `bigint` zero is added instead.
+    */
+   bigIntegerSumCast: string | undefined;
+   /**
     * Table names resolve case-insensitively, quoted or not (SQL Server under
     * its default collation). Not MySQL, where it depends on the server's
     * `lower_case_table_names`, which Publisher cannot see.
@@ -276,6 +290,14 @@ export interface Capabilities {
     */
    binary64Types: readonly string[] | undefined;
    /**
+    * A query that reads a joined number which a stored table's record does not give
+    * exactly is answered live, whatever it reads it for. Postgres alone: on Snowflake a
+    * whole number is a `NUMBER(38,0)` unless its column says otherwise, so most inlined
+    * joins would leave their tables, and MySQL's are not measured. A condition is judged
+    * on no such number on any dialect (`reads/record_reads.ts`).
+    */
+   answersInexactLive: boolean;
+   /**
     * Where a database table's container (the dataset or schema a `name=`
     * places it in) is read, to refuse a table whose container does not exist
     * (`container_not_found`, run/target_container_read.ts): `dataset`, a
@@ -378,6 +400,8 @@ const NONE: DialectRow = Object.freeze({
    liveWritesFloat4Shortest: false,
    castsToIntegerType: false,
    onlyBigIntegerType: undefined,
+   bigIntegerSumType: undefined,
+   bigIntegerSumCast: undefined,
    foldsTableNameCase: false,
    decodedTablePath: false,
    utcSessions: false,
@@ -393,6 +417,7 @@ const NONE: DialectRow = Object.freeze({
    mixedBigintKeys: false,
    unprovenKeyGrouping: undefined,
    binary64Types: undefined,
+   answersInexactLive: false,
    containerCatalog: undefined,
    caseSensitiveCollationNames: false,
    readOnly: false,
@@ -419,6 +444,8 @@ export const CAPABILITIES: Record<DialectName, DialectRow> = {
       tableOwnership: true,
       nestedColumns: true,
       driverKeepsBigIntegers: true,
+      bigIntegerSumType: "DECIMAL(38,0)",
+      bigIntegerSumCast: "HUGEINT",
       castsToIntegerType: true,
       foldsTableNameCase: true,
       decodedTablePath: true,
@@ -454,11 +481,13 @@ export const CAPABILITIES: Record<DialectName, DialectRow> = {
       transactionalSwap: true,
       relationProbe: true,
       tableOwnership: true,
+      bigIntegerSumType: "numeric",
       castsToIntegerType: true,
       liveRoundsBigIntegersMeasured: true,
       liveWritesFloat4Shortest: true,
       // `format_type` spells float8 and float(25..53) so.
       binary64Types: ["DOUBLE PRECISION"],
+      answersInexactLive: true,
       // No equality operator: "could not identify an equality operator for
       // type json" (and its arrays). `jsonb` groups.
       ungroupableTypes: {

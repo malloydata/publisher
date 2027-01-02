@@ -348,12 +348,13 @@ describe("CallerRunnable and BuildRunnable minting and unwrapping", () => {
       ).toEqual([]);
    });
 
-   it("only decideBuild makes a governed build, and only compileStoredRoute asks for one", () => {
+   it("only decideBuild makes a governed build, and only compileStoredRoute and an extract's live read ask for one", () => {
       expect(callsOfMethod("decideBuild")).toEqual([
          `${GOVERNOR} QueryGovernor.governBuild`,
       ]);
       expect(callsOfMethod("governBuild")).toEqual([
          `${SERVING} ModelServing.compileStoredRoute`,
+         `${SERVING} ModelServing.liveBuildRead`,
       ]);
    });
 });

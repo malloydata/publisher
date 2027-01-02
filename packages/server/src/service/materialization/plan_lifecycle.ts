@@ -99,6 +99,8 @@ interface PlanRecord {
    refusalNotices: RefusalNotices;
    /** See PackagePlan.neverLiveUnknown. */
    neverLiveUnknown: ReadonlySet<string>;
+   /** See PackagePlan.misreading. */
+   misreading: ReadonlySet<string>;
    compilerKeys: Record<string, string>;
    annotationFindings: PackageAnnotationFinding[];
    /**
@@ -156,6 +158,7 @@ const EMPTY_RECORD: PlanRecord = {
    refusedRollups: {},
    refusalNotices: {},
    neverLiveUnknown: new Set(),
+   misreading: new Set(),
    compilerKeys: {},
    annotationFindings: [],
    databaseSourceEligibility: undefined,
@@ -304,24 +307,28 @@ export class PlanLifecycle {
       // found by its record, never by parsing a name.
       const persistedViews = this.persistedViews;
       const refusedRollups = this.refusedRollups;
+      const { misreading } = this.serving();
       const memo = this.storedUpstreamsMemo;
       if (
          memo?.planned === planned &&
          memo.buildPlan === buildPlan &&
          memo.persistedViews === persistedViews &&
-         memo.refusedRollups === refusedRollups
+         memo.refusedRollups === refusedRollups &&
+         memo.misreading === misreading
       ) {
          return memo.joined;
       }
       const joined = withStoredUpstreams(planned, buildPlan, {
          persistedViews,
          refusedRollups,
+         misreading,
       });
       this.storedUpstreamsMemo = {
          planned,
          buildPlan,
          persistedViews,
          refusedRollups,
+         misreading,
          joined,
       };
       return joined;
@@ -333,6 +340,7 @@ export class PlanLifecycle {
            buildPlan: BuildPlan | null;
            persistedViews: Record<string, PersistedViewName>;
            refusedRollups: Record<string, RefusedRollup>;
+           misreading: ReadonlySet<string>;
            joined: readonly PlannedExtract[];
         }
       | undefined;
@@ -647,6 +655,7 @@ export class PlanLifecycle {
          refusedRollups: outcome.refusedRollups,
          refusalNotices: outcome.refusalNotices,
          neverLiveUnknown: new Set(outcome.neverLiveUnknown),
+         misreading: new Set(outcome.misreading),
          compilerKeys: outcome.compilerKeys,
          annotationFindings: outcome.annotationFindings,
          databaseSourceEligibility: outcome.databaseSourceEligibility,

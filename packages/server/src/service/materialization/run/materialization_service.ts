@@ -415,8 +415,24 @@ async function storedReadFor(
          `${answered.notAnswered}: it is built over its stored upstreams' tables, never from the origin's raw rows`,
       );
    }
-   const problem = storedAnswerProblem(p, answered);
+   const problem = storedAnswerProblem(
+      answered.isLive ? { ...p, storedUpstreams: [] } : p,
+      answered,
+   );
    if (problem) throw new ExtractBuildRefusedError(problem);
+   if (answered.isLive) {
+      logger.warn(
+         "Extract is built from its origin: a stored table it reads does not hold a field as its query gives it live",
+         {
+            target: p.target,
+            queryName: p.queryName,
+            modelPath: p.modelPath,
+            skipped: answered.skipped,
+         },
+      );
+      const { sql, compiled } = answered;
+      return { sql, compiled, upstreams: [], isFromOrigin: true };
+   }
    // Each table's anchor, as the run stamps it: its build's start, or the
    // oldest table that build read; a carried or untouched table keeps
    // its own.

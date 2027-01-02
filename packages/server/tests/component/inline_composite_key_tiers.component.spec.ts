@@ -40,21 +40,25 @@ const ENV = "e1";
 const PKG = "pkg";
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 
-const SEED = (schema: string) => [
-   `CREATE TABLE ${schema}.ck_sessions AS SELECT * FROM (VALUES
+const SEED = (schema: string) => {
+   // A joined numeric is answered live on Postgres, from the table on DuckDB.
+   const cost = schema === "main" ? "DECIMAL(10,1)" : "FLOAT8";
+   return [
+      `CREATE TABLE ${schema}.ck_sessions AS SELECT * FROM (VALUES
       (1, DATE '2026-01-01', 'c1', 10), (2, DATE '2026-01-01', 'c2', 20),
       (3, DATE '2026-01-02', 'c1', 30), (4, DATE '2026-01-03', 'c9', 5)
     ) AS t(id, dt, campaign, visits)`,
-   `CREATE TABLE ${schema}.ck_spend AS SELECT * FROM (VALUES
-      (DATE '2026-01-01', 'c1', CAST(1.5 AS DECIMAL(10,1))),
-      (DATE '2026-01-01', 'c2', CAST(2.5 AS DECIMAL(10,1))),
-      (DATE '2026-01-02', 'c1', CAST(3.5 AS DECIMAL(10,1)))
+      `CREATE TABLE ${schema}.ck_spend AS SELECT * FROM (VALUES
+      (DATE '2026-01-01', 'c1', CAST(1.5 AS ${cost})),
+      (DATE '2026-01-01', 'c2', CAST(2.5 AS ${cost})),
+      (DATE '2026-01-02', 'c1', CAST(3.5 AS ${cost}))
     ) AS t(dt, campaign, cost)`,
-   `CREATE TABLE ${schema}.ck_spend_dup AS SELECT * FROM (VALUES
-      (DATE '2026-01-01', 'c1', CAST(1.5 AS DECIMAL(10,1))),
-      (DATE '2026-01-01', 'c1', CAST(1.0 AS DECIMAL(10,1)))
+      `CREATE TABLE ${schema}.ck_spend_dup AS SELECT * FROM (VALUES
+      (DATE '2026-01-01', 'c1', CAST(1.5 AS ${cost})),
+      (DATE '2026-01-01', 'c1', CAST(1.0 AS ${cost}))
     ) AS t(dt, campaign, cost)`,
-];
+   ];
+};
 
 const MODEL = (schema: string) => `##! experimental { persistence }
 source: spend is warehouse.table('${schema}.ck_spend')

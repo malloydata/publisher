@@ -90,6 +90,11 @@ type OpenedVariant = CompiledVariant & {
 export const UNREAD_DETAIL =
    "the model that reads its stored result could not be loaded; the next query tries again";
 
+/** A saved model is not of what is bound. Its message names no source, so a log may carry it. */
+export class SavedCopyMismatchError extends Error {
+   override name = "SavedCopyMismatchError";
+}
+
 /** What a saved model is opened with: the package's folder and its connections. */
 interface OpenedOver {
    packagePath: string;
@@ -145,17 +150,22 @@ export function servedCopyOf(
    {
       authorModelDef,
       over,
+      authorIDOf,
       ...lanes
    }: Pick<Compiled, "key" | "generation"> & {
       authorModelDef: unknown;
       over: OpenedOver;
+      /** The author's sourceID of the source that a plan names by `id`. */
+      authorIDOf: (id: string) => string;
    },
 ): Compiled {
    const byHandle = new Map(bindings.map((b) => [b.virtualHandle, b]));
    const bound = (handle: string): Binding => {
       const binding = byHandle.get(handle);
       if (!binding) {
-         throw new Error("A saved model reads a table that is not bound.");
+         throw new SavedCopyMismatchError(
+            "A saved model reads a table that is not bound.",
+         );
       }
       return binding;
    };
@@ -170,7 +180,12 @@ export function servedCopyOf(
       ...kept,
       ...lanes,
       over: bindings,
-      rerooted: rerooted.map(bound),
+      rerooted: readAs(
+         rerooted.map((handle) => bound(handle).virtualHandle),
+         bindings,
+         kept.builtZones,
+         authorIDOf,
+      ),
       ...(computedTables && { computedTables: renamedSet(computedTables) }),
       ...(leftOutTables && { leftOutTables: renamedSet(leftOutTables) }),
       ...(parameterized && { parameterized: renamed(parameterized) }),
@@ -187,6 +202,33 @@ export function servedCopyOf(
          ...openedModel(saved.model, over),
       }),
    };
+}
+
+/**
+ * The bindings that the copy reads: of the tables at `handles`, those of the sources in
+ * `builtZones`, which has each source that the copy reads from a table. Sources whose
+ * builds are the same SQL share a table, each bound to it under its own name, so a handle
+ * alone does not say which of them it is. Throws where the two do not agree.
+ */
+function readAs(
+   handles: readonly string[],
+   bindings: readonly Binding[],
+   builtZones: Compiled["builtZones"],
+   authorIDOf: (id: string) => string,
+): Binding[] {
+   const ofCopy = new Set(handles);
+   const read = bindings.filter(
+      ({ virtualHandle, sourceIDs = [] }) =>
+         ofCopy.has(virtualHandle) &&
+         sourceIDs.some((id) => builtZones?.has(authorIDOf(id))),
+   );
+   const found = read.map(({ virtualHandle }) => virtualHandle).sort();
+   if (found.join() !== [...handles].sort().join()) {
+      throw new SavedCopyMismatchError(
+         "A saved model and what is bound do not agree on the sources that read a table.",
+      );
+   }
+   return read;
 }
 
 /** `variant` as it is saved. */

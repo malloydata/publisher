@@ -18,6 +18,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { Model } from "./model";
 import type { Binding } from "../materialization/domain/binding";
 import { installSettings } from "../../test_helpers/settings_env";
+import { contractsOf } from "../../test_helpers/contract_fixture";
 import { ModelPolicy } from "../model/model_policy";
 import { recordModelCapabilities } from "../../test_helpers/string_capability";
 import { QueryPrivileges } from "../query/model_query_request";
@@ -57,6 +58,11 @@ const BINDING: Binding = {
    tablePath: "mz_real",
    schema: [{ name: "total", type: "BIGINT" }],
 };
+
+/** Serve `model` from `bindings`, each with the contract its build recorded. */
+function serveFrom(model: Model, bindings: Binding[]): void {
+   model.setServeBindings(bindings, contractsOf(bindings));
+}
 
 /**
  * A Model whose original source `X` yields total=0, with a real DuckDB
@@ -141,7 +147,7 @@ describe("served copy routing (end-to-end)", () => {
                givensOfGates: () => givensOfGates,
             },
          });
-         model.setServeBindings([BINDING]);
+         serveFrom(model, [BINDING]);
          expect(await runTotal(model)).toBe(total);
       }
    });
@@ -149,7 +155,7 @@ describe("served copy routing (end-to-end)", () => {
    it("mode=on + a binding routes the query to the materialized table", async () => {
       useDefaultSettings();
       const model = await buildModel();
-      model.setServeBindings([BINDING]);
+      serveFrom(model, [BINDING]);
       expect(await runTotal(model)).toBe(60);
    });
 
@@ -164,7 +170,7 @@ describe("served copy routing (end-to-end)", () => {
       const model = await buildModel();
       // A binding on a connection the model does not have — the serve-shape
       // compile throws, and the query must still succeed, served live.
-      model.setServeBindings([{ ...BINDING, connectionName: "missing_dest" }]);
+      serveFrom(model, [{ ...BINDING, connectionName: "missing_dest" }]);
       expect(await runTotal(model)).toBe(0);
    });
 
@@ -176,7 +182,7 @@ describe("served copy routing (end-to-end)", () => {
       // the whole shape model and drops serving X from its table too.
       useDefaultSettings();
       const model = await buildModel();
-      model.setServeBindings([
+      serveFrom(model, [
          BINDING,
          {
             kind: "persist",
@@ -203,7 +209,7 @@ describe("served copy routing (end-to-end)", () => {
       const model = await buildModel({
          storageSQL: 'CREATE OR REPLACE TABLE mz_real AS SELECT 60 AS "TOTAL"',
       });
-      model.setServeBindings([
+      serveFrom(model, [
          { ...BINDING, schema: [{ name: "TOTAL", type: "BIGINT" }] },
       ]);
       expect(await runTotal(model)).toBe(60);
@@ -220,7 +226,7 @@ describe("served copy routing (end-to-end)", () => {
          storageSQL:
             'CREATE OR REPLACE TABLE mz_real AS SELECT 60 AS "TOTAL" UNION ALL SELECT 7',
       });
-      model.setServeBindings([
+      serveFrom(model, [
          { ...BINDING, schema: [{ name: "TOTAL", type: "BIGINT" }] },
       ]);
       // 2 rows in the table vs the original source's 1 — so the count proves which
@@ -248,7 +254,7 @@ describe("served copy routing (end-to-end)", () => {
             "CREATE OR REPLACE TABLE mz_real AS " +
             `SELECT 60 AS "TOTAL", 'from_storage' AS "SECRET"`,
       });
-      model.setServeBindings([
+      serveFrom(model, [
          {
             ...BINDING,
             schema: [
@@ -294,7 +300,7 @@ describe("served copy routing (end-to-end)", () => {
          storageSQL:
             "CREATE OR REPLACE TABLE mz_real AS SELECT 1 AS total, 2 AS other",
       });
-      model.setServeBindings([
+      serveFrom(model, [
          {
             ...BINDING,
             schema: [
@@ -336,7 +342,7 @@ describe("served copy routing (end-to-end)", () => {
             "CREATE OR REPLACE TABLE mz_real AS " +
             "SELECT 60 AS total, 'from_storage' AS secret",
       });
-      model.setServeBindings([
+      serveFrom(model, [
          {
             ...BINDING,
             schema: [
@@ -369,7 +375,7 @@ describe("served copy bindings match on source identity", () => {
    it("routes when the binding names the model's own source", async () => {
       useDefaultSettings();
       const model = await buildModel();
-      model.setServeBindings([
+      serveFrom(model, [
          { ...BINDING, sourceIDs: [sourceIDIn("X", "m.malloy")] },
       ]);
       expect(await runTotal(model)).toBe(60);
@@ -378,7 +384,7 @@ describe("served copy bindings match on source identity", () => {
    it("serves live when the model's source of that name is another one", async () => {
       useDefaultSettings();
       const model = await buildModel();
-      model.setServeBindings([
+      serveFrom(model, [
          { ...BINDING, sourceIDs: [sourceIDIn("X", "other.malloy")] },
       ]);
       expect(await runTotal(model)).toBe(0);
@@ -387,7 +393,7 @@ describe("served copy bindings match on source identity", () => {
    it("still routes a binding with no sourceIDs, by name, as before", async () => {
       useDefaultSettings();
       const model = await buildModel();
-      model.setServeBindings([BINDING]);
+      serveFrom(model, [BINDING]);
       expect(await runTotal(model)).toBe(60);
    });
 
@@ -398,7 +404,7 @@ describe("served copy bindings match on source identity", () => {
          entry: "importer.malloy",
       });
       // An imported source keeps its declaring model's sourceID.
-      model.setServeBindings([
+      serveFrom(model, [
          { ...BINDING, sourceIDs: [sourceIDIn("X", "m.malloy")] },
       ]);
       expect(await runTotal(model)).toBe(60);
@@ -414,7 +420,7 @@ describe("served copy bindings match on source identity", () => {
          },
          entry: "other.malloy",
       });
-      model.setServeBindings([
+      serveFrom(model, [
          { ...BINDING, sourceIDs: [sourceIDIn("X", "m.malloy")] },
       ]);
       expect(await runTotal(model)).toBe(0);
@@ -433,7 +439,7 @@ source: weekly is X -> { aggregate: total is total.sum() }`,
          },
          entry: "report.malloy",
       });
-      model.setServeBindings([
+      serveFrom(model, [
          { ...BINDING, sourceIDs: [sourceIDIn("X", "m.malloy")] },
       ]);
       const res = await model.runQuery(
@@ -459,7 +465,7 @@ source: weekly is X -> { aggregate: total is total.sum() }`,
          },
          entry: "other.malloy",
       });
-      model.setServeBindings([BINDING]);
+      serveFrom(model, [BINDING]);
       expect(await runTotal(model)).toBe(0);
    });
 });

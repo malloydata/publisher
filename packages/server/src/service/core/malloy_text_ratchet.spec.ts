@@ -65,6 +65,7 @@ const QUOTING_EMITTERS = new Set([
    "quotedPath",
    "stringLiteral",
    "doubleQuotedString",
+   "bigIntegerReadText",
    "annotationValue",
    "nowComparison",
    "numberLiteral",

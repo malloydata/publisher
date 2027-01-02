@@ -31,4 +31,4 @@ Every refusal in this area names its code and, almost always, the edit that fixe
 - **A persisted view or named query over a gated source**: refused. Store a query-shaped source that declares the gate itself.
 - **A rollup over a source that sets its own `timezone:`**: refused alone (`time_zone`). Offer days in UTC (a source without the `timezone:`), or a `#(materialize)` source in that zone.
 - **A caller's time zone over a stored truncation**: a materialized table or rollup answers live by design; an extract refuses it (400 `EXTRACT_TIMEZONE_REFUSED`, `extract.md`).
-- **A 128-bit integer column in a DuckLake table** (a DuckDB sum of BIGINTs) is stored as a double, and queries on that column always answer live, exactly.
+- **A 128-bit integer in a DuckLake table that needs more than 38 digits, or that was built before 0.27.0**, is stored as a double, and a query on it answers live. A later sum of `BIGINT`s is stored exactly and answers from its table.

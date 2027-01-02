@@ -105,6 +105,7 @@ import {
 import { type KeptVerdicts, LIVE_CHECK } from "../extracts/extract_live_check";
 import type { ExtractOwnQueries } from "../extracts/own_query";
 import { OriginChecks } from "../extracts/origin_checks";
+import { ConnectionsEndedError } from "../core/unless_aborted";
 import { SAVED_TARGET_SCHEMA, savedTargetPath } from "../core/saved_target";
 import {
    plannedExtractGenerationBound,
@@ -256,10 +257,8 @@ import {
    notePackageSandboxBuilt,
    withPackageSandboxUse,
 } from "../duckdb/package_sandbox_use";
-import type { AuthorSqlInventory } from "../model/author_sql_inventory";
 import {
    authorSqlRefusals,
-   type AuthorSqlWarning,
    duckDBInstanceId,
    sandboxedDuckDBOptions,
 } from "../duckdb/duckdb_lockdown";
@@ -446,6 +445,9 @@ import {
 import { duckdbTablePathLiteral } from "../core/quoting";
 import { redactSecrets } from "../../redaction";
 import {
+   type AuthorSqlOfModels,
+   type AuthorSqlVerdict,
+   type JudgeAuthorSql,
    type ListedReport,
    type ListedVersion,
    type ListingCount,
@@ -2167,7 +2169,11 @@ export class Package implements LoadGatedPackage {
       extractTargets,
       inputs,
       dryRun = false,
-   }: VersionToList): Promise<ListedVersion> {
+      judgeAuthorSql = Package.authorSqlVerdict,
+   }: VersionToList & {
+      /** Asked of the main thread by a load worker, which opens no DuckDB. */
+      judgeAuthorSql?: JudgeAuthorSql;
+   }): Promise<ListedVersion> {
       const config = Package.toMalloyConfig(dialects);
       const { walked, ...packageMetadata } = await readPackageMetadata(
          folder,
@@ -2329,7 +2335,7 @@ export class Package implements LoadGatedPackage {
          );
       }
       await yielder.maybeYield();
-      const refusals = await pkg.loadRefusals(stored, targets);
+      const refusals = await pkg.loadRefusals(stored, targets, judgeAuthorSql);
       await yielder.maybeYield();
       const listing = await pkg.listing(modelReads, yielder);
       const readWithRules = new Set<string>();
@@ -2400,6 +2406,12 @@ export class Package implements LoadGatedPackage {
       const asked = getPackageLoadPool().listVersion(
          { packageName, signal, background },
          job,
+         (authorSql, stopped) =>
+            Package.authorSqlVerdict(
+               authorSql as AuthorSqlOfModels,
+               undefined,
+               stopped,
+            ),
       ) as Promise<ListedVersion>;
       // The pool's own failure (a worker that exited, a pool that stops) is a
       // 503 to whoever waits, and is left as it is where nobody does, so that a
@@ -2427,10 +2439,11 @@ export class Package implements LoadGatedPackage {
       }
       told.counts.forEach(recordListingCount);
       const authorSql = connections
-         ? await Package.authorSqlRefusalText(
-              (name) => connections.connections.lookupConnection(name),
-              told.authorSql,
-           )
+         ? (
+              await Package.authorSqlVerdict(told.authorSql, (name) =>
+                 connections.connections.lookupConnection(name),
+              )
+           ).refusals
          : "";
       return {
          listing,
@@ -2853,6 +2866,7 @@ export class Package implements LoadGatedPackage {
    private async loadRefusals(
       stored: VersionToList["stored"],
       extractTargets: readonly ExtractQueryTarget[],
+      judgeAuthorSql: JudgeAuthorSql,
    ): Promise<string[]> {
       const planned = stored && !("failed" in stored) ? stored : undefined;
       const { materialization, scope } = this.packageMetadata;
@@ -2876,10 +2890,7 @@ export class Package implements LoadGatedPackage {
               this.mz.nearMissLines(),
            ).split("\n");
       const ceilings = await this.prepareCeilingQueries();
-      // Held to no scope: a connection's settings say that, and permits ask for it.
-      const authorSql = await this.judgeAuthorSql(
-         async () => ({}) as Connection,
-      );
+      const authorSql = await this.judgeAuthorSql(judgeAuthorSql);
       return [
          ...authorSql.split("\n"),
          ...this.formatExtractRefined(extractTargets),
@@ -4031,7 +4042,8 @@ export class Package implements LoadGatedPackage {
     * extract over a stored source"): its query routed over the stored
     * tables `entries` name (the run's own, and those it carries or was
     * handed), the SQL of the leg that answers and the tables it reads; or
-    * why none answers. Never the origin's raw rows.
+    * why none answers. The query's own SQL, over its origin, only where a
+    * stored table does not hold a field as that gives it (`isLive`).
     */
    public async storedReadOf(
       planned: PlannedExtract,
@@ -5721,40 +5733,37 @@ export class Package implements LoadGatedPackage {
     * DuckDB connection, one line per refusal (duckdb_lockdown.ts).
     */
    public formatAuthorSqlRefusals(): Promise<string> {
-      return this.judgeAuthorSql((connectionName) =>
-         this.getMalloyConnection(connectionName),
+      return this.judgeAuthorSql((authorSql) =>
+         Package.authorSqlVerdict(authorSql, (connectionName) =>
+            this.getMalloyConnection(connectionName),
+         ),
       );
    }
 
-   /** The refusals over `connectionOf`; what it lets load with a warning it keeps. */
-   private async judgeAuthorSql(
-      connectionOf: (connectionName: string) => Promise<Connection>,
-   ): Promise<string> {
+   /** The refusals that `judge` gives; what it lets load with a warning is kept. */
+   private async judgeAuthorSql(judge: JudgeAuthorSql): Promise<string> {
       const warnings = new Map<string, ApiPackageWarning>();
       const modelPathOf = this.pathByImportUrl();
-      const refusals = await Package.authorSqlRefusalText(
-         connectionOf,
-         this.authorSqlOfModels(),
-         (modelPath, { at, code, message }) => {
-            // An imported query is named in its own file, once.
-            const written = (at && modelPathOf(at.url)) ?? modelPath;
-            const line = at && this.models.get(written)?.fileLine(at);
-            const where =
-               line === undefined ? written : `${written}, line ${line}`;
-            const text = `${where}: ${message}`;
-            warnings.set(text, {
-               model: written,
-               code,
-               severity: "warn",
-               message: text,
-            });
-         },
-      );
+      const { refusals, warned } = await judge(this.authorSqlOfModels());
+      for (const [modelPath, { at, code, message }] of warned) {
+         // An imported query is named in its own file, once.
+         const written = (at && modelPathOf(at.url)) ?? modelPath;
+         const line = at && this.models.get(written)?.fileLine(at);
+         const where =
+            line === undefined ? written : `${written}, line ${line}`;
+         const text = `${where}: ${message}`;
+         warnings.set(text, {
+            model: written,
+            code,
+            severity: "warn",
+            message: text,
+         });
+      }
       this.authorSqlWarnings = [...warnings.values()];
       return refusals;
    }
 
-   private authorSqlOfModels(): [string, AuthorSqlInventory][] {
+   private authorSqlOfModels(): AuthorSqlOfModels {
       return Array.from(this.models, ([modelPath, model]) => [
          modelPath,
          model.authorSqlInventory(),
@@ -5768,12 +5777,16 @@ export class Package implements LoadGatedPackage {
     * {@link formatAuthorSqlRefusals} over each model's author SQL inventory
     * (author_sql_inventory.ts), which the load worker reads.
     */
-   private static async authorSqlRefusalText(
-      connectionOf: (connectionName: string) => Promise<Connection>,
-      authorSql: readonly (readonly [string, AuthorSqlInventory])[],
-      warn?: (modelPath: string, warning: AuthorSqlWarning) => void,
-   ): Promise<string> {
+   private static async authorSqlVerdict(
+      authorSql: AuthorSqlOfModels,
+      // Held to no scope: a connection's settings say that, and permits ask for it.
+      connectionOf: (
+         connectionName: string,
+      ) => Promise<Connection> = async () => ({}) as Connection,
+      signal?: AbortSignal,
+   ): Promise<AuthorSqlVerdict> {
       const lines: string[] = [];
+      const warned: AuthorSqlVerdict["warned"] = [];
       // A connection the model compiled against resolves; one that no longer
       // does is held to the narrowest managed scope, failing closed.
       const schemasOf = (connectionName: string) =>
@@ -5802,12 +5815,13 @@ export class Package implements LoadGatedPackage {
                managedSchemas: schemasOf,
                extractScope,
                publisherSchemas,
-               warn: (warning) => warn?.(modelPath, warning),
+               warn: (warning) => warned.push([modelPath, warning]),
+               signal,
             })),
          );
       }
       // A definition each importer compiles is refused once.
-      return [...new Set(lines)].join("\n");
+      return { refusals: [...new Set(lines)].join("\n"), warned };
    }
 
    /** The async input of {@link formatCarriesCeilingLeaks}, prepared before a listing is judged. */
@@ -7710,6 +7724,8 @@ export class Package implements LoadGatedPackage {
       extracts?: { packageName: string; environment: ExtractEnvironment },
       /** Closes the sandbox while nothing uses it, unless this says it is needed. */
       sandboxIsNeeded?: () => boolean,
+      /** Whether the work that it is for is over: nobody would close a sandbox built after it. */
+      hasEnded?: () => boolean,
    ): MalloyConfig {
       let unbound: ((name?: string) => Promise<Connection>) | undefined;
       const binder = extracts
@@ -7797,6 +7813,7 @@ export class Package implements LoadGatedPackage {
                   // A closed sandbox (a model still holding a released package)
                   // is rebuilt, as Malloy's managed lookup did after its close.
                   if (!sandbox || isDuckDBConnectionClosed(sandbox)) {
+                     if (hasEnded?.()) throw new ConnectionsEndedError();
                      // In this package's isolation scope, by its configured path: two packages never share a sandbox, even through a symlink.
                      const built = withDuckDBIsolationScope(
                         {
@@ -7892,6 +7909,8 @@ export class Package implements LoadGatedPackage {
       /** Ask once the files are compiled. */
       queryTargets(): readonly ExtractQueryTarget[];
    }> {
+      let hasFailed = false;
+      let hasEnded = false;
       const config = Package.buildPackageMalloyConfig(
          packagePath,
          connections,
@@ -7906,6 +7925,8 @@ export class Package implements LoadGatedPackage {
                standIn: originStandIns(environment, contract),
             },
          },
+         undefined,
+         () => hasEnded,
       );
       try {
          const binder = extractBinderOf(config)!;
@@ -7944,6 +7965,7 @@ export class Package implements LoadGatedPackage {
             queryTargets: () => binder.queryTargets(),
          };
       } catch (cause) {
+         hasFailed = true;
          if (cause instanceof ExtractConnectionAwayError) throw cause;
          // The scan opens it at several places, and does not say that it did.
          for (const { name, type } of environment.connections?.() ?? []) {
@@ -7961,6 +7983,9 @@ export class Package implements LoadGatedPackage {
          }
          throw cause;
       } finally {
+         // Where one of the reads fails, the others go on, and nobody has what
+         // they find. The connections answered by one that did not are used yet.
+         hasEnded = hasFailed;
          await closeMalloyConfig(config);
       }
    }
@@ -7978,14 +8003,19 @@ export class Package implements LoadGatedPackage {
       environment: ExtractEnvironment,
       run: (config: MalloyConfig) => Promise<R>,
    ): Promise<R> {
+      let hasEnded = false;
       const config = Package.buildPackageMalloyConfig(
          packagePath,
          connections,
          { packageName, environment },
+         undefined,
+         () => hasEnded,
       );
       try {
          return await run(config);
       } finally {
+         // Work that was stopped can have reads left that wait for their turn.
+         hasEnded = true;
          await closeMalloyConfig(config);
       }
    }

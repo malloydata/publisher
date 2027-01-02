@@ -37,6 +37,7 @@ import {
 import { ManifestEntry } from "../domain/types";
 import { isGeneration } from "../domain/generation";
 import { capabilitiesOf } from "../domain/dialect";
+import { assertStatementAllowed } from "../../duckdb/duckdb_lockdown";
 import { markRule } from "../domain/watermark";
 import type {
    DatabaseBuildRequest,
@@ -138,6 +139,8 @@ export class DatabaseTier {
    async build(request: DatabaseBuildRequest): Promise<ManifestEntry> {
       await refuseGenerationNotNewer(request);
       try {
+         // The SELECT is checked as a statement of its own.
+         await assertStatementAllowed(request.connection, request.buildSQL);
          const typed = await withDuckLakeTypes(request);
          return await recordingRealColumns(
             typed,

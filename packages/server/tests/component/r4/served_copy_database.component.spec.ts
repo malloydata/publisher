@@ -115,6 +115,8 @@ source: gated is base extend {
 
 /** Portable seed SQL, DuckDB and Postgres alike, with tables in `schema`. */
 function seed(schema: string): string[] {
+   // A joined numeric is answered live on Postgres, from the table on DuckDB.
+   const miles = schema ? "40.0::float8" : "40.0";
    return [
       `CREATE TABLE ${schema}flights AS SELECT * FROM (VALUES
          (1, 'AA', 'acme', 100.0, TIMESTAMP '2026-01-03 10:00:00', DATE '2025-12-30'),
@@ -128,7 +130,7 @@ function seed(schema: string): string[] {
          ('AA', 'American'), ('UA', 'United'), ('DL', 'Delta')
        ) AS t(code, nickname)`,
       `CREATE TABLE ${schema}segs AS SELECT * FROM (VALUES
-         (1, 1, 40.0), (2, 1, 60.0), (3, 2, 900.0), (4, 3, 300.0),
+         (1, 1, ${miles}), (2, 1, 60.0), (3, 2, 900.0), (4, 3, 300.0),
          (5, 3, 350.0), (6, 5, 300.0), (7, 99, 10.0)
        ) AS t(seg_id, flight_id, miles)`,
    ];

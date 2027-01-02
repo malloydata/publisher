@@ -38,6 +38,8 @@ export interface VariantSkipExplanation {
     * compares, and why ({@link ComparisonDecline}), when its probe said.
     */
    comparison?: ComparisonDecline;
+   /** The leg's tables could answer, and hold a field that the query reads as live does not give it. */
+   differsFromLive?: true;
 }
 
 type SkipReason = components["schemas"]["SkipReason"];
@@ -268,6 +270,8 @@ export class LegDecline extends Error {
    readonly tableIds?: readonly string[];
    /** See {@link VariantSkipExplanation.comparison}. */
    readonly comparison?: ComparisonDecline;
+   /** See {@link VariantSkipExplanation.differsFromLive}. */
+   readonly differsFromLive?: true;
 
    constructor(
       readonly code: LegDeclineCode,
@@ -280,6 +284,7 @@ export class LegDecline extends Error {
          members?: ReadonlyMap<string, LegDecline>;
          tableIds?: readonly string[];
          comparison?: ComparisonDecline;
+         differsFromLive?: true;
       } = {},
    ) {
       super(options.message ?? callerDetail ?? code);
@@ -290,6 +295,7 @@ export class LegDecline extends Error {
          this.tableIds = options.tableIds;
       }
       if (options.comparison) this.comparison = options.comparison;
+      if (options.differsFromLive) this.differsFromLive = true;
       this.reason = DECLINES[code].reason;
       this.shapeCheck = options.shapeCheck ?? false;
    }
@@ -336,6 +342,9 @@ export function withMemberDeclines(
       message: summary.message,
       members,
       ...(summary.comparison ? { comparison: summary.comparison } : {}),
+      ...([summary, ...members.values()].some((m) => m.differsFromLive)
+         ? { differsFromLive: true as const }
+         : {}),
    });
 }
 
@@ -347,6 +356,7 @@ export function explanationOfDecline(
       code: d.code,
       ...(d.callerDetail ? { callerDetail: d.callerDetail } : {}),
       ...(d.comparison ? { comparison: d.comparison } : {}),
+      ...(d.differsFromLive ? { differsFromLive: true as const } : {}),
       ...(d.tableIds ? { tableIds: d.tableIds } : {}),
    });
    return {

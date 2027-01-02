@@ -11,6 +11,7 @@
  *   first): a leg past an entry-point gate, and the tables it may read there;
  * - exactness: a column the gates or a row scope read, stored inexactly
  *   ({@link gateColumnsExact});
+ * - a number of an inlined join's record that is not known to be exact there;
  * - collation: the stored-side probe's answers;
  * - row scope: an ungated `where:` re-applied to a stored table is held to
  *   the exactness and comparison rules too;
@@ -155,6 +156,20 @@ export interface ReadFacts {
    readonly queryFilters?: QueryFilterFacts;
    /** The query's result over stored tables; absent, it is not judged. */
    readonly resultOrder?: ResultOrderFacts;
+   /**
+    * The conditions that read a number of an inlined join's record which the record
+    * does not give exactly (`reads/record_reads.ts`). Absent: none does.
+    */
+   readonly inexactMembers?: {
+      readonly gate: boolean;
+      readonly scope: boolean;
+      readonly query: boolean;
+      readonly output: boolean;
+      /** A stored field that it reads is over a name that is declared again. */
+      readonly redeclared: boolean;
+      /** It sums a stored column once per row of a join. */
+      readonly byJoin?: boolean;
+   };
    /** The stored-side probes' answers, by comparison, as far as they were asked. */
    readonly probes?: Partial<Record<Comparison, ProbeAnswer>>;
    /**
@@ -185,7 +200,13 @@ export type AdmissionDecline =
    /** The caller's own filters compare a string a stored table does not compare as live. */
    | "query_filter_comparison"
    /** The result orders or groups by a string a stored table does not compare as live. */
-   | "result_order_comparison";
+   | "result_order_comparison"
+   /** The query reads a joined number that a stored table does not read back exactly. */
+   | "joined_number_inexact"
+   /** A field that a stored table answers reads a name that is declared again where the query reads it. */
+   | "field_redeclared"
+   /** The query sums a stored column once per row of a join, which the table does not tell apart. */
+   | "summed_by_join";
 
 export type AdmissionVerdict =
    | { readonly admit: true; readonly pastEntryPointGate: boolean }
@@ -196,6 +217,8 @@ export type AdmissionVerdict =
         readonly detail: string;
         /** A comparison decline's structured account, from its probe. */
         readonly comparison?: ComparisonDecline;
+        /** A table holds a field that the query reads as live does not give it. */
+        readonly differsFromLive?: true;
      }
    | { readonly admit: "needs_probe"; readonly probe: ProbeRequest };
 
@@ -264,6 +287,17 @@ const decline = (
    reason,
    detail,
    ...(comparison ? { comparison } : {}),
+});
+
+/** A decline over a field that a table holds as live does not give it. */
+const differs = (
+   reason: AdmissionDecline,
+   detail: string,
+): AdmissionVerdict => ({
+   admit: false,
+   reason,
+   detail,
+   differsFromLive: true,
 });
 
 const needs = (probe: ProbeRequest): AdmissionVerdict => ({
@@ -392,6 +426,40 @@ export function admitRead(
       return decline(
          "as_of_build_access",
          "the query carries a gate or reads a given, and reads a table stored as of its build",
+      );
+   }
+   const { inexactMembers } = facts;
+   if (inexactMembers?.redeclared) {
+      return differs(
+         "field_redeclared",
+         "the query reads a stored field over a name that is declared again",
+      );
+   }
+   if (inexactMembers?.byJoin) {
+      return differs(
+         "summed_by_join",
+         "the query sums a stored column once per row of the join it comes from",
+      );
+   }
+   if (facts.pastEntryPointGate && inexactMembers?.gate) {
+      return decline("row_level_gate", "the answer does not keep the gates");
+   }
+   if (inexactMembers?.scope) {
+      return differs(
+         "row_scope_inexact",
+         "the query's source scopes its rows by a number that its stored table's record does not give exactly",
+      );
+   }
+   if (inexactMembers?.query) {
+      return differs(
+         "query_filter_comparison",
+         "the query compares a number that its stored table's record does not give exactly",
+      );
+   }
+   if (inexactMembers?.output) {
+      return differs(
+         "joined_number_inexact",
+         "the query reads a number that its stored table's record does not give exactly",
       );
    }
    const scope = rowScopeVerdict(leg, tables, facts);

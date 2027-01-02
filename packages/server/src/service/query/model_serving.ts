@@ -74,6 +74,7 @@ import {
 } from "../../materialization_metrics";
 import { trace } from "@opentelemetry/api";
 import {
+   type ConsideredVariant,
    recordRouteDenied,
    recordVariantRouting,
    routeQuery,
@@ -561,6 +562,8 @@ export interface ModelServingHost {
    modelDef(): ModelDef | undefined;
    /** The version's facts of the model, for a query compiled against it; undefined for any other. */
    factsFor(runnable: QueryMaterializer): ModelFacts | undefined;
+   /** The model that the package compiled for the file at `url`. */
+   siblingModelDef?(url: string): unknown;
    /** Whether a stored table of `snapshot` may answer, for the access rules on the query. */
    storedMayAnswer(
       runnable: QueryMaterializer,
@@ -821,6 +824,21 @@ function countedQueryTarget(
       );
       throw error;
    }
+}
+
+/**
+ * Each leg that could apply and did not answer, with each code that it, or a table it
+ * tried, was skipped by: `served: served_copy_stale`. It names no table.
+ */
+function legsSkipped(considered: readonly ConsideredVariant[]): string[] {
+   return considered
+      .filter((c) => c.reason !== "not_applicable")
+      .map((c) => {
+         const codes = [c, ...Object.values(c.members ?? {})].map(
+            ({ code }) => code ?? c.reason ?? "skipped",
+         );
+         return `${c.kind}: ${[...new Set(codes)].join(", ")}`;
+      });
 }
 
 export class ModelServing {
@@ -2017,6 +2035,7 @@ export class ModelServing {
                givens: prepared.surfaceGivens,
                authorRunnable: runnable,
                kept: this.host.factsFor(runnable),
+               siblingModelDef: this.host.siblingModelDef,
             },
             pinned,
             { modelPath: this.host.modelPath },
@@ -2061,7 +2080,8 @@ export class ModelServing {
     * limit, and the stored tables that answer reads, by content
     * address. When no leg answers, why each was skipped. A build that reads
     * stored tables in a query's place (an extract over a stored source)
-    * builds from this SQL, so it never reads the origin's raw rows.
+    * builds from this SQL. It is live's SQL only where such a table does not
+    * hold a field as live gives it ({@link liveBuildRead}).
     */
    async compileStoredRoute(
       queryString: string,
@@ -2074,6 +2094,10 @@ export class ModelServing {
            columns: string[];
            reads: ReadonlySet<string>;
            compiled: Awaited<ReturnType<typeof compiledQueryOf>>;
+           /** The SQL is live's: a stored table holds a field that the query reads as live does not give it. */
+           isLive?: true;
+           /** With `isLive`: {@link legsSkipped}, for the log. */
+           skipped?: string[];
         }
       | {
            notAnswered: string;
@@ -2095,6 +2119,7 @@ export class ModelServing {
                givens: undefined,
                authorRunnable,
                kept: this.host.factsFor(authorRunnable),
+               siblingModelDef: this.host.siblingModelDef,
             },
             pinned,
             { modelPath: this.host.modelPath },
@@ -2106,6 +2131,15 @@ export class ModelServing {
          { recordMetrics: false, timed: false },
       );
       const answer = answerOf(route);
+      if (
+         answer.leg === "live" &&
+         answer.considered.some((c) => c.differsFromLive)
+      ) {
+         const read = await this.liveBuildRead(authorRunnable);
+         return "isLive" in read
+            ? { ...read, skipped: legsSkipped(answer.considered) }
+            : read;
+      }
       if (answer.leg === "live") {
          const skipped = answer.considered
             .filter((c) => c.reason !== "not_applicable")
@@ -2161,6 +2195,40 @@ export class ModelServing {
          columns: compiled.resultExplore.allFields.map((f) => f.name),
          reads,
          compiled: await compiledQueryOf(answer.answer.runnable),
+      };
+   }
+
+   /**
+    * What a build reads where a stored table does not hold a field as `live` gives it: that
+    * query's own SQL, over its origin alone, with each condition that it has.
+    */
+   private async liveBuildRead(live: QueryMaterializer) {
+      let governed: BuildRunnable<QueryMaterializer>;
+      try {
+         governed = await this.host.governor.governBuild({
+            runnable: live,
+            live,
+         });
+      } catch (error) {
+         if (error instanceof BuildQueryCallerDependentError) {
+            return {
+               notAnswered: error.message,
+               code: EXTRACT_GATE_REFUSAL,
+            } as const;
+         }
+         throw error;
+      }
+      const compiled = await buildPrepared(governed, {
+         buildManifest: { entries: {}, strict: false },
+         defaultRowLimit: undefined,
+      });
+      return {
+         sql: compiled.sql,
+         connectionName: compiled.connectionName,
+         columns: compiled.resultExplore.allFields.map((f) => f.name),
+         reads: new Set<string>(),
+         compiled: await compiledQueryOf(live),
+         isLive: true as const,
       };
    }
 

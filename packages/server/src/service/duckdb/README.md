@@ -20,8 +20,8 @@ patches defined here. It is not the catalog store's DuckDB driver, which is
 
 **Public files:** `duckdb_file_names.ts`, `duckdb_instance_sharing.ts`,
 `duckdb_lockdown.ts`, `duckdb_old_sql_forms.ts`, `duckdb_schema_names.ts`,
-`duckdb_session_setup.ts`, `duckdb_star_pattern.ts`, `duckdb_type_names.ts` and
-`idle_instance.ts`.
+`duckdb_session_setup.ts`, `duckdb_star_pattern.ts`, `duckdb_type_names.ts`,
+`idle_instance.ts` and `no_duckdb_here.ts`.
 
 Other files are imported from outside only on allowlisted edges.
 

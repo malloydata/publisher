@@ -47,6 +47,7 @@ import { canonicalJson } from "../address/digest";
 import { underBigQueryProject } from "../connections/connection_type";
 import { within } from "../core/deadline";
 import { savedTargetPath } from "../core/saved_target";
+import { ConnectionsEndedError } from "../core/unless_aborted";
 import {
    copiedTargetSchema,
    predictedTargetSchema,
@@ -526,7 +527,11 @@ export class Capture {
          connection = await this.#lookup(input.connection);
       } catch (error) {
          const read = this.#unread(input, messageOf(error));
-         if (!this.#notOpened.has(input.connection)) {
+         // One that a stopped load left says nothing of the connection.
+         if (
+            !(error instanceof ConnectionsEndedError) &&
+            !this.#notOpened.has(input.connection)
+         ) {
             this.#notOpened.add(input.connection);
             logger.warn("A connection that a package reads cannot be opened", {
                connectionName: input.connection,

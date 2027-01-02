@@ -4,9 +4,12 @@
 import { queryTimezoneOf } from "../model/ir/compiled_model";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { NUMERIC_AS_BIGINT } from "../core/malloy_text";
 import {
+   bigIntegerReadOf,
    bigIntegerReads,
    ducklakeStoresAsDouble,
+   exactInRecord,
    holdsZonedTimestamp,
    isZonedTimestamp,
    castToDeclaredTypes,
@@ -386,12 +389,40 @@ describe("bigIntegerReads (known limitation 12)", () => {
       }
    });
 
+   // Both were left out until #3575: Malloy reads each as a float, and a cast
+   // to BIGINT fails past 2^63 (review of #1714). Neither read narrows: on
+   // Postgres `numeric + bigint` is `numeric`, and HUGEINT holds every
+   // DECIMAL(38,0).
+   it("reads a sum of BIGINTs exactly from the type each warehouse stores it as", () => {
+      expect(database("postgres", "numeric")).toEqual([
+         { column: "id", castTo: NUMERIC_AS_BIGINT },
+      ]);
+      expect(database("duckdb", "DECIMAL(38,0)")).toEqual([
+         { column: "id", castTo: "HUGEINT" },
+      ]);
+      expect(database("duckdb", "DECIMAL(38, 0)")).toEqual([
+         { column: "id", castTo: "HUGEINT" },
+      ]);
+   });
+
+   it("leaves a Postgres numeric out of an inlined join's record", () => {
+      const inRecord = (dialect: string, nativeType: string) =>
+         bigIntegerReadOf(
+            big,
+            { name: "id", type: "DOUBLE" },
+            { dialect, nativeTypeOf: () => nativeType, inRecord: true },
+         );
+      expect(inRecord("postgres", "numeric")).toEqual({ column: "id" });
+      expect(inRecord("duckdb", "DECIMAL(38,0)")).toEqual({
+         column: "id",
+         castTo: "HUGEINT",
+      });
+   });
+
    it("leaves a database column out when no cast is exact in live's representation", () => {
-      // Postgres stores a sum of BIGINTs as `numeric`, which can hold values
-      // past 2^63 (a cast back to BIGINT failed) and which Malloy reads as a
-      // float (a cast to it changes the representation): answered live.
-      expect(database("postgres", "numeric")).toEqual([{ column: "id" }]);
-      expect(database("duckdb", "DECIMAL(38,0)")).toEqual([{ column: "id" }]);
+      // A type with a scale is not the one a build gives a sum of BIGINTs.
+      expect(database("postgres", "numeric(38,2)")).toEqual([{ column: "id" }]);
+      expect(database("duckdb", "DECIMAL(38,2)")).toEqual([{ column: "id" }]);
       expect(database("standardsql", "BIGNUMERIC")).toEqual([{ column: "id" }]);
       // MySQL's CAST takes no integer type by name (only SIGNED or
       // UNSIGNED, which Malloy does not read as a number): a cast to the
@@ -590,4 +621,51 @@ describe("isZonedTimestamp", () => {
          expect(isZonedTimestamp(type)).toBe(false);
       }
    });
+});
+
+describe("exactInRecord", () => {
+   const exact: Record<string, string[]> = {
+      postgres: [
+         ...["integer", "smallint", "double precision"],
+         ...["numeric(15,0)", "NUMERIC(9, 0)", "text", "boolean", "date"],
+         ...["character varying(20)", "integer[]", "text[]"],
+         ...["timestamp without time zone", "timestamp with time zone"],
+      ],
+      snowflake: [...["NUMBER(15,0)", "NUMBER(9)", "FLOAT", "DOUBLE", "TEXT"]],
+      mysql: ["int", "smallint", "double", "decimal(15,0)", "varchar(20)"],
+      trino: ["integer", "bigint", "double", "varchar"],
+      standardsql: ["INT64", "NUMERIC", "BIGNUMERIC", "FLOAT64"],
+      duckdb: ["BIGINT", "HUGEINT", "DECIMAL(38,4)", "REAL"],
+      databricks: ["bigint", "decimal(38,4)", "float"],
+   };
+   const inexact: Record<string, string[]> = {
+      postgres: [
+         ...["bigint", "numeric", "numeric(16,0)", "numeric(30,0)"],
+         ...["numeric(20,4)", "numeric(9,2)", "real", "bigint[]"],
+         // A domain, and what else Malloy does not know.
+         ...["app.tenant", "uuid", "jsonb", ""],
+      ],
+      snowflake: ["NUMBER(38,0)", "NUMBER(16,0)", "NUMBER(9,2)", "NUMBER"],
+      mysql: [
+         "bigint",
+         "decimal(16,0)",
+         "decimal(9,2)",
+         "numeric(20,0)",
+         "float",
+      ],
+      trino: ["decimal(20,4)"],
+      unknown_dialect: ["integer"],
+   };
+   for (const [types, expected] of [
+      [exact, true],
+      [inexact, false],
+   ] as const) {
+      for (const [dialect, names] of Object.entries(types)) {
+         for (const type of names) {
+            it(`${type} on ${dialect}: ${expected}`, () => {
+               expect(exactInRecord(type, dialect)).toBe(expected);
+            });
+         }
+      }
+   }
 });

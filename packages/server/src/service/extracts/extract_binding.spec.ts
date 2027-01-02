@@ -56,6 +56,8 @@ import { parse as parseYaml } from "yaml";
 import { logger } from "../../logger";
 import { classifyToolError } from "../../mcp/handler_utils";
 import { classificationFindingsBySource } from "../governance/classification_findings";
+import { summarizeQueryAccess } from "../governance/access_record";
+import { modelDefOfModel } from "../model/ir/compiled_model";
 import { isTransientDatabaseError } from "../../transient_database_errors";
 import { createModelRuntime } from "../model/model_runtime";
 import { describeExtractColumns } from "./describe_extract";
@@ -6324,6 +6326,348 @@ source: over(who::string is 'Other') is s extend {}
          ]);
       }
    }, 60_000);
+
+   describe("keeps what its query says of its outputs' classes", () => {
+      const CLASSED = `source: d is pg.table('main.src_orders') extend {
+  #(classification) "pii"
+  #(doc) "Who ordered"
+  # label="Buyer"
+  dimension: who is name
+  #(classification) "none"
+  dimension: no is id
+  measure: n is count()
+  #(extract) into="credible.v"
+  view: w is { group_by: who, no, up is upper(who); aggregate: n }
+}
+`;
+      const ON_NO = (name: string, base: string) =>
+         JOINED(name, base).replace("on id", "on no");
+      const SHORT = "{ group_by: who, no, up is upper(who); aggregate: n }";
+      const LONG = `{${"\n".repeat(20)} group_by: who, no, up is upper(who); aggregate: n }`;
+      /** The model that serves `files`, each extract read from its copy. */
+      const served = async (files: Record<string, string>) => {
+         const { binder, scan, refusals } = await loadOf(files);
+         expect(Object.values(await refusals()).filter(Boolean)).toEqual([]);
+         const texts = new Map(Object.entries(files));
+         for (const file of await binder.rerootedFiles(scan)) {
+            texts.set(file.modelPath, file.source);
+         }
+         const runtime = new Runtime({
+            urlReader: {
+               readURL: async (url: URL) =>
+                  texts.get(path.basename(url.pathname)) ?? "",
+            },
+            connections: binder.connectionsFor(scan),
+         });
+         const of = (modelPath: string) =>
+            runtime.loadModel(new URL(testFileURL(modelPath)));
+         const defOf = async (modelPath: string) =>
+            modelDefOfModel(await of(modelPath).getModel());
+         return {
+            text: (modelPath: string) => texts.get(modelPath)!,
+            findings: async (modelPath: string, source: string) =>
+               classificationFindingsBySource(
+                  modelPath,
+                  await defOf(modelPath),
+               ).get(source)!,
+            /** What the access record of `query` says that it reads, as `path: classes`. */
+            reads: async (modelPath: string, query: string) => {
+               const { fieldsRead, fieldsReadComplete } =
+                  await summarizeQueryAccess({
+                     runnable: of(modelPath).loadQuery(query),
+                     modelDef: await defOf(modelPath),
+                     enforced: undefined,
+                     apiSources: undefined,
+                     modelGivens: undefined,
+                     source: undefined,
+                     givens: undefined,
+                     bypassAuthorize: false,
+                     grafts: [],
+                     rowCount: 0,
+                  });
+               expect(fieldsReadComplete).toBe(true);
+               return fieldsRead
+                  .map(({ path: read, classifications, dropped }) =>
+                     [
+                        `${read}:`,
+                        ...classifications,
+                        ...(dropped ?? []).map((d) => `not ${d}`),
+                     ].join(" "),
+                  )
+                  .sort();
+            },
+         };
+      };
+      const KEPT = ["n:", "no: none", "up: pii", "who: pii"];
+      const shapes: [string, (kind: string, body: string) => string][] = [
+         ["alone", (kind, body) => COPY("t", `d -> ${body}`, kind)],
+         [
+            "beside such a join",
+            (kind, body) =>
+               COPY("t", `d -> ${body}`, kind) +
+               COPY("x", "d -> { select: no }") +
+               ON_NO("e", "x"),
+         ],
+         [
+            "copying another, beside a join on that one",
+            (kind, body) =>
+               COPY("x", `d -> ${LONG}`) +
+               `source: y is x extend { measure: n_all is count() }\n` +
+               ON_NO("e", "x") +
+               COPY(
+                  "t",
+                  `y -> ${body.replace("up is upper(who); aggregate: n", "up, n")}`,
+                  kind,
+               ),
+         ],
+         [
+            "copying another, beside a join on itself",
+            (kind, body) =>
+               COPY("x", `d -> ${SHORT}`) +
+               COPY(
+                  "t",
+                  `x -> ${body.replace("up is upper(who); aggregate: n", "up, n")}`,
+                  kind,
+               ) +
+               (kind === "source" ? ON_NO("e", "t") : ""),
+         ],
+      ];
+      for (const [shape, files] of shapes) {
+         for (const kind of ["source", "query"]) {
+            for (const [lines, body] of [
+               ["a line for each note", LONG],
+               ["one line", SHORT],
+            ]) {
+               it(`of a ${kind}, ${shape}, written on ${lines}`, async () => {
+                  const model = await served({
+                     "m.malloy": CLASSED + files(kind, body),
+                  });
+                  expect(
+                     await model.reads(
+                        "m.malloy",
+                        kind === "source"
+                           ? "run: t -> { select: who, no, up, n }"
+                           : "run: t",
+                     ),
+                  ).toEqual(KEPT);
+                  const at = model
+                     .text("m.malloy")
+                     .indexOf("credible.table('t')");
+                  const text = model.text("m.malloy").slice(at).split("}")[0];
+                  for (const note of [
+                     '# label="Buyer"',
+                     '#(doc) "Who ordered"',
+                  ]) {
+                     expect([note, text.includes(note)]).toEqual([
+                        note,
+                        body === LONG,
+                     ]);
+                  }
+               });
+            }
+         }
+      }
+
+      for (const [shape, more] of [
+         ["alone", ""],
+         ["called in its file", "source: c is d -> w extend {}\n"],
+         ["beside a join on it", ON_NO("e", "d -> w")],
+         [
+            "beside a join on another",
+            COPY("x", "d -> { select: no }") + ON_NO("e", "x"),
+         ],
+      ]) {
+         it(`of a view, ${shape}`, async () => {
+            const model = await served({ "m.malloy": CLASSED + more });
+            expect(
+               await model.reads(
+                  "m.malloy",
+                  "run: __publisher_extract__credible__v",
+               ),
+            ).toEqual(KEPT);
+            expect(
+               model
+                  .text("m.malloy")
+                  .split("__publisher_extract__credible__v is ")[1]
+                  .includes('# label="Buyer"'),
+            ).toBe(!more.includes("d -> w"));
+         });
+      }
+
+      for (const [what, joined, body] of [
+         ["alone", "", LONG],
+         ["alone, on one line", "", SHORT],
+         ["beside such a join", ON_NO("e", "t"), LONG],
+         ["beside such a join, on one line", ON_NO("e", "t"), SHORT],
+      ]) {
+         it(`for the checks of a source over it, ${what}`, async () => {
+            const over = (name: string, from: string) =>
+               `#(carries) ["none"]\nsource: ${name} is t -> {\n group_by:\n #(classification) "none"\n out is ${from}\n}\n`;
+            const model = await served({
+               "m.malloy": CLASSED + COPY("t", `d -> ${body}`) + joined,
+               "o.malloy": `import "m.malloy"\n${over("same", "who")}${over("made", "length(who)")}${over("inferred", "up")}${over("fine", "no")}`,
+            });
+            const findings = async (name: string) =>
+               model.findings("o.malloy", name);
+            expect((await findings("same")).leaks).toEqual([
+               expect.stringContaining("over a plain copy of who (pii)"),
+            ]);
+            expect((await findings("inferred")).leaks).toEqual([
+               expect.stringContaining("over a plain copy of up (pii)"),
+            ]);
+            expect((await findings("made")).leaks).toEqual([]);
+            expect((await findings("fine")).leaks).toEqual([]);
+            expect(
+               await model.reads("o.malloy", "run: made -> { select: out }"),
+            ).toEqual(["out: none not pii", "who: pii"]);
+         });
+      }
+
+      const FILTERED = {
+         "a where:": "d -> { where: who != 'x'; group_by: no }",
+         "a having:": "d -> { group_by: no; having: max(who) != 'x' }",
+         "a filter in an earlier stage":
+            "d -> { where: who != 'x'; group_by: no, n is 1 } -> { group_by: no }",
+         "a filter in a later stage":
+            "d -> { group_by: no, who } -> { where: who != 'x'; group_by: no }",
+         "a filter through a join":
+            "d extend { join_one: o is d on no = o.no } -> { where: o.who != 'x'; group_by: no }",
+      };
+      for (const [what, query] of Object.entries(FILTERED)) {
+         for (const pad of ["", "\n".repeat(20)]) {
+            it(`of ${what}, in every later stage, as live does, on ${pad ? "many lines" : "one line"}`, async () => {
+               const body = query.replace(/ }$/, `${pad} }`);
+               const over = `#(carries) ["none"]
+source: same is t -> { group_by: no }
+#(carries) ["none"]
+source: later is t -> { group_by: no } -> { group_by: z is no }
+#(carries) ["none"]
+source: counted is t -> { aggregate:
+ #(classification) "none"
+ c is count() }
+#(carries) ["none"]
+source: derived is t -> { group_by:
+ #(classification) "none"
+ z is no + 1 }
+#(carries) ["pii", "none"]
+source: fine is t -> { group_by: no }
+`;
+               const model = await served({
+                  "m.malloy": `${CLASSED}${COPY("t", body)}${over}`,
+               });
+               const live = await served({
+                  "m.malloy": `${CLASSED}source: t is ${body}\n${over}${COPY("other", "d -> { select: no }")}`,
+               });
+               for (const name of [
+                  "same",
+                  "later",
+                  "derived",
+                  "counted",
+                  "fine",
+               ]) {
+                  const [copied, asLive] = [
+                     (await model.findings("m.malloy", name)).leaks,
+                     (await live.findings("m.malloy", name)).leaks,
+                  ];
+                  expect([name, copied.length]).toEqual([name, asLive.length]);
+                  expect([name, copied.length > 0]).toEqual([
+                     name,
+                     ["same", "later", "derived"].includes(name),
+                  ]);
+               }
+               expect((await model.findings("m.malloy", "same")).leaks).toEqual(
+                  [expect.stringContaining("no (pii)")],
+               );
+               expect(
+                  await model.reads("m.malloy", "run: t -> { select: no }"),
+               ).toEqual(["no: none pii"]);
+               expect(
+                  await model.reads(
+                     "m.malloy",
+                     "run: t -> { select: z is no }",
+                  ),
+               ).toEqual(["no: none pii"]);
+            });
+         }
+      }
+
+      it("of a filter apart from a value of the same class, and in a view", async () => {
+         const body = "mails -> { where: who != 'x'; group_by: mail }";
+         const MAILS = `${CLASSED}source: mails is d extend {
+ #(classification) "pii"
+ dimension: mail is concat(who, '@x')
+}
+`;
+         const over = `#(carries) ["none"]
+source: derived is t -> { group_by:
+ #(classification) "none"
+ z is length(mail) }
+`;
+         const copy = await served({
+            "m.malloy": `${MAILS}${COPY("t", body)}${over}`,
+         });
+         const live = await served({
+            "m.malloy": `${MAILS}source: t is ${body}\n${over}${COPY("other", "d -> { select: no }")}`,
+         });
+         for (const [model, filter] of [
+            [copy, "mail (pii)"],
+            [live, "who (pii)"],
+         ] as const) {
+            expect((await model.findings("m.malloy", "derived")).leaks).toEqual(
+               [expect.stringContaining(`filters on ${filter}`)],
+            );
+         }
+         const viewed = await served({
+            "m.malloy": `${CLASSED}${COPY("t", "d -> { where: who != 'x'; group_by: no }")}#(carries) ["none"]
+source: v is t extend {
+   view: seen is { group_by: no }
+}
+`,
+         });
+         expect((await viewed.findings("m.malloy", "v")).leaks).toContainEqual(
+            expect.stringContaining("its view seen reads no, classified pii"),
+         );
+      });
+
+      it("refuses a class declared over an output whose own could not be read", async () => {
+         const read = spyOn(
+            ExtractBinder.prototype as unknown as {
+               outputsAsWritten(): Promise<undefined>;
+            },
+            "outputsAsWritten",
+         ).mockResolvedValue(undefined);
+         try {
+            const model = await served({
+               "m.malloy": `${CLASSED}${COPY("t", `d -> ${LONG}`)}`,
+               "o.malloy": `import "m.malloy"\n#(carries) ["none"]\nsource: s is t -> {\n group_by:\n #(classification) "none"\n out is who\n}\nsource: free is t -> {\n group_by:\n #(classification) "none"\n out is who\n}\n`,
+            });
+            const leaks = async (name: string) =>
+               (await model.findings("o.malloy", name)).leaks;
+            expect(await leaks("s")).toEqual([
+               expect.stringContaining("who, which cannot be resolved"),
+            ]);
+            expect(await leaks("free")).toEqual([]);
+         } finally {
+            read.mockRestore();
+         }
+      });
+
+      for (const kind of ["source", "query"]) {
+         it(`of a ${kind} whose origin is not reached, as unknown`, async () => {
+            const { binder, scan } = await loadOf(
+               { "m.malloy": CLASSED + COPY("t", `d -> ${LONG}`, kind) },
+               new Set(["pg"]),
+            );
+            const [{ source }] = await binder.rerootedFiles(scan);
+            const files = source.split("\n");
+            expect(files).toHaveLength(
+               (CLASSED + COPY("t", `d -> ${LONG}`, kind)).split("\n").length,
+            );
+            const at = source.indexOf("credible.table('t')");
+            expect(source.slice(at)).toContain('"unknown":true');
+         });
+      }
+   });
 
    describe("keeps its compiles to one plan", () => {
       const SAME = `source: o is pg.table('main.src_orders')

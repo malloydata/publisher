@@ -376,6 +376,14 @@ it("counts a row's models as good only where this release wrote them", () => {
             "86bedc0c27a5514784805c36414f05e9ecdce45a1c22b0d91754d60fde5faff4",
       } as unknown as typeof stated.patches,
       changes: stated.changes.slice(0, 1),
+      planChanges: [],
+      sqlRules: {
+         ...stated.sqlRules,
+         "duckdb/duckdb_introspection.ts":
+            "a569130d6a640ce0cbef815b17ff25f9d7f8fd0b5bc1e964f8a399729d5a338f",
+         "duckdb/duckdb_lockdown.ts":
+            "f3124a4e73d8d821ed2529f542cec54c4575ceb2edc7c52e7203afbca84ab6ef",
+      },
       listings:
          "38af39aed097b5b7a2786a7bdf439a3af282407123bb5bf9903892d51bfbe51b",
       storedTables:

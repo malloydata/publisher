@@ -115,6 +115,7 @@ interface PlanNames {
       Record<string, { sourceName: string; viewName: string }>
    >;
    refusedRollups?: Readonly<Record<string, { baseSourceName: string }>>;
+   misreading?: ReadonlySet<string>;
 }
 
 /**
@@ -718,6 +719,8 @@ function storedOfRefused(
    }
    // Never planned, so never a table: it is read live, like an unstored source.
    if (refused.reason === "dot_directory") return undefined;
+   // Its table would hold another value than live gives, so it is read as it is written.
+   if (names.misreading?.has(sourceID)) return undefined;
    if (origin === "rollup") {
       // A rollup refused before it was planned has no recorded base; its
       // record names it `<base>` or `<base>.<measure>`, so a source the

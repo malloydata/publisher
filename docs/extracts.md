@@ -323,8 +323,10 @@ refinement that does not compile against it. Three limits, none of which changes
 
 - Each note takes a line of its own, and the re-root of a named query or a query-shaped source
   keeps every later line where it is, so when the target's query part has fewer line breaks than its
-  notes need, its outputs are read without notes. A view target's notes always fit, unless its own
-  file calls it at the head of a definition (`query: r is s -> v`).
+  notes need, its outputs are read without labels and docs. A view target's notes always fit, unless
+  its own file calls it at the head of a definition (`query: r is s -> v`). The outputs' classes are
+  kept either way: those the query declares and those of the fields it reads, as
+  [classification.md](classification.md) has them for a live query.
 - A timestamp truncated under a `timezone:` is read without its timeframe: the copy holds it
   truncated in that zone, and reading it back truncates in UTC.
 
@@ -372,6 +374,42 @@ extract's own query through the serve router, pinned to the stored tables of the
 built, carried, or was handed in its `referenceManifest`): the served copy re-roots a
 `#(materialize)` source onto its table, and a rollup, persisted view or persisted query answers
 through its leg, as a query would be answered. The extract is built from that answer's SQL.
+
+There is one exception. Where the stored table is there and current, and holds a field that the
+extract's query reads as that query does not give it live, the whole extract is built from its
+origin, as an extract over no stored table is:
+
+- a number of an `inline=` join that the table does not give back exactly (a `bigint`, a `numeric`
+  with decimals, a `real`, or a number of a domain,
+  [docs/materialization.md](materialization.md)), in an output, an aggregate or a filter;
+- a stored field that reads a name which an extension declares again;
+- a sum or an average, once per row of a join, of a stored field that reads that join
+  ([docs/materialization.md](materialization.md)).
+
+The same holds where the extract reads a stored table that the plan refused for such a field or such
+a sum, or one that reads that table: it reads that source as it is written.
+
+The build runs the extract's own query, so each `where:` and filter of it applies, and no stored
+table is read in any part of it. It reads the origin's rows, so it can take longer and cost more,
+and the login of the connection must be able to read them. This is so where the source says
+`freshness.fallback="refuse"` too: that keeps queries off the origin, and a build is no query.
+
+- **How to recognise it:** the extract's manifest entry has no `extract.upstreams`, its `dataAsOf` is
+  the start of its own build, and the server's log has the warning "Extract is built from its
+  origin", with the extract's target. Its `skipped` names each kind of stored table that could apply
+  and did not answer, with the code of why.
+- **Column types.** Each column has the type that it has in an extract over no stored table: on
+  Postgres a `numeric(10,2)` is a `DECIMAL(10,2)`, an `integer` an `INTEGER` and a `bigint` a
+  `BIGINT`. A copy built over the stored table can hold the same column as a `DOUBLE`, so the type of
+  a column can change from one generation to the next. Each full generation is a table of its own, so
+  no column is altered. To Malloy each of these is a `number`. A tool that reads the target itself
+  sees the new type.
+- **Always a full generation.** An extract over a stored source is never built as a delta, and that
+  holds here too.
+
+In every other case the build is over the stored table, or it fails: a table that is not there, that
+is past its freshness bound or whose age is unknown, text that the table compares in another way, a
+grain that no table holds.
 
 - Its plan entry's build-graph node depends on each stored table it reads, a level after them, so
   a host builds them first.

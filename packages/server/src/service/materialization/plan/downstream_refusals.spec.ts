@@ -9,10 +9,14 @@
  * build copy (a given-reading term, a private grain dimension), a downstream
  * over a refused `#(materialize)` upstream, and a downstream over an extension
  * of a `#(materialize)` source in another file whose table it cannot read
- * (which otherwise builds over that table).
+ * (which otherwise builds over that table), and a downstream that reads a stored field
+ * over a name that it declares again.
  */
 
-import { describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it } from "bun:test";
+import fs from "fs";
+import os from "os";
+import path from "path";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { derivePackagePlan } from "./build_plan";
 import { UPSTREAM_TABLE_UNUSABLE_REASON } from "./downstream_upstreams";
@@ -24,6 +28,8 @@ source: raw is duckdb.sql("""
 `;
 
 const packages = planPackages();
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "downstream-refusals-"));
+afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 type Refused = { name: string; reason: string; message: string };
 
@@ -320,5 +326,225 @@ source: rolled is a extend {
                | undefined
          )?.overStoredBase?.upstreamSourceIDs?.map((id) => id.split("@")[0]),
       ).toEqual(["a"]);
+   });
+});
+
+/**
+ * The table of `s` holds `b` over the first `a`. Where `a` is declared again, `b` is
+ * another value: a build that reads `s` from its table would save the first one.
+ */
+describe("a downstream that reads a stored field over a name declared again", () => {
+   const STORED = `
+#(materialize)
+source: s is raw extend {
+  primary_key: cat
+  dimension: a is amt
+  dimension: b is a + 1
+}
+`;
+   const AGAIN = `extend { except: a } extend { dimension: a is 100 }`;
+   const planned = async (downstream: string, before = STORED) => {
+      const { refused, names } = await refusedOf({
+         "m.malloy": `${RAW}${before}${downstream}`,
+      });
+      return { refused, names: names.sort() };
+   };
+   const REFUSED: Record<string, string> = {
+      "a group": `source: t is s ${AGAIN} -> { group_by: b }`,
+      "a filter": `source: t is s ${AGAIN} -> { where: b = 2.5; group_by: cat }`,
+      "the source's own filter": `source: t is s ${AGAIN} extend { where: b = 2.5 } -> { group_by: cat }`,
+      "a measure": `source: t is s ${AGAIN} -> { aggregate: x is b.sum() }`,
+      "a field over it": `source: t is s ${AGAIN} -> { group_by: c is b * 2 }`,
+      "a nested query": `source: t is s ${AGAIN} -> { group_by: cat; nest: n is { group_by: b } }`,
+      "an extension": `source: t is s ${AGAIN}`,
+      "a name given by rename": `source: t is s extend { except: a } extend { rename: a is amt2 } -> { group_by: b }`,
+      "a join": `source: t is s extend { join_one: j is s ${AGAIN} on cat = j.cat } -> { group_by: cat, x is j.b }`,
+   };
+   for (const [what, source] of Object.entries(REFUSED)) {
+      it(`is refused: ${what}`, async () => {
+         const before = what.includes("rename")
+            ? STORED.replace(
+                 "dimension: b",
+                 "dimension: amt2 is amt * 2\n  dimension: b",
+              )
+            : STORED;
+         const { refused, names } = await planned(
+            `#(materialize)\n${source}\n`,
+            before,
+         );
+         expect(names).toEqual(["s"]);
+         expect(refused.map((r) => [r.name, r.reason])).toEqual([
+            ["t", UPSTREAM_TABLE_UNUSABLE_REASON],
+         ]);
+         expect(refused[0].message).toContain("reads `b` of 's'");
+      });
+   }
+
+   it("is refused where the name is declared the same over another that changed", async () => {
+      const { refused, names } = await planned(`
+#(materialize)
+source: t is s extend { except: a, amt } extend {
+  dimension: amt is 7
+  dimension: a is amt
+} -> { group_by: b }
+`);
+      expect(names).toEqual(["s"]);
+      expect(refused.map((r) => r.reason)).toEqual([
+         UPSTREAM_TABLE_UNUSABLE_REASON,
+      ]);
+   });
+
+   it("is refused as a view, a query and a rollup", async () => {
+      const { refused, names } = await planned(`
+source: t is s ${AGAIN} extend {
+  #(materialize)
+  view: v is { group_by: b }
+  #(rollup) grain=["b"]
+  measure: n is count()
+}
+#(materialize)
+query: q is s ${AGAIN} -> { group_by: b }
+`);
+      expect(names).toEqual(["s"]);
+      expect(new Set(refused.map((r) => r.reason))).toEqual(
+         new Set([UPSTREAM_TABLE_UNUSABLE_REASON]),
+      );
+      expect(refused).toHaveLength(3);
+   });
+
+   it("is refused with the table over it, across files", async () => {
+      const { refused, names } = await refusedOf({
+         "a.malloy": `${RAW}${STORED}`,
+         "b.malloy": `##! experimental { persistence }
+import "a.malloy"
+source: mid is s extend { dimension: q is 1 }
+`,
+         "m.malloy": `##! experimental { persistence }
+import "b.malloy"
+#(materialize)
+source: t is mid ${AGAIN} -> { group_by: b }
+#(materialize)
+source: u is t -> { aggregate: n is count() }
+`,
+      });
+      expect(names).toEqual(["s"]);
+      expect(refused.map((r) => r.name).sort()).toEqual(["t", "u"]);
+   });
+
+   it("is refused over a table of the database where its build reads the other source's table", async () => {
+      const csv = path.join(dir, "t.csv").replaceAll("\\", "/");
+      fs.writeFileSync(csv, "cat,amt\na,1.5\nb,2.5\n");
+      const { refused, names } = await refusedOf({
+         "m.malloy": `##! experimental { persistence }
+source: raw is duckdb.table('${csv}')
+${STORED}
+source: j is s ${AGAIN}
+source: ren is s extend { rename: old is a } extend { dimension: a is 100 }
+source: over is s extend { join_one: j on cat = j.cat dimension: c is j.b }
+#(materialize)
+source: joined is over -> { group_by: c }
+#(materialize)
+source: extended is over extend { dimension: d is c * 2 }
+#(materialize)
+source: renamed is ren -> { group_by: b }
+#(materialize)
+source: fromRaw is j -> { group_by: b }
+`,
+      });
+      expect(names.sort()).toEqual(["fromRaw", "s"]);
+      expect(refused.map((r) => [r.name, r.reason]).sort()).toEqual([
+         ["extended", UPSTREAM_TABLE_UNUSABLE_REASON],
+         ["joined", UPSTREAM_TABLE_UNUSABLE_REASON],
+         ["renamed", UPSTREAM_TABLE_UNUSABLE_REASON],
+      ]);
+      for (const { message } of refused)
+         expect(message).toContain("reads `b` of 's'");
+   });
+
+   it("is built where no stored field is read so", async () => {
+      const { refused, names } = await planned(`
+#(materialize)
+source: unread is s ${AGAIN} -> { group_by: region }
+#(materialize)
+source: again is s ${AGAIN} -> { group_by: a }
+#(materialize)
+source: both is s extend { except: a, b } extend {
+  dimension: a is 100
+  dimension: b is a + 1
+} -> { group_by: b }
+#(materialize)
+source: same is s extend { except: a } extend { dimension: a is amt } -> { group_by: b }
+`);
+      expect(refused).toEqual([]);
+      expect(names).toEqual(["again", "both", "s", "same", "unread"]);
+   });
+});
+
+describe("a table whose build would sum a stored column once per row of a join", () => {
+   const model = (inline: string) => `##! experimental { persistence }
+source: d is duckdb.sql("SELECT 1 AS k, 10 AS v") extend { primary_key: k }
+#(materialize) ${inline}
+source: s is duckdb.sql("SELECT 1 AS id, 1 AS k, 0 AS o") extend {
+  primary_key: id
+  join_one: d with k
+  dimension: own is d.v
+  measure: n is count()
+  #(materialize)
+  view: by_o is { group_by: o; aggregate: z is own.avg() }
+}
+#(materialize)
+source: w is s -> { group_by: o; aggregate: z is own.sum() }
+#(materialize)
+source: over_w is w -> { aggregate: y is sum(z) }
+#(materialize)
+query: q is s -> { group_by: o; aggregate: z is own.sum() }
+#(materialize)
+source: by_join is s -> { group_by: o; aggregate: z is d.v.sum() }
+#(materialize)
+source: by_row is s -> { group_by: o; aggregate: z is sum(own), n }
+`;
+
+   it("is refused, and named for the extracts that read it", async () => {
+      const { c } = await packages.plan({ "m.malloy": model('inline=["d"]') });
+      const outcome = derivePackagePlan(c, null);
+      const refused = Object.entries(outcome.plan!.refusedSources ?? {});
+      expect(refused.map(([, r]) => r.reason)).toEqual(
+         refused.map(() => UPSTREAM_TABLE_UNUSABLE_REASON),
+      );
+      expect(
+         Object.values(outcome.plan!.sources).map((s) => s.name),
+      ).toHaveLength(3);
+      expect(refused).toHaveLength(4);
+      expect(
+         refused.filter(([, r]) =>
+            r.message.includes("sums or averages `own`"),
+         ),
+      ).toHaveLength(3);
+      expect(outcome.misreading).toEqual(refused.map(([id]) => id).sort());
+   });
+
+   it("is refused as a view of an extension of that source", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `${model('inline=["d"]')}
+source: x is s extend {
+  #(materialize)
+  view: of_x is { group_by: o; aggregate: z is own.sum() }
+}
+`,
+      });
+      const refused = Object.values(
+         derivePackagePlan(c, null).plan!.refusedSources ?? {},
+      ).filter((r) => r.message.includes("of_x"));
+      expect(refused.map((r) => r.reason)).toEqual([
+         UPSTREAM_TABLE_UNUSABLE_REASON,
+      ]);
+      expect(refused[0].message).toContain("sums or averages `own`");
+   });
+
+   it("is built where the source stores no join", async () => {
+      const { c } = await packages.plan({ "m.malloy": model("") });
+      const outcome = derivePackagePlan(c, null);
+      expect(outcome.plan!.refusedSources ?? {}).toEqual({});
+      expect(outcome.misreading).toBeUndefined();
    });
 });
