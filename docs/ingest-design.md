@@ -9,8 +9,8 @@ SPDX-License-Identifier: MIT
 > contract, `docs/dlt-child-protocol.yaml`; its scripts go once Publisher pulls by itself ([Appendix
 > B](#appendix-b-retiring-the-skills-loader)). The admin fixes it needs (#2459, 0.25.0) and the `role` setting (#2583,
 > 0.26.3) ship. The environment's `syncs` field, shipped in 0.27.3 (#2687), goes ([Appendix
-> M](#appendix-m-removing-syncs)). dlt ingest itself is planned for 0.30.0 and is proposed here: routes, fields and
-> codes of the proposed part are sketches until they are built, and a name in [Names](#names) is unconfirmed. This page
+> M](#appendix-m-removing-syncs)). dlt ingest itself is [planned](publisher-v1.md#which-release-each-piece-ships-in) and is proposed here: routes, fields
+> and codes of the proposed part are sketches until they are built, and a name in [Names](#names) is unconfirmed. This page
 > owns what an ingest adds: the `#(pipeline) dlt=` declaration, its sources and credentials, who owns a landing schema,
 > a stream's table and its commit, progress, the stop signal, what is dlt's own in the child, and what the `dlt-sync`
 > skill does. [§1](#1-where-this-sits) names the page that owns each shared part. Code cites are at main `461c8f839`;
@@ -453,7 +453,7 @@ is a proposal in [external pipelines §5](external-pipelines.md#5-where-a-child-
 | Step | A user can | Proved by |
 |---|---|---|
 | The child | nothing yet: the child reads `url` and `rest_api`, with a credential and in preview, and nothing starts it | the child's suite (Appendix I) |
-| The declaration and the skill | paste `dlt preview`'s output into a model; publish `#(pipeline) dlt=` and `credentials`, and hear a wrong setting or credential at publish, and another owner as a warning | the load tier; Appendix M's migration, and a 0.28 start against the migrated store |
+| The declaration and the skill | paste `dlt preview`'s output into a model; publish `#(pipeline) dlt=` and `credentials`, and hear a wrong setting or credential at publish, and another owner as a warning | the load tier; Appendix M's migration, and a start of the release before against the migrated store |
 | The builder | have Publisher build it, test the model, and look a failure up; the skill's `run` goes, and the child moves to `packages/server/dlt/` | Appendix H; unit, load and Postgres integration tiers; before any host runs it, a commit from a `role: build` process on a local stack, with a login of the destination's own, then an admin compaction of that table and another commit |
 | Readers and status | read the bound snapshot, see the row, keep bound snapshots through cleanup | the retention test (Appendix I) |
 | The relay, the supervisor and the host's expiry list | run the child in its own container behind a host; hosted ingest needs expiry lists first (§5), since a replace keeps a full table copy per run | the `-dlt` image smoke test; the retention test |
@@ -1083,11 +1083,14 @@ them; response actions, which can hide a failed page; and processing steps, whic
 `syncs` is released and runs nothing, so it goes in two halves, as the store retires tables
 (`migrations/0033_empty_retired_tables.ts`):
 
-1. **0.30.0.** Nothing reads or writes the `syncs` table. A migration empties it and deletes its rows in `secrets`; the
-   table stays, so 0.28 and 0.29 start against the store, and it joins `RETIRED_TABLES`, so 0.30.0 starts against a
-   store that lacks it. A config or an environment write that carries `syncs` is refused, pointing at the upgrade note.
-   **Rollback floor: 0.28.**
-2. **The release after.** The table is dropped and leaves `RETIRED_TABLES`. **Rollback floor: 0.30.0.**
+1. **The release that ships ingest.** Nothing reads or writes the `syncs` table but the store's mark, which is one row in it
+   (`storage/store_mark.ts`). A migration deletes every other row, and the syncs' rows in `secrets`. The table and the mark
+   stay, so a release from the floor on starts against the store with its saved bindings. The table joins `RETIRED_TABLES`,
+   and the check of the mark passes when the table is gone, so this release starts against a store that lacks it. A config
+   or an environment write that carries `syncs` is refused, pointing at the upgrade note.
+   **Rollback floor: 0.31.3,** which 0.32.0's store already sets.
+2. **The release after.** The table is dropped and leaves `RETIRED_TABLES`. **Rollback floor: the release that ships
+   ingest.**
 
 **No release that warns first (decided).** `syncs` has never pulled a row, so there is no working behavior to keep while
 users move off it. The removal is marked breaking and has its row in the upgrade guide.
