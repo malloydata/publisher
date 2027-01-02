@@ -29,7 +29,7 @@ try:
 
     import dlt_sync
 
-    # Another dlt or pyarrow version runs the 1.33.0-specific assertions and fails them, so it skips instead.
+    # Another dlt or pyarrow version runs the 1.34.0-specific assertions and fails them, so it skips instead.
     AT_PINS = {"dlt": dlt.__version__, "pyarrow": pyarrow.__version__} == dlt_sync.PINS and all(
         importlib.util.find_spec(name) for name in PIN_MODULES
     )

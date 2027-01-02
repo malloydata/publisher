@@ -921,7 +921,7 @@ Ingest-only behavior beyond §3 to §5, each with its reason.
 
 ## Appendix L. The `rest_api` source
 
-A shipped module over dlt 1.33.0's `rest_api_resources` (proposed). One tag is one resource. Its keys are dlt's, so
+A shipped module over dlt 1.34.0's `rest_api_resources` (proposed). One tag is one resource. Its keys are dlt's, so
 dlt's documentation describes them, but for six of Publisher's own: `cursor`, `cursor_param`, `cursor_end_param`,
 `cursor_format`, `columns` and `missing_is_empty`. It covers what dlt can say as data for one resource that reads, less
 the list at the end.

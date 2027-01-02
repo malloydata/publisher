@@ -53,17 +53,25 @@ def table(mode="merge", key=("id",), cursor="updated_at", name="orders", **extra
 
 class PinTests(unittest.TestCase):
     def test_the_pins_pass_silently(self):
-        self.assertEqual(check_pins("1.33.0", "26.0.1"), [])
+        self.assertEqual(check_pins("1.34.0", "26.0.1"), [])
 
     def test_another_version_warns_and_names_the_pin(self):
-        warnings = check_pins("1.32.0", "26.0.1")
+        warnings = check_pins("1.35.0", "26.0.1")
         self.assertEqual(len(warnings), 1)
-        self.assertIn("1.33.0", warnings[0])
+        self.assertIn("1.34.0", warnings[0])
+
+    def test_a_dlt_that_writes_rows_with_orjson_is_refused(self):
+        for version in ("1.33.0", "1.9.0", "1.33.1rc1", "1", "unknown"):
+            with self.subTest(version), self.assertRaisesRegex(Refusal, "CVE-2026-120506"):
+                check_pins(version, "26.0.1")
+        for version in ("1.34.0.dev0", "1.34.1a2", "1.100.0", "2.0.0rc1", "2"):
+            with self.subTest(version):
+                self.assertEqual(len(check_pins(version, "26.0.1")), 1)
 
     def test_pyarrow_below_19_is_refused(self):
         with self.assertRaises(Refusal):
-            check_pins("1.33.0", "18.1.0")
-        self.assertEqual(len(check_pins("1.33.0", "19.0.0")), 1)
+            check_pins("1.34.0", "18.1.0")
+        self.assertEqual(len(check_pins("1.34.0", "19.0.0")), 1)
 
 
 class BoundTests(unittest.TestCase):
@@ -2601,7 +2609,7 @@ class ChildMainTests(unittest.TestCase):
         os.environ.update(SECRET_ENV)  # the host sets a run's secrets in the child's environment
         stdin = io.BytesIO(json.dumps(run).encode() + b"\n") if stdin is None else stdin
         patches = [
-            unittest.mock.patch.object(dlt_sync, "versions", return_value=("1.33.0", "26.0.1")),
+            unittest.mock.patch.object(dlt_sync, "versions", return_value=("1.34.0", "26.0.1")),
             unittest.mock.patch.object(dlt_sync, "snake_case", return_value=snake),
             unittest.mock.patch.object(dlt_sync, "open_source", side_effect=source or (lambda run, normalize: opened)),
             unittest.mock.patch.object(dlt_sync, "make_pull", return_value=pull or self.fake.pull),
@@ -2654,7 +2662,7 @@ class ChildMainTests(unittest.TestCase):
                 return super().write(text)
 
         with unittest.mock.patch.object(os, "umask", side_effect=lambda mask: order.append(("umask", mask))):
-            with unittest.mock.patch.object(dlt_sync, "versions", return_value=("1.33.0", "26.0.1")):
+            with unittest.mock.patch.object(dlt_sync, "versions", return_value=("1.34.0", "26.0.1")):
                 dlt_sync.child_main(io.BytesIO(b""), Out())
         self.assertEqual(order[0], ("umask", 0o002))
         self.assertEqual(order[1], "write")
@@ -2936,7 +2944,7 @@ class ChildMainTests(unittest.TestCase):
         for source in ("../shop.py:shop", "builtin:../shop", "builtin:url.py"):
             out = io.StringIO()
             os.environ.update(SECRET_ENV)
-            with unittest.mock.patch.object(dlt_sync, "versions", return_value=("1.33.0", "26.0.1")):
+            with unittest.mock.patch.object(dlt_sync, "versions", return_value=("1.34.0", "26.0.1")):
                 with unittest.mock.patch.object(dlt_sync, "snake_case", return_value=snake):
                     with unittest.mock.patch.object(dlt_sync.importlib.util, "spec_from_file_location", side_effect=AssertionError("imported")):
                         with contextlib.redirect_stderr(io.StringIO()):

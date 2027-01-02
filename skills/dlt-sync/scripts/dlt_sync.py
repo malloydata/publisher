@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["dlt==1.33.0", "pyarrow==26.0.1", "requests==2.34.2", "openpyxl==3.1.5", "defusedxml==0.7.1"]
+# dependencies = ["dlt==1.34.0", "pyarrow==26.0.1", "requests==2.34.2", "openpyxl==3.1.5", "defusedxml==0.7.1"]
 # ///
 """Run a dlt source locally and check it as Publisher's ingest would: plan, stage and type-check each stream, load nothing.
 
@@ -80,8 +80,9 @@ OS_FIX = "check the staging directory's permissions and free space, then run aga
 DISK_ERRNOS = frozenset({errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EIO})
 PATH_ERRNOS = frozenset({errno.EACCES, errno.EPERM})  # a disk's only when the error names a file: a socket's has none
 # The builder's rules: pins, destination, env, limits; references/contract.md states them.
-PINS = {"dlt": "1.33.0", "pyarrow": "26.0.1"}
+PINS = {"dlt": "1.34.0", "pyarrow": "26.0.1"}
 MIN_PYARROW_MAJOR = 19  # pa.json_ arrives in pyarrow 19
+MIN_DLT = (1, 34)  # the first to write rows with meteorjson, the fork of orjson without CVE-2026-120506
 DLT_COLUMNS = frozenset({"_dlt_id", "_dlt_load_id"})
 CONTRACT = {"data_type": "freeze"}
 DLT_ENV = {
@@ -138,7 +139,12 @@ RENAME_SAMPLE_ROWS = 1000
 
 
 def check_pins(dlt_version: str, pyarrow_version: str) -> list[str]:
-    """Warnings for a version other than the builder's pin; a pyarrow below 19 has no JSON type, so it refuses."""
+    """Warnings for a version other than the builder's pin; a pyarrow below 19 has no JSON type and a dlt below 1.34 writes rows with orjson, so either refuses."""
+    if tuple(int(part) for part in re.findall(r"\d+", dlt_version)[:2]) < MIN_DLT:
+        raise Refusal(
+            f"dlt {dlt_version} writes rows with orjson, which has CVE-2026-120506",
+            f"use dlt=={PINS['dlt']} (`uv run` reads it from the script's header)",
+        )
     if int(pyarrow_version.split(".")[0]) < MIN_PYARROW_MAJOR:
         raise Refusal(
             f"pyarrow {pyarrow_version} has no JSON type",

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""What dlt 1.33.0 does that dlt-sync leans on, against real dlt and pyarrow at their pins.
+"""What dlt 1.34.0 does that dlt-sync leans on, against real dlt and pyarrow at their pins.
 
-    uv run --with dlt==1.33.0 --with pyarrow==26.0.1 python -m unittest dlt_behavior_test
+    uv run --with dlt==1.34.0 --with pyarrow==26.0.1 python -m unittest dlt_behavior_test
 """
 import itertools
 import json
@@ -20,7 +20,7 @@ try:
     import dlt
     import pyarrow
 
-    # Another version runs the 1.33.0-specific assertions and fails them, so it skips instead.
+    # Another version runs the 1.34.0-specific assertions and fails them, so it skips instead.
     DLT_AT_PINS = {"dlt": dlt.__version__, "pyarrow": pyarrow.__version__} == dlt_sync.PINS
 except ImportError:
     DLT_AT_PINS = False
@@ -35,7 +35,7 @@ def utc_rows(count):
 
 @unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at their pins")
 class DltBehaviorTests(unittest.TestCase):
-    """What dlt 1.33.0 does that dlt-sync leans on."""
+    """What dlt 1.34.0 does that dlt-sync leans on."""
 
     def setUp(self):
         import dlt
