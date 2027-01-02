@@ -10469,7 +10469,8 @@ components:
             `database-table-unreadable`: a bound table in a source's own
             database whose columns could not be read when it was bound
             (missing, unreadable, slower than the read's bound, or named
-            in more than one schema), so its queries are answered live
+            in more than one schema), so its queries are answered live, or
+            refused where its `freshness.fallback` is `refuse`,
             until a read succeeds; the message names the table or
             rollup, one fixed reason (its connection could not be
             opened, the catalog read timed out, the catalog query

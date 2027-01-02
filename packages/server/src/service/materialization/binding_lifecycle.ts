@@ -2151,19 +2151,12 @@ export class BindingLifecycle implements BoundTables {
       return warnings.databaseTableUnreadWarnings(
          this.knownUnread()
             .filter((u) => !u.kept)
-            .map((u) => {
-               const { detail } = unreadFieldsOf(
-                  this.observedColumns,
-                  u.sourceEntityId,
-               );
-               return {
-                  ...u,
-                  ...tableNameOf(
-                     this.databaseEntries?.[u.sourceEntityId]?.tableName,
-                  ),
-                  ...(detail !== undefined ? { detail } : {}),
-               };
-            }),
+            .map((u) => ({
+               ...u,
+               ...tableNameOf(
+                  this.databaseEntries?.[u.sourceEntityId]?.tableName,
+               ),
+            })),
          this.plan.servingPlan() ?? this.plan.buildPlan,
          // Per table: one given up, or left to the broker's retries while
          // others gave up, has none pending.

@@ -146,6 +146,47 @@ describe("databaseTableUnreadWarnings", () => {
       expect(long.message).toContain(`: ${"x".repeat(297)}...)`);
    });
 
+   it("quotes no path of this server, and none of DuckDB's text of an internal error", () => {
+      const message = (detail: string) =>
+         databaseTableUnreadWarnings(
+            [
+               {
+                  sourceEntityId: "addr1",
+                  reason: "catalog_query_failed",
+                  detail,
+               },
+            ],
+            plan,
+            false,
+         )[0].message;
+      const named = message('IO Error: Cannot open "/srv/root/lake.duckdb"');
+      expect(named).toContain("IO Error: Cannot open");
+      expect(named).not.toContain("/srv");
+      const fatal = message("INTERNAL Error: orders_t at 0x1f");
+      expect(fatal).not.toContain("orders_t at 0x1f");
+   });
+
+   it("says refused, not answered live, where the fallback is refuse", () => {
+      const sourceID = testSourceID("orders", "m.malloy");
+      const [w] = databaseTableUnreadWarnings(
+         [{ sourceEntityId: "addr1", reason: "timed_out" }],
+         {
+            graphs: [],
+            sources: {
+               [sourceID]: {
+                  ...plan.sources![sourceID],
+                  neverLive: true,
+               },
+            },
+         } as unknown as BuildPlan,
+         false,
+      );
+      expect(w.message).toContain(
+         "so its queries are refused, as its `freshness.fallback` is `refuse`.",
+      );
+      expect(w.message).not.toContain("live");
+   });
+
    it("carries the address alone for a table the plan does not know", () => {
       const [w] = databaseTableUnreadWarnings(
          [{ sourceEntityId: "addr9", reason: "not_read" }],
