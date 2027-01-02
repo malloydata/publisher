@@ -13,6 +13,7 @@
  * that a manifest names, without looking at a plan.
  */
 
+import { redactSecrets } from "../../../redaction";
 import { parseRelativeSourceID } from "../../core/source_identity";
 import { COMPILE_ROOT } from "../../core/compile_root";
 import { authorModelOfGenerated } from "../domain/table_name";
@@ -125,8 +126,42 @@ export function keptForLeftOut(
    );
 }
 
+/** A file that a run goes without, as the run's record tells it. */
+export interface ToldFile {
+   name: string;
+   why: string;
+   canRetry: boolean;
+}
+
+const DOES_NOT_COMPILE =
+   "It does not compile. The server's log gives the message.";
+
+/**
+ * Never quotes the file: a compile message holds lines of it, and the server's log
+ * gives that message (`start/run_inputs.ts`). `isPublished`: whether the package lists
+ * the file; one that it does not list is not named, nor is what it reads.
+ */
+export function toldOf(
+   { path, why, doesNotCompile, canRetry }: FileLeftOut,
+   isPublished: boolean,
+): ToldFile {
+   if (!isPublished)
+      return {
+         name: "a file that the package does not publish",
+         why: doesNotCompile
+            ? DOES_NOT_COMPILE
+            : "It reads what could not be read.",
+         canRetry,
+      };
+   return {
+      name: `the file ${path}`,
+      why: doesNotCompile ? DOES_NOT_COMPILE : redactSecrets(why),
+      canRetry,
+   };
+}
+
 /** What a run says that fails since it goes without files, and builds and keeps no other table. */
-export const nothingBuiltWithout = (leftOut: readonly FileLeftOut[]): string =>
-   `Nothing is built, since the run goes without each file that declares a stored table which it could not use: ${leftOut
-      .map(({ path, why }) => `${path}: ${why}`)
-      .join(" ")}`;
+export const nothingBuiltWithout = (leftOut: readonly ToldFile[]): string =>
+   `Nothing is built, since the run goes without each file that declares a stored table which it could not use: ${[
+      ...new Set(leftOut.map(({ name, why }) => `${name}: ${why}`)),
+   ].join(" ")}`;

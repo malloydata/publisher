@@ -12,7 +12,9 @@ import {
    keptForLeftOut,
    runFilesOf,
    tableOwnersIn,
+   nothingBuiltWithout,
    tableOwnersOf,
+   toldOf,
 } from "./left_out";
 
 const entry = (physicalTableName: string, of: object = {}): ManifestEntry => ({
@@ -23,8 +25,8 @@ const entry = (physicalTableName: string, of: object = {}): ManifestEntry => ({
 });
 const FILES = runFilesOf({
    leftOut: [
-      { path: "a.malloy", why: "", canRetry: true },
-      { path: "report.malloy", why: "", canRetry: true },
+      { path: "a.malloy", why: "", doesNotCompile: false, canRetry: true },
+      { path: "report.malloy", why: "", doesNotCompile: false, canRetry: true },
    ],
    built: {
       files: {
@@ -38,6 +40,40 @@ const A = { file: "a.malloy", texts: "1" };
 
 it("counts only a file that declares a stored table as left out", () => {
    expect(FILES.leftOut.map(({ path }) => path)).toEqual(["a.malloy"]);
+});
+
+describe("what a run records of a file that it goes without", () => {
+   const of = (doesNotCompile: boolean, isPublished: boolean) =>
+      nothingBuiltWithout([
+         toldOf(
+            {
+               path: "a.malloy",
+               why: "Table t is gone: postgres://u:FAKEPW9@h/db",
+               doesNotCompile,
+               canRetry: false,
+            },
+            isPublished,
+         ),
+      ]).replace(/^.*could not use: /, "");
+
+   it("names a published file, and says what it reads that is away", () => {
+      expect(of(false, true)).toBe(
+         "the file a.malloy: Table t is gone: postgres://u:***@h/db",
+      );
+   });
+
+   it("leaves a compile message to the server's log", () => {
+      expect(of(true, true)).toBe(
+         "the file a.malloy: It does not compile. The server's log gives the message.",
+      );
+   });
+
+   it("names neither a hidden file nor what it reads", () => {
+      expect([of(true, false), of(false, false)]).toEqual([
+         "a file that the package does not publish: It does not compile. The server's log gives the message.",
+         "a file that the package does not publish: It reads what could not be read.",
+      ]);
+   });
 });
 
 describe("an entry of the manifest in force", () => {

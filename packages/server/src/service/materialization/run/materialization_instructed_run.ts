@@ -15,7 +15,7 @@
  */
 
 import type { RunTargets } from "./target_checkpoints";
-import type { FileLeftOut } from "../domain/build_file";
+import type { ToldFile } from "./left_out";
 import type { WriteTarget } from "../domain/serving_line";
 import type { ResumedTargets } from "./run_resume";
 import type { Manifest, PersistSource } from "@malloydata/malloy";
@@ -123,7 +123,7 @@ export interface InstructedBuildOptions {
     */
    refusedAtPlan?: (instruction: BuildInstruction) => RefusedSource | undefined;
    /** The file that declares the instruction's source, where the run goes without it. */
-   leftOutOf?: (instruction: BuildInstruction) => FileLeftOut | undefined;
+   leftOutOf?: (instruction: BuildInstruction) => ToldFile | undefined;
    /** Why the source's inputs are refused, as the run found them (`MaterializationPackage.buildRefusal`). */
    buildRefusal?: (source: PersistSource) => BuildRefusal;
    /** `MaterializationPackage.buildRefusal`, asked before a built table replaces the served one. */

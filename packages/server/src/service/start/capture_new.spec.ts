@@ -370,6 +370,7 @@ it("says a rejected login once in the text of a run's left-out file, counts that
    expect(file).toEqual({
       path: "orders.malloy",
       why: `Connection warehouse could not sign in to its database, which rejected its login. (load-table-missing) 2 inputs read through it were not read. Check the credentials of the connection, and run again. The database said: Error fetching schema for orders: ${LOGIN}`,
+      doesNotCompile: false,
       canRetry: true,
    });
 });

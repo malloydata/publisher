@@ -7599,6 +7599,15 @@ export class Package implements LoadGatedPackage {
       return warnings;
    }
 
+   /** Whether the package lists this file, as a model or a report; every file where it hides none. */
+   public publishesFile(modelPath: string): boolean {
+      return (
+         !this.exploreSet() ||
+         this.isListedModelPath(modelPath) ||
+         this.isServedReport(modelPath)
+      );
+   }
+
    /** Whether discovery made this file a served report, of either layout. */
    public isServedReport(modelPath: string): boolean {
       return this.reports.has(modelPath);

@@ -179,7 +179,14 @@ const fileOf = (version: HeldVersion): KeptFile | undefined =>
 const failedIn = ({ files }: VersionFile): ToRun["leftOut"] =>
    files.flatMap((file) =>
       file.state === "failed"
-         ? [{ path: file.path, why: file.failed.message, canRetry: false }]
+         ? [
+              {
+                 path: file.path,
+                 why: file.failed.message,
+                 doesNotCompile: true,
+                 canRetry: false,
+              },
+           ]
          : [],
    );
 
