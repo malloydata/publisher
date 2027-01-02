@@ -60,6 +60,7 @@ import {
    markTurnedAwayAs,
 } from "./describe_turned_away";
 import {
+   type CompileFacts,
    compileFacts,
    compileFactsNow,
    readMetadata,
@@ -99,6 +100,7 @@ import {
    type PersistSQLResults,
    type PooledConnection,
    type PreparedQuery,
+   type QueryMaterializer,
    type QueryRecord,
    type QueryRunStats,
    type RunSQLOptions,
@@ -292,6 +294,7 @@ import { tableColumnsOf } from "../inputs/untyped_reads";
 import {
    type PreparedQueryView,
    readPreparedQuery,
+   readSourceQuery,
    viewRunTarget,
 } from "../model/ir/prepared_query";
 import { perCallerRead } from "./extract_live_check";
@@ -317,6 +320,12 @@ import {
    type ReRootedView,
    viewsReRooted,
 } from "./extract_scan";
+import {
+   classesMarker,
+   EVERY_OUTPUT,
+   type CopiedClassesByOutput,
+} from "../governance/copied_classes";
+import { classesForCopy, type IrQuery } from "../governance/classification";
 import {
    attachesToOf,
    publisherRouteOf,
@@ -1828,6 +1837,11 @@ export class ExtractBoundConnection implements Connection, ReadsOwnSession {
          extracts,
          targets: new Set(this.args.targets.keys()),
       };
+   }
+
+   /** Whether a `.table()` path names a declared target. */
+   namesTarget(path: string): boolean {
+      return this.targetOf(path) !== undefined;
    }
 
    /** The declared target a `.table()` path names, when it names one. */
@@ -5658,20 +5672,22 @@ export class ExtractBinder {
       deadline: DescribeDeadline,
       what: string,
       asWritten?: ReadonlySet<ExtractDeclaration>,
+      /** Those whose copies carry what their outputs look like live. */
+      carry: ReadonlySet<ExtractDeclaration> = new Set(
+         asWritten ? scan.declarations : [],
+      ),
    ): Promise<WrittenFiles> {
       const kept = (this.translationsOf(scan).overCopies ??= new Map());
-      const key = asWritten
-         ? scan.declarations
-              .flatMap((o, at) => (asWritten.has(o) ? [at] : []))
-              .join()
-         : "every one";
+      const among = (some: ReadonlySet<ExtractDeclaration>) =>
+         scan.declarations.flatMap((o, at) => (some.has(o) ? [at] : [])).join();
+      const key = `${among(asWritten ?? new Set())}|${among(carry)}`;
       let made = kept.get(key);
       if (!made) {
          const put = asWritten && rerootsBut(asWritten, scan);
          made = this.rerootedFiles(
             scan,
             put && ((e) => put.has(e)),
-            put ? "carried" : "as scanned",
+            carry,
          ).then((texts) =>
             this.writtenFiles(scan, this.liveConnections(scan), texts),
          );
@@ -6724,11 +6740,11 @@ export class ExtractBinder {
       scan: ExtractScan,
       /** The re-roots put in; the others' targets stay as written. */
       only: (edit: TextEdit) => boolean = () => true,
-      /** `as scanned`: each as an extract that copies it reads it ({@link ExtractDeclaration.reroot}), carrying nothing. */
-      form: "carried" | "as scanned" = "carried",
+      /** The others are each as an extract that copies it reads it ({@link ExtractDeclaration.reroot}), carrying nothing. */
+      carry: ReadonlySet<ExtractDeclaration> = new Set(scan.declarations),
    ): Promise<{ modelPath: string; source: string }[]> {
       if (!translationScope.getStore()?.open) {
-         return inOneOperation(() => this.rerootedFiles(scan, only, form));
+         return inOneOperation(() => this.rerootedFiles(scan, only, carry));
       }
       // What each copy holds, for the checks a query's call of a target is
       // held to and the load's warnings.
@@ -6739,7 +6755,7 @@ export class ExtractBinder {
       const yielder = createEventLoopYielder();
       for (const d of scan.declarations) {
          await yielder.maybeYield();
-         if (!d.reroot || form === "as scanned") continue;
+         if (!d.reroot || !carry.has(d)) continue;
          const text = scan.texts?.get(d.modelPath);
          if (text === undefined) continue;
          const reroot = await this.copyReroot(d, scan, text);
@@ -6845,8 +6861,7 @@ export class ExtractBinder {
       return {
          lookupConnection: async (name?: string) => {
             const connection = await bound.lookupConnection(name);
-            const { capture, answered } = this.env;
-            const has = (capture ?? { answered }).answered?.(connection);
+            const has = this.answeredFile(connection);
             return connection instanceof ExtractBoundConnection
                ? (has ?? connection)
                : this.waitedFor(has ?? connection);
@@ -6863,13 +6878,45 @@ export class ExtractBinder {
       name: string | undefined,
       scan: ExtractScan,
    ): Promise<Connection> {
-      const { capture, answered } = this.env;
-      const has = capture ?? { answered };
-      if (has.answered && name !== undefined && name !== "duckdb") {
+      if (name !== undefined && name !== "duckdb") {
          const bound = await this.lookup(name, scan);
-         if (bound) return has.answered(bound);
+         const has = bound && this.answeredFile(bound);
+         if (has) return has;
       }
       return this.waitedFor(await this.answeredBase(name));
+   }
+
+   /**
+    * `connection` as the capture, or else the contract, answers it for a whole
+    * file; undefined with neither. An extract's target is no input, so no
+    * contract holds one: its bound connection answers it, as it does in a
+    * capture.
+    */
+   private answeredFile(connection: Connection): Connection | undefined {
+      const { capture, answered } = this.env;
+      if (capture) return capture.answered(connection);
+      const has = answered?.(connection);
+      if (!has || !(connection instanceof ExtractBoundConnection)) return has;
+      return withSchemaReads(has, {
+         sql: (sentence, options) => readSqlSchema(has, sentence, options),
+         tables: async (tables, options) => {
+            const entries = Object.entries(tables);
+            const of = (targets: boolean) =>
+               Object.fromEntries(
+                  entries.filter(
+                     ([, path]) => connection.namesTarget(path) === targets,
+                  ),
+               );
+            const [held, targets] = await Promise.all([
+               readTableSchemas(has, of(false), options),
+               readTableSchemas(connection, of(true), options),
+            ]);
+            return {
+               schemas: { ...held.schemas, ...targets.schemas },
+               errors: { ...held.errors, ...targets.errors },
+            };
+         },
+      });
    }
 
    /** Connection `name`, unbound, for a compile of the package's own text. */
@@ -7366,9 +7413,10 @@ export class ExtractBinder {
     * so no later line moves, dropping the notes when they need more. A view
     * target's generated query is added past the file's end, where its notes
     * move no line, unless the file calls it, when it stays after its
-    * source's statement, on one line, without them. Undefined, and the
-    * plain re-root stands, when `d`'s query does not compile here: its
-    * readers' compile reports why.
+    * source's statement, on one line, without them. Where the notes do not
+    * say an output's classes, its stage holds them ({@link classesMarker}).
+    * When `d`'s query does not compile here its readers' compile reports
+    * why, and its outputs' classes are unknown.
     */
    private async copyReroot(
       d: ExtractDeclaration,
@@ -7380,7 +7428,7 @@ export class ExtractBinder {
       try {
          compiled = await this.compile(d, scan);
       } catch {
-         return undefined;
+         return unreadReroot(d);
       }
       const live = await this.outputsAsWritten(d, scan);
       // A call of a named query target answers with the drill metadata
@@ -7395,7 +7443,14 @@ export class ExtractBinder {
       }));
       // malloy-text: the declaration's own connection and target, each an identifier (extract-into-invalid)
       const table = `${d.connection}.table('${d.target}')`;
-      const marker = d.targetKind === "source" ? "" : `; ${rerootMarker(d)}`;
+      const reroot = d.targetKind === "source" ? "" : `; ${rerootMarker(d)}`;
+      /** The marker, with the classes that the notes do not say. */
+      const marker = (withNotes: boolean) => {
+         const classes = live?.classes(withNotes) ?? UNKNOWN_CLASSES;
+         return classes.size > 0
+            ? `${reroot}; ${classesMarker(classes)}`
+            : reroot;
+      };
       const orderBy = d.targetKind === "query" ? orderByOf(compiled) : "";
       if (d.targetKind === "view") {
          const name = identifier(d.generatedQuery!);
@@ -7432,7 +7487,15 @@ export class ExtractBinder {
    private async outputsAsWritten(
       d: ExtractDeclaration,
       scan: ExtractScan,
-   ): Promise<{ notes: Map<string, string[]>; call?: LiveCall } | undefined> {
+   ): Promise<
+      | {
+           notes: Map<string, string[]>;
+           /** What the notes, where the copy has them, do not say of the outputs' classes. */
+           classes(withNotes: boolean): CopiedClassesByOutput;
+           call?: LiveCall;
+        }
+      | undefined
+   > {
       const run =
          d.targetKind === "query"
             ? `run: ${identifier(d.queryName)}`
@@ -7445,27 +7508,49 @@ export class ExtractBinder {
       });
       const model = this.writtenModel(held.asWritten, d);
       try {
-         const prepared = await compileFacts(model.loadQuery(run));
+         const asWritten = model.loadQuery(run);
+         const { prepared, query, itself, overCopies } = await compileFacts(
+            asWritten,
+         ).then(
+            (prepared) => ({
+               prepared,
+               query: asWritten,
+               // A source target is read through a query of its own.
+               itself: d.targetKind !== "source",
+               overCopies: false,
+            }),
+            (error) => this.outputsOverCopies(d, scan, run, error),
+         );
+         const view = await readPreparedQuery(query);
          const fields = (
             prepared.resultExplore.structDef as { fields: readonly FieldDef[] }
          ).fields;
-         const call = liveCallOf(prepared);
+         // Over a copy, a drill would run on the copy.
+         const call = overCopies ? undefined : liveCallOf(prepared);
+         const notes = new Map(
+            fields.map((f) => [
+               f.name,
+               new Annotations(f.annotations)
+                  .texts()
+                  .filter(carriedNote)
+                  .map(noteSource),
+            ]),
+         );
+         const own = itself ? view : (readSourceQuery(view) ?? view);
          return {
-            notes: new Map(
-               fields.map((f) => [
-                  f.name,
-                  new Annotations(f.annotations)
-                     .texts()
-                     .filter(carriedNote)
-                     .map(noteSource),
-               ]),
-            ),
+            notes,
+            classes: (withNotes) =>
+               classesForCopy(
+                  view.modelDef,
+                  own as IrQuery,
+                  new Set(withNotes ? notes.keys() : []),
+               ),
             ...(call ? { call } : {}),
          };
       } catch (error) {
          // Not a refusal: the copy answers the same rows, without these notes.
          logger.warn(
-            "An extract's query did not compile as written, so its copy has no labels or docs",
+            "An extract's query did not compile as written, so its copy has no labels or docs, and its classes are unknown",
             {
                environmentName: this.env.environmentName,
                packageName: this.pkg.packageName,
@@ -7479,6 +7564,55 @@ export class ExtractBinder {
          );
          return undefined;
       }
+   }
+
+   /**
+    * `d`'s target where its file joins a target to another connection, and so
+    * compiles only over copies, which hold no notes: its own query as the
+    * file has it, notes included, over the copies of the others. Those that it
+    * copies stay as written, for their notes, unless such a join is on one: then
+    * they are read from their copies, which carry them.
+    */
+   private async outputsOverCopies(
+      d: ExtractDeclaration,
+      scan: ExtractScan,
+      run: string,
+      asWritten: unknown,
+   ): Promise<{
+      prepared: CompileFacts;
+      query: QueryMaterializer;
+      /** Whether `query` is the target's own query, not one over it. */
+      itself: boolean;
+      overCopies: boolean;
+   }> {
+      const text = scan.texts?.get(d.modelPath);
+      if (text === undefined || !d.reroot) throw asWritten;
+      // malloy-text: the author's own query, as the scanned file has it
+      const own =
+         d.targetKind === "view"
+            ? run
+            : `run: ${text.slice(d.reroot.start, d.reroot.end)}`;
+      const copied = new Set(withCopied(d, scan));
+      copied.delete(d);
+      for (const overCopies of copied.size > 0 ? [false, true] : [false]) {
+         try {
+            const files = await this.filesOverCopies(
+               scan,
+               new DescribeDeadline(
+                  DEFAULT_DESCRIBE_TIMEOUT_MS + ALL_SILENT_MS,
+               ),
+               d.queryName,
+               overCopies ? new Set() : copied,
+               overCopies ? copied : new Set(),
+            );
+            const query = this.writtenModel(files, d).loadQuery(own);
+            const prepared = await compileFacts(query);
+            return { prepared, query, itself: true, overCopies };
+         } catch {
+            // Over every copy next, or as the file as written failed.
+         }
+      }
+      throw asWritten;
    }
 
    /** `d`'s declaring file's model in `written`, translated once. */
@@ -7531,6 +7665,30 @@ export class ExtractBinder {
          fails: new Set(),
       };
    }
+}
+
+/** The classes of a copy whose query could not be read. */
+const UNKNOWN_CLASSES: CopiedClassesByOutput = new Map([
+   [EVERY_OUTPUT, { unknown: true }],
+]);
+
+/** `d`'s re-root as scanned, its outputs' classes unknown. */
+function unreadReroot(d: ExtractDeclaration): TextEdit {
+   const { text } = d.reroot!;
+   // malloy-text: a `where:` over one string literal (classesMarker)
+   const unknown = classesMarker(UNKNOWN_CLASSES);
+   const end = text.lastIndexOf(" }");
+   // malloy-text: the re-root as scanned, a table of the copy
+   const table = text.trimEnd();
+   // malloy-text: line breaks only
+   const breaks = "\n".repeat(newlines(text));
+   return {
+      ...d.reroot!,
+      text:
+         d.targetKind === "source"
+            ? `${table} -> { select: *; ${unknown} }${breaks}`
+            : `${text.slice(0, end)}; ${unknown}${text.slice(end)}`,
+   };
 }
 
 /** How many line breaks `text` holds. */
@@ -7603,7 +7761,7 @@ function orderByOf(compiled: CompiledExtractQuery): string {
 function copyStage(
    table: string,
    outputs: readonly { name: string; notes: string[]; timeframe?: string }[],
-   marker: string,
+   marker: (withNotes: boolean) => string,
    orderBy: string,
    breaks: number,
 ): string {
@@ -7617,7 +7775,7 @@ function copyStage(
             : ` ${field}`;
       });
       // malloy-text: the copy's table, its outputs, their ordering, and the re-root's marker
-      return `${table} -> { select:${fields.join(",")}${orderBy}${marker} }`;
+      return `${table} -> { select:${fields.join(",")}${orderBy}${marker(withNotes)} }`;
    };
    const full = stage(true);
    return newlines(full) <= breaks ? full : stage(false);

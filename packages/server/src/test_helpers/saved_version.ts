@@ -51,6 +51,7 @@ import {
 import { refreshStringCapabilities } from "../service/materialization/serve/source_capability";
 import type { WrittenSaves } from "../service/materialization/domain/binding";
 import { originOf } from "../service/materialization/domain/table_plans";
+import { compileURL } from "../service/core/compile_root";
 import { ModelPolicy } from "../service/model/model_policy";
 import type { Model } from "../service/package/model";
 import { contractFor } from "./contract_fixture";
@@ -206,6 +207,8 @@ interface BoundAs {
    manifestUnread?: boolean;
    /** Whether discovery lists only what each file exports. */
    curated?: boolean;
+   /** Whether a model finds those that were asked for before it, as in a package. */
+   findsSiblings?: boolean;
 }
 
 /** The bind of `made` over a manifest that names, for a source, a table of its connection. */
@@ -386,6 +389,7 @@ export async function servedVersion(
       } as unknown as Parameters<typeof registerExtractRerooter>[1]);
    }
    const lost = new Set<string>();
+   const served = new Map<string, Model>();
    return {
       record,
       bound,
@@ -407,8 +411,12 @@ export async function servedVersion(
                discoveryCuration: as.curated,
                snapshot: () => snapshot,
                materializedTables: { planned, bound: snapshot.entries },
+               siblingModelDefResolver: as.findsSiblings
+                  ? (url) => served.get(url)?.getModelDef()
+                  : undefined,
             }),
          });
+         served.set(compileURL(modelPath).href, model);
          model.setServedCopyContext(folder, config, plan.materializePlans);
          model.setStringCapabilityReader(refreshStringCapabilities);
          await model.refreshStringCapabilities();

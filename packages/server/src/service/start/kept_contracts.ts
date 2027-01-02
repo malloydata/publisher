@@ -13,7 +13,10 @@ import { ExtractDeclarationsRefusedError } from "../../errors";
 import { logger } from "../../logger";
 import { callerVisibleText } from "../../package_relative_text";
 import { redactSecrets } from "../../redaction";
-import type { Version } from "../../storage/DatabaseInterface";
+import type {
+   InputsHashChange,
+   Version,
+} from "../../storage/DatabaseInterface";
 import { errMessage } from "../../utils";
 import { compiledVersionKey } from "../address/compiled_model_key";
 import { VERSION_OUTPUT } from "../address/compiler_output";
@@ -35,8 +38,13 @@ import type {
    UnusableContract,
 } from "../environment/environment";
 import { areOfConnections } from "../extracts/extract_binding";
-import type { MissingInput } from "../inputs/capture";
+import {
+   type MissingInput,
+   projectAdvice,
+   readInAnotherProject,
+} from "../inputs/capture";
 import { decodeCheckState, verdictMap } from "../inputs/check_state";
+import { RunNotPlannedError } from "../materialization/domain/run_not_planned";
 import {
    type UpstreamTable,
    upstreamTableKey,
@@ -60,7 +68,7 @@ import {
 } from "../../errors";
 import { ExtractConnectionAwayError, Package } from "../package/package";
 import type { HeldChecks } from "./live_checks";
-import { keptPart } from "../inputs/capture_requests";
+import { keptPart, withInputsHash } from "../inputs/capture_requests";
 import { versionFolder } from "./version_folder";
 
 /** A version that a start can make. */
@@ -175,6 +183,7 @@ async function partOf(
    return {
       contract: () => contract,
       inputsHash,
+      keptAs: { requests: requests! },
       part: { missing },
       isNamed: hostsHash !== undefined,
       skipped: [],
@@ -186,8 +195,10 @@ interface KnownContract {
    /** The store's mark of it (`getContractMark`). Absent: the store has none. */
    mark?: string;
    contract(): VersionContract;
-   /** Of a whole contract, which 0.31.0 or later wrote. */
+   /** Of a whole contract, which 0.31.0 or later wrote, or of one whole in part. */
    inputsHash?: string;
+   /** Where the store has `inputsHash`: what it is replaced in. */
+   keptAs?: { hash: string } | { requests: string };
    /** The hash of the file at its host's location. */
    hostsHash?: string;
    isNamed: boolean;
@@ -221,6 +232,7 @@ export async function knownContract(
          return {
             contract: () => wholeContract(whole.file),
             inputsHash: whole.inputsHash,
+            keptAs: { hash: whole.hash },
             isNamed: whole.named,
             skipped: [],
             refusedBefore,
@@ -390,6 +402,7 @@ export function atStart(
       mark,
       contract,
       inputsHash,
+      keptAs,
       isNamed,
       skipped,
       refusedBefore,
@@ -424,6 +437,7 @@ export function atStart(
          });
          const held = contractToMakeWith(contract);
          const usable = usableConnections(environment);
+         const isOwn = await isOwnContract(environment, row, { isNamed });
          const scanned = declaresExtract
             ? await Package.extractsToMakeWith(
                  { packageName, packagePath: folder },
@@ -439,7 +453,7 @@ export function atStart(
             held,
             usable,
             (name) => dialectOf(environment, name),
-            { isPart: part !== undefined },
+            { isPart: part !== undefined, isOwn },
          );
          return {
             environmentName,
@@ -473,7 +487,11 @@ export function atStart(
          };
       },
       keep: async (made) => {
-         if (part) return part.missing;
+         const ofRow = { known: inputsHash, keptAs, made: made.inputsHash };
+         if (part) {
+            await keepInputsHash(environment, row, ofRow);
+            return part.missing;
+         }
          // What a catalog said of a table is kept, "it is not there" too.
          const { upstreamSchemas = {} } = contract();
          const missing = made.untyped
@@ -486,11 +504,7 @@ export function atStart(
                reason: "not_finished" as const,
             }));
          if (missing.length === 0 && skipped.length === 0) {
-            await keepInputsHash(environment, row, {
-               known: inputsHash,
-               made: made.inputsHash,
-               over: mark,
-            });
+            await keepInputsHash(environment, row, { ...ofRow, over: mark });
          }
          return missing;
       },
@@ -630,6 +644,52 @@ function usableConnections({
    return usable.set(PACKAGE_SANDBOX_CONNECTION, { type: "duckdb" });
 }
 
+/**
+ * Whether this server captured the whole of the contract that `row` goes by. One that
+ * it added to is still from the file that the version's host named.
+ */
+export async function isOwnContract(
+   { contracts }: StartingEnvironment,
+   { environmentId, packageName, versionId }: Version,
+   { isNamed }: Pick<KnownContract, "isNamed">,
+): Promise<boolean> {
+   if (isNamed) return false;
+   const key = [environmentId, packageName, versionId] as const;
+   const stored = await contracts?.getVersionContract(...key);
+   return !stored?.contractLocation;
+}
+
+/**
+ * Fails a run of a version that reads a table in another BigQuery project than its
+ * connection names now. Its queries go on there, but a table it built would take the
+ * place of the one that a version published since then reads.
+ */
+export async function refuseChangedProject({
+   environment,
+   row,
+   contract,
+   isNamed,
+}: VersionAtStart): Promise<void> {
+   if (!(await isOwnContract(environment, row, { isNamed }))) return;
+   const held = contractToMakeWith(contract);
+   const moved = [...usableConnections(environment)].flatMap(
+      ([name, { bigQueryProject }]) =>
+         bigQueryProject === undefined
+            ? []
+            : readInAnotherProject(held, { name, bigQueryProject }).map(
+                 (table) => ({ ...table, name }),
+              ),
+   );
+   if (moved.length === 0) return;
+   const tables = moved.map(
+      ({ path, name }) =>
+         `${JSON.stringify(path)} on connection ${JSON.stringify(name)}`,
+   );
+   throw new RunNotPlannedError(
+      `The BigQuery project of a connection was changed after this version was published, and the version reads ${tables.join(", ")} in the project from before. ${projectAdvice(moved)}`,
+   );
+}
+
 /** Each connection that a version may use, those of its earlier contract `file` too. */
 export function connectionsWith(
    environment: StartingEnvironment,
@@ -679,28 +739,45 @@ async function dialectOf(
  * compiles read, is whole: its text stays as it is and gets the hash. One at a
  * host's location is the host's: its version is worked out again at the next start,
  * which finds the saves. `over`: its mark when it was read. False: it is another now.
+ *
+ * One that has a hash, `known`, takes that of what was `made` in its place.
  */
 export async function keepInputsHash(
    { environmentName, contracts }: StartingEnvironment,
    { environmentId, packageName, versionId, contentHash }: Version,
    {
       known,
+      keptAs,
       made,
       over,
-   }: { known: string | undefined; made: string; over: string | undefined },
+   }: Pick<KnownContract, "keptAs"> & {
+      known: string | undefined;
+      made: string;
+      over?: string;
+   },
 ): Promise<boolean> {
    const which = { environmentName, packageName, versionId };
-   if (known !== undefined) {
-      if (known !== made) {
+   const key = [environmentId, packageName, versionId] as const;
+   try {
+      if (known !== undefined) {
+         if (known === made) return true;
          logger.warn(
-            "A version's models were compiled with other inputs than at its publish; the next start compiles them again",
+            "A version's models were compiled with other inputs than at its publish",
             which,
          );
+         if (keptAs) {
+            const change: InputsHashChange =
+               "hash" in keptAs
+                  ? { from: { ...keptAs, inputsHash: known }, to: made }
+                  : {
+                       from: keptAs,
+                       to: withInputsHash(keptAs.requests, made),
+                    };
+            // Where it is another by now, the next start goes by that one.
+            await contracts?.replaceInputsHash?.(...key, contentHash, change);
+         }
+         return true;
       }
-      return true;
-   }
-   try {
-      const key = [environmentId, packageName, versionId] as const;
       if (over !== (await contracts?.getContractMark?.(...key))) return false;
       const stored = await contracts?.getVersionContract(...key);
       if (!stored?.contract || stored.contractLocation !== null) return true;

@@ -91,6 +91,14 @@ export interface KeptVersionContract
    named: boolean;
 }
 
+/** `to`: the new inputs hash, or, for a contract whole in part, the new requests, which hold it. */
+export interface InputsHashChange {
+   from:
+      | Pick<KeptVersionContract, "hash" | "inputsHash">
+      | { requests: string };
+   to: string;
+}
+
 /** A contract file that a version's host named. */
 export interface NamedVersionContract {
    /** The file's exact text. */
@@ -195,6 +203,17 @@ export interface VersionContractStore {
       contract: WholeVersionContract,
       over?: string,
    ): Promise<KeptVersionContract | null>;
+   /**
+    * Set the inputs hash of the contract that the version has, and nothing else. False,
+    * and nothing written, unless it has `contentHash` and what `from` says was read.
+    */
+   replaceInputsHash?(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      contentHash: string,
+      change: InputsHashChange,
+   ): Promise<boolean>;
    /** What a version's last capture asked for, JSON; null when none is kept for its content. */
    getCaptureRequests?(
       environmentId: string,

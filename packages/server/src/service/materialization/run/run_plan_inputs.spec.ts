@@ -122,8 +122,15 @@ function overStored(over: OverStoredBase, built: BuildManifest) {
 }
 
 function tableAsBuilt(table: TablePlan, built: BuildManifest) {
-   const { source, target, columnOrigins, overStoredBase, ...data } =
-      table as TablePlan & { overStoredBase?: OverStoredBase };
+   // Its `definition` is what the plan compares, which no build reads.
+   const {
+      source,
+      target,
+      columnOrigins,
+      overStoredBase,
+      definition: _definition,
+      ...data
+   } = table as TablePlan & { overStoredBase?: OverStoredBase };
    return {
       ...data,
       source: sourceAsBuilt(source, built),

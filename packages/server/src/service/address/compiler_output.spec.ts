@@ -337,19 +337,38 @@ it("lists versions again after a change of what judges an author's SQL, and comp
    }
 });
 
-it("counts a row's models as good where only the plan of stored tables and the listings have changed since", () => {
-   // What releases from 0.32.3 on state where this release's file differs.
+it("counts a row's models as good where only the plan of stored tables, the listings and the SQL rules have changed since", () => {
+   // What 0.32.3 to 0.32.7 state where this release's file differs.
    const storedTables =
       "bc3d8792f6fc0da08184b9742e679e985f477abbd386ac8299d2fd7c1027d071";
-   const of0323 = outputsOf({ ...stated, storedTables }).versionOutput;
+   const sqlRules = {
+      ...stated.sqlRules,
+      "duckdb/duckdb_introspection.ts":
+         "a569130d6a640ce0cbef815b17ff25f9d7f8fd0b5bc1e964f8a399729d5a338f",
+      "duckdb/duckdb_lockdown.ts":
+         "f3124a4e73d8d821ed2529f542cec54c4575ceb2edc7c52e7203afbca84ab6ef",
+   };
+   const of0326 = outputsOf({
+      ...stated,
+      planChanges: [],
+      sqlRules,
+   }).versionOutput;
+   const of0323 = outputsOf({
+      ...stated,
+      storedTables,
+      planChanges: [],
+      sqlRules,
+   }).versionOutput;
    expect([...outputsOfGoodModels(stated)].sort()).toEqual(
-      [VERSION_OUTPUT, of0323].sort(),
+      [VERSION_OUTPUT, of0323, of0326].sort(),
    );
    // 0.31.0 to 0.32.2 differ by more: a model file's key is made another way
    // since (`changes`).
    const before = {
       ...stated,
       storedTables,
+      planChanges: [],
+      sqlRules,
       changes: stated.changes.slice(0, 1),
    };
    const of0320 = outputsOf(before);
@@ -362,10 +381,16 @@ it("counts a row's models as good where only the plan of stored tables and the l
       expect(outputsOfGoodModels(stated).has(versionOutput)).toBe(false);
       expect(compilerOutput).not.toBe(COMPILER_OUTPUT);
    }
-   // What those releases write in a binding's row. Once more than these two
-   // differ, take the first out, here and in the list.
+   // What those releases write in a binding's row. Once more than these four
+   // differ, take the first two out, here and in the list.
    if (path.sep === "/") {
-      expect([of0323, of0320.versionOutput, of031.versionOutput]).toEqual([
+      expect([
+         of0326,
+         of0323,
+         of0320.versionOutput,
+         of031.versionOutput,
+      ]).toEqual([
+         "0c6c2f527bcd90c14e19047cd9c376521ef59043af97a953eb9c4da092562b6f",
          "178cbee62f94d4886c8ea1d83f8be93d3be6cfe538e066b62ced55361238224c",
          "f486185e7e390ae581d61f28f595d773c9452abe2fd10a0845ffc6e06912ebea",
          "cd3ebfec9bc788e882061ea95e38fe5d69d3103ee49b60df6c7b8ae1ba3ce005",
@@ -378,6 +403,7 @@ it("counts a row's models as good where only the plan of stored tables and the l
    ]) {
       const good = outputsOfGoodModels({ ...stated, ...change });
       expect(good.has(of0323)).toBe(false);
+      expect(good.has(of0326)).toBe(false);
       expect(good.has(VERSION_OUTPUT)).toBe(false);
    }
 });

@@ -79,6 +79,7 @@ import {
 } from "../materialization/domain/freshness";
 import type { ExtractPackageWindowMax } from "../materialization/domain/extract_generation";
 import { identifier, stringLiteral } from "../core/malloy_text";
+import { REROOT_MARKER_PREFIX } from "../governance/copied_classes";
 import { overlayKey } from "../core/overlay_key";
 import type { QueryMetadata } from "../connections/query_metadata";
 import { readQueryMetadataGroup } from "../materialization/domain/query_metadata_group";
@@ -2470,9 +2471,6 @@ function derivesFrom(
  * The replacement keeps the replaced text's line breaks, so every line after
  * it keeps its number.
  */
-/** What a re-root's marker compares to itself: this prefix, a space, and the target. */
-export const REROOT_MARKER_PREFIX = "publisher-extract-reroot";
-
 /**
  * The `where:` that marks a re-root's projection stage, the stage a call of
  * target `<connection>.<target>` reads its copy through: a comparison of

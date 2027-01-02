@@ -66,6 +66,7 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    mixedBigintKeys: false,
    unprovenKeyGrouping: undefined,
    binary64Types: undefined,
+   answersInexactLive: false,
    containerCatalog: undefined,
    caseSensitiveCollationNames: false,
 });
@@ -224,6 +225,10 @@ export const EVIDENCE: Readonly<
       ),
       binary64Types: pg(
          "binary64Types: format_type spells float8 and float(25..53) as double precision",
+      ),
+      answersInexactLive: probe(
+         "tests/component/r4/stored_join_numbers.component.spec.ts",
+         "answersInexactLive: a joined bigint is read live, a smaller number from the table",
       ),
       ungroupableTypes: pg(
          "ungroupableTypes: each listed native type fails GROUP BY, and jsonb groups",

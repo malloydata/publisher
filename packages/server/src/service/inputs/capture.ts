@@ -45,6 +45,11 @@ import { canonicalJson } from "../address/digest";
 import { within } from "../core/deadline";
 import { savedTargetPath } from "../core/saved_target";
 import {
+   bigQueryDefaultProject,
+   connectionConfigOf,
+   underBigQueryProject,
+} from "../connections/connection_type";
+import {
    copiedTargetSchema,
    predictedTargetSchema,
 } from "../extracts/extract_binding";
@@ -69,6 +74,7 @@ import {
    type VersionContract,
 } from "./contract";
 import { heldByContract } from "./contract_config";
+import { ContractSchemas } from "./contract_schemas";
 import {
    defShape,
    rawTypeRefusal,
@@ -302,6 +308,9 @@ interface ReadLimits {
 
 const NOT_IN_TIME = "It was not read in time.";
 
+const PROJECT_CHANGED =
+   "The BigQuery project of its connection was changed after this version was published, and the version reads other tables of the connection in the project from before.";
+
 const HOLDS_CREDENTIAL = `It has a password or a signed link written into it. ${INSTEAD_OF_CREDENTIAL}`;
 
 const AFTER_FINISH =
@@ -363,15 +372,20 @@ export class Capture {
        * that is bound. For a run: no contract holds them.
        */
       private readonly takesCopies = false,
+      /** `isOwn`: this server captured `file` itself. */
+      from?: { isOwn?: boolean },
    ) {
       this.file = file;
-      const inFile = file && heldByContract(file);
+      const inFile = file && heldByContract(file, from);
       this.#lookup = lookup;
       this.#held = (connection) => {
          const held = inFile?.(connection);
          return {
             table: (path) =>
                held?.table(path) ??
+               (from?.isOwn
+                  ? this.#inChangedProject(connection, path)
+                  : undefined) ??
                this.#answer<TableSourceDef>(connection, "table", path),
             sql: async (text) =>
                (await held?.sql(text)) ??
@@ -671,6 +685,41 @@ export class Capture {
       const keyOf = (r: CaptureRequest) =>
          readKey(r.connectionName, r.kind, r.asked);
       return all.sort((a, b) => compare(keyOf(a), keyOf(b)));
+   }
+
+   /**
+    * Refuses a table that the file lacks and that is named without its project, where
+    * the file holds others of the connection in a project from before: the two would
+    * be of two projects.
+    */
+   #inChangedProject(
+      connection: InfoConnection,
+      path: string,
+   ): { refused: string } | undefined {
+      const { name, dialectName: dialect } = connection;
+      const project = bigQueryDefaultProject(connectionConfigOf(connection));
+      if (
+         !this.file ||
+         project === undefined ||
+         underBigQueryProject(project, path) === undefined
+      ) {
+         return undefined;
+      }
+      const on = { name, bigQueryProject: project };
+      const moved = readInAnotherProject(this.file, on);
+      if (moved.length === 0) return undefined;
+      const answer = { refused: `${PROJECT_CHANGED} ${projectAdvice(moved)}` };
+      const key = readKey(name, "table", path);
+      if (!this.#finished && !this.#asked.has(key)) {
+         this.#asked.set(key, {
+            connectionName: name,
+            kind: "table",
+            asked: path,
+            dialect,
+            answer,
+         });
+      }
+      return answer;
    }
 
    /** The stored answer, or undefined for the caller to read it and store it. */
@@ -1000,6 +1049,42 @@ export function askedFor(input: InputContract): string[] {
       ...(input.alsoAskedAs ?? []),
    ];
 }
+
+/** `path`, as models name it, and where the contract holds it. */
+interface MovedTable {
+   path: string;
+   handle: string;
+}
+
+/**
+ * The tables that `contract`, which this server captured, holds under another BigQuery
+ * project than `bigQueryProject`, which connection `name` names now.
+ */
+export function readInAnotherProject(
+   contract: VersionContract,
+   { name, bigQueryProject }: { name: string; bigQueryProject: string },
+): MovedTable[] {
+   const schemas = new ContractSchemas(contract, { isOwn: true });
+   const on = {
+      name,
+      connectionType: "bigquery",
+      bigQueryProject,
+      extractAddresses: new Map<string, string>(),
+   };
+   const asked = contract.inputs
+      .filter((i) => i.kind === "table" && i.connectionName === name)
+      .flatMap(askedFor);
+   return [...new Set(asked)].flatMap((path) => {
+      const held = schemas.heldTable(on, path);
+      return held?.isMoved ? [{ path, handle: held.handle }] : [];
+   });
+}
+
+/** What to do about `moved`. No setting leads back to where none named a project. */
+export const projectAdvice = (moved: readonly MovedTable[]): string =>
+   moved.some(({ handle }) => handle.startsWith("`{{projectId}}`"))
+      ? "Publish a new version."
+      : "Set the connection's project back, or publish a new version.";
 
 /** `held` as it is, with the columns that only `input` watches. */
 function withColumnsOf(

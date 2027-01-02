@@ -49,12 +49,12 @@ export interface SourceBuild {
 /**
  * A planned table as plain data: its {@link TablePlan} less the compiled
  * source, its build target and the rollup's over-stored-base compile, which
- * hold the compiler that planned them, and its column origins, which only a
- * build on the planning thread reads.
+ * hold the compiler that planned them, and its column origins and definition, which
+ * only the planning thread reads.
  */
 export type TablePlanData = DistributiveOmit<
    TablePlan,
-   "source" | "target" | "overStoredBase" | "columnOrigins"
+   "source" | "target" | "overStoredBase" | "columnOrigins" | "definition"
 > & {
    /** The planned source's name: the author's, for a `#(materialize)` table. */
    name: string;
@@ -211,6 +211,8 @@ export interface PackagePlan<Finding = unknown> {
     * so (`PackageWarning.neverLive: null`). Absent: none.
     */
    neverLiveUnknown?: readonly string[];
+   /** See `CompiledBuildPlan.misreading`. */
+   misreading?: readonly string[];
    /** The base and grain of each rollup in `plan.refusedSources`, by sourceID. */
    refusedRollups: Record<string, RefusedRollup>;
    databaseSourceEligibility: DatabaseSourceEligibility;

@@ -30,7 +30,7 @@ import {
    destinationTablePath,
    type DestinationMove,
 } from "../materialization/domain/destination_table_path";
-import type { VersionContract } from "./contract";
+import type { ContractRelease, VersionContract } from "./contract";
 import { schemaRefusal } from "./schema_shape";
 
 /** What says where a connection reads the table a compile asks it for. */
@@ -57,6 +57,17 @@ interface HeldTable {
    handle: string;
    /** It is an extract's target, whose state is the extract binder's. */
    extractTarget?: true;
+   /** The settings lead the name to another project now ({@link ContractSchemas.heldTable}). */
+   isMoved?: true;
+}
+
+/**
+ * Whether a contract of `release` says every path that a table was asked for by
+ * (`alsoAskedAs`): Publisher before 0.31.0 does not. A build from source is 0.0.0.
+ */
+function saysEachPath(release: ContractRelease | undefined): boolean {
+   const [major, minor] = (release?.publisher ?? "0.1").split(".").map(Number);
+   return major !== 0 || minor === 0 || minor >= 31;
 }
 
 export class ContractSchemas {
@@ -64,8 +75,15 @@ export class ContractSchemas {
    /** The handles held for a path another than the handle, by the path asked. */
    private readonly readElsewhere = new Map<string, string[]>();
    private readonly sql = new Map<string, unknown>();
+   /** Whether a table may be found under a project that the settings name no more. */
+   private readonly keepsProject: boolean;
 
-   constructor(contract: VersionContract) {
+   constructor(
+      contract: VersionContract,
+      /** `isOwn`: this server captured it, so it is not one that its host named. */
+      { isOwn = false }: { isOwn?: boolean } = {},
+   ) {
+      this.keepsProject = isOwn && saysEachPath(contract.capturedBy);
       for (const input of contract.inputs) {
          if (input.schema === undefined) continue;
          if (input.kind === "table") {
@@ -115,6 +133,13 @@ export class ContractSchemas {
     * contract holds the table there as read for `path` (named, as Malloy names
     * every table read, `<connection>:<path>`). Undefined when it does not hold
     * the read.
+    *
+    * A BigQuery connection may have been given another project since the capture. In
+    * a contract that this server captured, `path` is then where it was read, when
+    * that is one project: the version goes on as its kept files do. Not where the
+    * contract has another such table in the project named now, or the version would
+    * read two. In a host's contract it is not, for the file alone would choose the
+    * project that is read.
     */
    heldTable(on: ConnectionReads, path: string): HeldTable | undefined {
       const held = this.readElsewhere.get(inputKey(on.name, path)) ?? [];
@@ -135,9 +160,31 @@ export class ContractSchemas {
            : on.bigQueryProject !== undefined
              ? underBigQueryProject(on.bigQueryProject, path)
              : undefined;
-      return readAt !== undefined && held.includes(readAt)
-         ? { handle: readAt }
+      if (readAt === undefined) return undefined;
+      if (held.includes(readAt)) return { handle: readAt };
+      if (
+         !this.keepsProject ||
+         on.movesTo ||
+         on.connectionType !== "bigquery" ||
+         this.#holdsAnyUnder(readAt.slice(0, -path.length), on.name)
+      ) {
+         return undefined;
+      }
+      const [before, ...others] = held.filter((h) => h.endsWith(`.${path}`));
+      return before !== undefined && others.length === 0
+         ? { handle: before, isMoved: true }
          : undefined;
+   }
+
+   /** Whether a table that was asked for without its project is held at `project`. */
+   #holdsAnyUnder(project: string, connectionName: string): boolean {
+      return [...this.readElsewhere].some(([asked, handles]) =>
+         handles.some(
+            (handle) =>
+               handle.startsWith(project) &&
+               asked === inputKey(connectionName, handle.slice(project.length)),
+         ),
+      );
    }
 
    /** Whether the contract holds the `.sql()` read of `selectStr` on `connectionName`. */

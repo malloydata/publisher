@@ -143,6 +143,8 @@ export interface ConsideredVariant {
    tableIds?: VariantSkipExplanation["tableIds"];
    /** A comparison decline's account ({@link VariantSkipExplanation.comparison}). */
    comparison?: VariantSkipExplanation["comparison"];
+   /** {@link VariantSkipExplanation.differsFromLive}. */
+   differsFromLive?: VariantSkipExplanation["differsFromLive"];
 }
 
 /**
@@ -335,7 +337,12 @@ function explanationOf(
 ): Partial<
    Pick<
       ConsideredVariant,
-      "code" | "callerDetail" | "members" | "tableIds" | "comparison"
+      | "code"
+      | "callerDetail"
+      | "members"
+      | "tableIds"
+      | "comparison"
+      | "differsFromLive"
    >
 > {
    try {
@@ -349,6 +356,9 @@ function explanationOf(
          ...(explained.members ? { members: explained.members } : {}),
          ...(explained.tableIds ? { tableIds: explained.tableIds } : {}),
          ...(explained.comparison ? { comparison: explained.comparison } : {}),
+         ...(explained.differsFromLive
+            ? { differsFromLive: true as const }
+            : {}),
       };
    } catch {
       return {};

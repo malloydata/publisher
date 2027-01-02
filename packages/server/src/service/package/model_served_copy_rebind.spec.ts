@@ -27,6 +27,7 @@ import {
 } from "bun:test";
 import { logger } from "../../logger";
 import { installSettings } from "../../test_helpers/settings_env";
+import { contractsOf } from "../../test_helpers/contract_fixture";
 import { recordModelCapabilities } from "../../test_helpers/string_capability";
 import { materializationFixture } from "../../test_helpers/materialization_fixture";
 import type { Binding } from "../materialization/domain/binding";
@@ -50,6 +51,11 @@ const BINDING: Binding = {
    tablePath: "mz_rebind",
    schema: [{ name: "total", type: "BIGINT" }],
 };
+
+/** Serve `model` from `bindings`, each with the contract its build recorded. */
+function serveFrom(model: Model, bindings: Binding[]): void {
+   model.setServeBindings(bindings, contractsOf(bindings));
+}
 
 /** A model over `originalText`, with the context its package would set. */
 async function buildModel(originalText: string, storageSQL: string) {
@@ -113,7 +119,7 @@ describe("a served copy compiles once per thing it is compiled from", () => {
 
    it("keeps the compiled copy when its context is set again unchanged", async () => {
       const { model, dir, connMap, plans } = await buildModel(PLAIN, STORED);
-      model.setServeBindings([BINDING]);
+      serveFrom(model, [BINDING]);
       await model.prepareServedCopy();
       const first = compileCount();
       expect(first).toBeGreaterThan(0);
@@ -133,7 +139,7 @@ describe("a served copy compiles once per thing it is compiled from", () => {
 
    it("recompiles when the context or the bindings change", async () => {
       const { model, dir, connMap, plans } = await buildModel(PLAIN, STORED);
-      model.setServeBindings([BINDING]);
+      serveFrom(model, [BINDING]);
       await model.prepareServedCopy();
       let seen = compileCount();
       const recompiled = async () => {
@@ -153,7 +159,7 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       await connMap
          .get("duckdb")!
          .runSQL("CREATE OR REPLACE TABLE mz_rebind_2 AS SELECT 61 AS total");
-      model.setServeBindings([{ ...BINDING, tablePath: "mz_rebind_2" }]);
+      serveFrom(model, [{ ...BINDING, tablePath: "mz_rebind_2" }]);
       expect(await recompiled()).toBe(true);
       expect(await recompiled()).toBe(false);
    });
@@ -166,7 +172,7 @@ describe("a served copy compiles once per thing it is compiled from", () => {
          freshnessWindowSeconds: 10 * 365 * 86400,
          freshnessFallback: "live",
       });
-      model.setServeBindings([asOf("2026-01-01T00:00:00.000Z")]);
+      serveFrom(model, [asOf("2026-01-01T00:00:00.000Z")]);
       await model.prepareServedCopy();
       expect(await total(model)).toBe(60);
       const seen = compileCount();
@@ -175,14 +181,14 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       // A new data-as-of instant, a new window or fallback: none of it is
       // read by the compile.
       const later = asOf("2026-02-01T00:00:00.000Z");
-      model.setServeBindings([later]);
+      serveFrom(model, [later]);
       await model.prepareServedCopy();
-      model.setServeBindings([
+      serveFrom(model, [
          { ...later, freshnessWindowSeconds: 20 * 365 * 86400 },
       ]);
       await model.prepareServedCopy();
       const last: Binding = { ...later, freshnessFallback: "refuse" };
-      model.setServeBindings([last]);
+      serveFrom(model, [last]);
       await model.prepareServedCopy();
       expect(compileCount()).toBe(seen);
       expect(await total(model)).toBe(60);
@@ -203,19 +209,19 @@ describe("a served copy compiles once per thing it is compiled from", () => {
    it("keeps the latest bind's copy when an older bind's compile finishes after it", async () => {
       const { model } = await buildModel(PLAIN, STORED);
       const asOf = (iso: string): Binding => ({ ...BINDING, freshAsOf: iso });
-      model.setServeBindings([asOf("2026-01-01T00:00:00.000Z")]);
+      serveFrom(model, [asOf("2026-01-01T00:00:00.000Z")]);
       await model.prepareServedCopy();
       const seen = compileCount();
       // What a package's bind does: empty, then the tables again, each
       // compiling at bind without waiting for the one before.
-      model.setServeBindings([]);
+      serveFrom(model, []);
       const emptied = model.prepareServedCopy();
-      model.setServeBindings([asOf("2026-02-01T00:00:00.000Z")]);
+      serveFrom(model, [asOf("2026-02-01T00:00:00.000Z")]);
       const rebound = model.prepareServedCopy();
       await Promise.all([emptied, rebound]);
       // The empty copy, compiled for the older bind, did not replace the
       // reused one: a freshness-only rebind after it compiles nothing.
-      model.setServeBindings([asOf("2026-03-01T00:00:00.000Z")]);
+      serveFrom(model, [asOf("2026-03-01T00:00:00.000Z")]);
       await model.prepareServedCopy();
       expect(compileCount()).toBe(seen);
       expect(await total(model)).toBe(60);
@@ -226,11 +232,11 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       await connMap
          .get("duckdb")!
          .runSQL("CREATE OR REPLACE TABLE mz_rebind_b AS SELECT 60 AS total");
-      model.setServeBindings([BINDING]);
+      serveFrom(model, [BINDING]);
       await model.prepareServedCopy();
       let seen = compileCount();
       const recompiledFor = async (b: Binding) => {
-         model.setServeBindings([b]);
+         serveFrom(model, [b]);
          await model.prepareServedCopy();
          const more = compileCount() > seen;
          seen = compileCount();
@@ -280,7 +286,7 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       ).sourceIDOf("X")!;
       const start = Date.now();
       try {
-         model.setServeBindings([
+         serveFrom(model, [
             {
                ...BINDING,
                sourceIDs: [id],
@@ -310,7 +316,7 @@ describe("a served copy compiles once per thing it is compiled from", () => {
 
    it("compiles nothing for a model with no bindings", async () => {
       const { model } = await buildModel(PLAIN, STORED);
-      model.setServeBindings([]);
+      serveFrom(model, []);
       await model.prepareServedCopy();
       expect(compileCount()).toBe(0);
       expect(model.servedCopySourceIDs()).toEqual(new Set());
@@ -349,7 +355,7 @@ describe("a served copy compiles once per thing it is compiled from", () => {
       const { model, connMap, dir } = await failingModel();
       const failing = FAILING;
       {
-         model.setServeBindings([failing]);
+         serveFrom(model, [failing]);
          await model.prepareServedCopy();
          const first = compileCount();
          expect(first).toBeGreaterThan(0);
@@ -378,7 +384,7 @@ describe("a served copy compiles once per thing it is compiled from", () => {
                "CREATE OR REPLACE TABLE mz_rebind_3 AS " +
                   `SELECT 60 AS "TOTAL", 'from_storage' AS "SECRET"`,
             );
-         model.setServeBindings([{ ...failing, tablePath: "mz_rebind_3" }]);
+         serveFrom(model, [{ ...failing, tablePath: "mz_rebind_3" }]);
          await model.prepareServedCopy();
          expect(compileCount()).toBeGreaterThan(first);
          expect(steppedBack()).toBe(2);
@@ -388,7 +394,7 @@ describe("a served copy compiles once per thing it is compiled from", () => {
    it("neither reads nor seeds the memo from a preview, which pins no time", async () => {
       const { model, connMap, dir } = await failingModel();
       // The live copy fails and remembers it.
-      model.setServeBindings([FAILING]);
+      serveFrom(model, [FAILING]);
       await model.prepareServedCopy();
       let seen = compileCount();
       const compiled = () => {

@@ -351,7 +351,8 @@ const ROUTER: Record<string, Record<string, string>> = {
          "view, database tables": "skipped row_level_gate",
          "view, no table": "skipped row_level_gate",
          "rollup, database tables": "used, past the gate",
-         "rollup, no table": "used, past the gate",
+         // Nothing says what such a table holds.
+         "rollup, no table": "skipped does_not_answer",
          "served, database tables": "used, past the gate",
          "served, no table": "skipped row_level_gate",
       },

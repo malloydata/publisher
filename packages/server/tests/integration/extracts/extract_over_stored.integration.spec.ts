@@ -90,7 +90,62 @@ source: e_zp is credible.table('e_zp') extend { measure: n is count() }
 `;
 }
 
-/** Each package, and the reader of its extract when it builds one. */
+/** Extracts over `s`, whose stored table does not give `d.amount` back exactly. */
+const JOINED_AMOUNTS = {
+   e_ja_all: "s -> { group_by: id, amount is d.amount }",
+   e_ja_sum: "s -> { aggregate: top is max(d.amount), n is count() }",
+   e_ja_where: "scoped -> { group_by: id }",
+   e_ja_filter: "s -> { where: d.amount > 1.5; group_by: id }",
+   e_ja_both: "both -> { group_by: id, amount is d.amount, other is t.id }",
+   e_ja_again: "again -> { group_by: id, shown }",
+   e_ja_again_where: "again -> { where: id != 1; group_by: id, shown }",
+   // The plan refuses the table of `refused`, and with it that of `over_refused`.
+   e_ja_over_again: "refused -> { group_by: id, next }",
+   e_ja_over_over: "over_refused -> { group_by: next, n }",
+   e_ja_total:
+      "s -> { aggregate: is_over_one is pick 1 when own.sum() > 1 else 0 }",
+   // The plan refuses the table of `summed`.
+   e_ja_over_total: "summed -> { group_by: id }",
+};
+
+const joinedAmounts = (keys = "") => `${H}
+source: d is pg.table('public.orders') extend { primary_key: id }
+#(materialize) inline=["d"] ${keys}
+source: s is pg.table('public.orders') extend {
+  primary_key: id
+  join_one: d on id = d.id
+  dimension:
+    own is d.id
+    shown is length(amount::string)
+}
+#(materialize)
+source: t is pg.table('public.orders') extend { primary_key: id }
+#(materialize)
+source: summed is s -> { group_by: id; aggregate: z is own.sum() }
+source: scoped is s extend { where: d.amount > 1.5 }
+source: both is s extend { join_one: t on id = t.id }
+source: again is s extend { except: amount } extend {
+  dimension: amount is 7
+  where: id != 9
+}
+#(materialize)
+source: texted is pg.sql("select id, amount from public.orders") extend {
+  dimension:
+    a is id
+    next is a + 1
+}
+#(materialize)
+source: refused is texted extend { except: a } extend {
+  dimension: a is 7
+} -> { group_by: id, next }
+#(materialize)
+source: over_refused is refused -> { group_by: next; aggregate: n is count() }
+`;
+
+/**
+ * Each package, and the reader of its extract when it builds one. One with no stored
+ * table that holds what its query reads as live does is built from its origin.
+ */
 const PKGS: Record<
    string,
    { text: string; reader?: string; files?: Record<string, string> }
@@ -564,6 +619,54 @@ source: e_arg_default is credible.table('e_arg_default') extend { measure: n is 
 source: e_arg_other is credible.table('e_arg_other') extend { measure: n is count() }
 `,
    },
+   joined_amounts: {
+      text:
+         joinedAmounts() +
+         Object.entries(JOINED_AMOUNTS)
+            .map(
+               ([name, text]) => `
+#(extract) into="credible.${name}" freshness.window="1h"
+query: ${name}_extract is ${text}
+source: ${name} is credible.table('${name}') extend { measure: rows_held is count() }
+`,
+            )
+            .join("") +
+         `
+#(extract) into="credible.e_ja_chain" freshness.window="1h"
+query: e_ja_chain_extract is e_ja_all -> { group_by: id, amount }
+source: e_ja_chain is credible.table('e_ja_chain') extend { measure: n is count() }
+`,
+   },
+   joined_refuse: {
+      text: `${joinedAmounts('freshness.window="1h" freshness.fallback="refuse"')}
+#(extract) into="credible.e_jr" freshness.window="1h"
+query: e_jr_extract is s -> { group_by: id, amount is d.amount }
+source: e_jr is credible.table('e_jr') extend { measure: n is count() }
+`,
+   },
+   // A stored table that does not give a field back, beside one with a bound.
+   joined_beside: {
+      text: `${joinedAmounts()}
+#(materialize) freshness.window="1h"
+source: late is pg.table('public.orders') -> { group_by: id } extend { primary_key: id }
+source: beside is s extend { join_one: late on id = late.id }
+#(extract) into="credible.e_jb" freshness.window="1h"
+query: e_jb_extract is beside -> { group_by: id, amount is d.amount, other is late.id }
+source: e_jb is credible.table('e_jb') extend { measure: n is count() }
+`,
+   },
+   joined_gone: {
+      text: `${H}source: d is pg.table('public.rates') extend { primary_key: id }
+#(materialize) inline=["d"]
+source: s is pg.table('public.orders') extend {
+  primary_key: id
+  join_one: d on id = d.id
+}
+#(extract) into="credible.e_jg" freshness.window="1h"
+query: e_jg_extract is s -> { group_by: id, rate is d.rate }
+source: e_jg is credible.table('e_jg') extend { measure: n is count() }
+`,
+   },
    // No stored table answers: it groups finer than the rollup's grain.
    finer: {
       text: `${H}source: f is pg.table('public.orders') extend {
@@ -687,6 +790,9 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       );
       await origin.runSQL(
          "INSERT INTO public.orders VALUES (1, '2026-01-01', 1.10), (2, '2026-01-02', 2.20)",
+      );
+      await origin.runSQL(
+         "CREATE TABLE public.rates AS SELECT id, amount AS rate FROM public.orders",
       );
       const data = tempDir("xos-data-");
       cleanups.push(data.cleanup);
@@ -1288,5 +1394,187 @@ describe.skipIf(!url)("an extract over a stored source", () => {
             physicalTableName: built.physicalTableName,
          }),
       ]);
+   });
+
+   describe("where a stored table does not hold a field as live gives it", () => {
+      const entriesOf = (built: Run) =>
+         Object.values(built.manifest?.entries ?? {});
+      const rowsOf = async (pkg: string, malloy: string) => {
+         const answer = await query(pkg, malloy);
+         const why = String(
+            (answer as { body?: { message?: string } }).body?.message ?? "",
+         );
+         expect([malloy, answer.status, why]).toEqual([malloy, 200, ""]);
+         return (answer as { rows: Record<string, unknown>[] }).rows
+            .map((row) => JSON.stringify(Object.entries(row).sort()))
+            .sort();
+      };
+
+      it("builds the whole extract from the origin, with each condition of its query", async () => {
+         const first = await run("joined_amounts");
+         expect([first.status, first.manifest?.failures ?? {}]).toEqual([
+            "MANIFEST_FILE_READY",
+            {},
+         ]);
+         // Only the stored tables change, and only the origin gains a row.
+         const tables = entriesOf(first).filter((e) => !e.extract);
+         expect(tables).toHaveLength(3);
+         for (const e of tables) {
+            await origin.runSQL(
+               `UPDATE ${e.physicalTableName} SET id = id + 100`,
+            );
+         }
+         await origin.runSQL(
+            "INSERT INTO public.orders VALUES (10, '2026-01-10', 10.10)",
+         );
+         const from = Date.now();
+         const built = await run("joined_amounts");
+         expect([built.status, built.manifest?.failures ?? {}]).toEqual([
+            "MANIFEST_FILE_READY",
+            {},
+         ]);
+         for (const [name, text] of Object.entries(JOINED_AMOUNTS)) {
+            const live = await rowsOf("joined_amounts", `run: ${text}`);
+            expect(live.length).toBeGreaterThan(0);
+            expect([
+               name,
+               await rowsOf("joined_amounts", `run: ${name} -> { select: * }`),
+            ]).toEqual([name, live]);
+         }
+         expect(
+            await rowsOf("joined_amounts", "run: e_ja_where -> { select: * }"),
+         ).not.toContain('[["id",1]]');
+
+         // None names a stored table, and each is as of its own build.
+         const extracts = entriesOf(built).filter((e) => e.extract);
+         expect(extracts).toHaveLength(12);
+         const chained = extracts.filter((e) => e.extract?.upstreams);
+         expect(chained).toHaveLength(1);
+         for (const e of extracts) {
+            expect(Date.parse(e.dataAsOf!)).toBeGreaterThanOrEqual(from);
+         }
+         // The chained one is as old as the one it reads.
+         const [read] = chained[0].extract!.upstreams!;
+         expect(read).toMatchObject({ kind: "extract", generation: 2 });
+         expect(extracts.filter((e) => e !== chained[0])).toContainEqual(
+            expect.objectContaining({ dataAsOf: chained[0].dataAsOf }),
+         );
+         expect(
+            await rowsOf("joined_amounts", "run: e_ja_chain -> { select: * }"),
+         ).toEqual(
+            await rowsOf("joined_amounts", "run: e_ja_all -> { select: * }"),
+         );
+      });
+
+      it("builds it where the stored source never answers live", async () => {
+         // The first run's tables have an age from the next run on.
+         await run("joined_refuse");
+         const built = await run("joined_refuse");
+         expect([built.status, built.manifest?.failures ?? {}]).toEqual([
+            "MANIFEST_FILE_READY",
+            {},
+         ]);
+         expect(
+            (await rowsOf("joined_refuse", "run: e_jr -> { select: * }"))[0],
+         ).toBe('[["amount",1.1],["id",1]]');
+      });
+
+      it("builds it in a host's run, beside the stored table that the host names", async () => {
+         const p = await plan("joined_refuse");
+         const sources = Object.values(p.sources);
+         const extract = sources.find((s) => s.extract)!;
+         const stored = entriesOf(await run("joined_refuse")).filter(
+            (e) => !e.extract,
+         );
+         const from = Date.now();
+         const address = extract.sourceEntityId;
+         const built = await run("joined_refuse", {
+            buildInstructions: {
+               sources: [
+                  {
+                     sourceEntityId: address,
+                     materializedTableId: "g21",
+                     physicalTableName: `${address}__g21`,
+                     destination: "credible",
+                     generation: 21,
+                     extract: {},
+                  },
+               ],
+               referenceManifest: stored.map((e) => ({
+                  sourceEntityId: e.sourceEntityId,
+                  physicalTableName: e.physicalTableName,
+                  builtAt: e.builtAt,
+                  dataAsOf: e.dataAsOf,
+               })),
+            },
+         });
+         expect([built.status, built.manifest?.failures ?? {}]).toEqual([
+            "MANIFEST_FILE_READY",
+            {},
+         ]);
+         const entry = entriesOf(built).find((e) => e.extract)!;
+         expect(entry.extract?.upstreams).toBeUndefined();
+         expect(Date.parse(entry.dataAsOf!)).toBeGreaterThanOrEqual(from);
+      });
+
+      it("fails where another stored table that it reads is past its bound", async () => {
+         const { sources } = await plan("joined_beside");
+         const address = Object.values(sources).find(
+            (e) => e.extract,
+         )!.sourceEntityId;
+         const stored = entriesOf(await run("joined_beside")).filter(
+            (e) => !e.extract,
+         );
+         const late = stored.find((e) =>
+            e.physicalTableName?.includes("__late__"),
+         )!;
+         const build = (generation: number, lateAsOf = late.dataAsOf) =>
+            run("joined_beside", {
+               buildInstructions: {
+                  sources: [
+                     {
+                        sourceEntityId: address,
+                        materializedTableId: `g${generation}`,
+                        physicalTableName: `${address}__g${generation}`,
+                        destination: "credible",
+                        generation,
+                        extract: {},
+                     },
+                  ],
+                  referenceManifest: stored.map((e) => ({
+                     sourceEntityId: e.sourceEntityId,
+                     physicalTableName: e.physicalTableName,
+                     builtAt: e.builtAt,
+                     dataAsOf: e === late ? lateAsOf : e.dataAsOf,
+                  })),
+               },
+            });
+         const built = await build(21);
+         expect([built.status, built.manifest?.failures ?? {}]).toEqual([
+            "MANIFEST_FILE_READY",
+            {},
+         ]);
+         const dayAgo = new Date(Date.now() - 24 * 3_600_000).toISOString();
+         const failed = await build(22, dayAgo);
+         expect(
+            Object.values(failed.manifest?.failures ?? {}).map((f) => f.reason),
+         ).toEqual([
+            expect.stringContaining("never from the origin's raw rows"),
+         ]);
+      });
+
+      it("says in the run that the origin has no such table, and keeps the copy it has", async () => {
+         const reader = "run: e_jg -> { select: * }";
+         await run("joined_gone");
+         const held = await rowsOf("joined_gone", reader);
+         expect(held.length).toBeGreaterThan(0);
+         await origin.runSQL("ALTER TABLE public.rates RENAME TO rates_gone");
+         const failed = await run("joined_gone");
+         expect(
+            Object.values(failed.manifest?.failures ?? {}).map((f) => f.reason),
+         ).toEqual([expect.stringContaining("its input does not exist")]);
+         // The copy of the run before goes on serving.
+         expect(await rowsOf("joined_gone", reader)).toEqual(held);
+      });
    });
 });

@@ -52,6 +52,7 @@ import {
    collationLookup,
    mayBeRecollated,
 } from "./admission_lookup";
+import { inexactMembersRead } from "./inexact_members";
 import type { LegAnswer, LegKind, QueryFacts } from "./leg";
 import { type ResultReads, resultReadsOfQuery } from "../reads/result_reads";
 import { type QueryWalkSite, reportQueryWalk } from "./query_walks";
@@ -151,6 +152,7 @@ export class ReadAdmission {
             verdict.detail,
             tableIdsOf(declined),
             verdict.comparison,
+            verdict.differsFromLive,
          ),
       };
    }
@@ -339,6 +341,16 @@ export class ReadAdmission {
          leg === "served" || leg === "rollup" ? await scopeReads() : undefined;
       const filters = await this.queryFilters(leg, answer);
       const result = await this.resultOrder(leg, answer);
+      const inexactMembers =
+         leg === "served" || leg === "rollup"
+            ? await inexactMembersRead(
+                 this.query.authorRunnable,
+                 answer,
+                 read,
+                 (this.bind as Snapshot | undefined)?.contracts,
+                 this.query.siblingModelDef,
+              )
+            : undefined;
       const readsAsOfBuild = [
          ...read,
          ...(answer.tablesRead ?? []),
@@ -363,6 +375,7 @@ export class ReadAdmission {
             columnsListed: judged !== read,
             queryFilters: filters.facts,
             resultOrder: result.facts,
+            ...(inexactMembers ? { inexactMembers } : {}),
             ...(readsAsOfBuild
                ? {
                     readsAsOfBuild,
@@ -585,6 +598,9 @@ const ADMISSION_DECLINE_CODES = {
       row_scope_comparison: "served_copy_row_scope_comparison",
       query_filter_comparison: "served_copy_filter_comparison",
       result_order_comparison: "served_copy_result_order_comparison",
+      joined_number_inexact: "served_copy_column_left_out",
+      field_redeclared: "served_copy_column_left_out",
+      summed_by_join: "served_copy_count_semantics",
    },
    rollup: {
       as_of_build_access: "rollup_as_of_build_access",
@@ -592,6 +608,9 @@ const ADMISSION_DECLINE_CODES = {
       row_scope_comparison: "rollup_row_scope_comparison",
       query_filter_comparison: "rollup_filter_comparison",
       result_order_comparison: "rollup_result_order_comparison",
+      joined_number_inexact: "rollup_missing_field",
+      field_redeclared: "rollup_missing_field",
+      summed_by_join: "rollup_count_semantics",
    },
    view: {
       as_of_build_access: "view_as_of_build_access",
@@ -599,6 +618,9 @@ const ADMISSION_DECLINE_CODES = {
       row_scope_comparison: "view_row_scope_comparison",
       query_filter_comparison: "view_filter_comparison",
       result_order_comparison: "view_result_order_comparison",
+      joined_number_inexact: "view_missing_field",
+      field_redeclared: "view_missing_field",
+      summed_by_join: "view_missing_field",
    },
    query: {
       as_of_build_access: "query_as_of_build_access",
@@ -606,6 +628,9 @@ const ADMISSION_DECLINE_CODES = {
       row_scope_comparison: "query_row_scope_comparison",
       query_filter_comparison: "query_filter_comparison",
       result_order_comparison: "query_result_order_comparison",
+      joined_number_inexact: "query_missing_field",
+      field_redeclared: "query_missing_field",
+      summed_by_join: "query_missing_field",
    },
 } as const satisfies Record<
    LegKind,
@@ -630,6 +655,12 @@ const ADMISSION_CALLER_DETAIL = {
       "the query filters on a column a stored table does not compare as its source does",
    result_order_comparison:
       "the result orders or groups by a string a stored table does not compare as its source does",
+   joined_number_inexact:
+      "the query reads a number of a join that a stored table does not read back exactly",
+   field_redeclared:
+      "the stored table does not hold a field that the query reads, as it is declared where the query reads it",
+   summed_by_join:
+      "the query sums or averages a field over a join once per row of that join, and the stored table holds it once per row of the source; `sum(<field>)` and `avg(<field>)`, which count each row of the source, are answered from the table",
 } as const satisfies Record<
    Exclude<AdmissionDecline, "row_level_gate">,
    string
@@ -645,10 +676,14 @@ function legDecline(
    message: string,
    tableIds: string[],
    comparison: ComparisonDecline | undefined,
+   differsFromLive: true | undefined,
 ): LegDecline {
    const code = ADMISSION_DECLINE_CODES[leg][reason];
    const detail = admissionCallerDetail(reason, comparison);
-   const named = comparison ? { comparison } : {};
+   const named = {
+      ...(differsFromLive ? { differsFromLive } : {}),
+      ...(comparison ? { comparison } : {}),
+   };
    switch (leg) {
       case "served":
          return new LegDecline(code, detail, { message, tableIds, ...named });

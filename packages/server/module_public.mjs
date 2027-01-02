@@ -139,6 +139,7 @@ export const MODULE_PUBLIC = {
       "duckdb_schema_names",
       "duckdb_star_pattern",
       "duckdb_type_names",
+      "no_duckdb_here",
       "idle_instance",
    ],
    "service/sessions": ["broker", "scope", "package_load_deadline"],

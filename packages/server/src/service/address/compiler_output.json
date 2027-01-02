@@ -37,11 +37,15 @@
       "connections/managed_catalog_scope.ts": "d3ca117836bec0b5321480a00d43ed16b5146a6f6538be02f3f9bc34fdbc426e",
       "core/quoting.ts": "cdf22e0fd4aff470a1e2173489171c7d70ad6425f1166af482f833d7cdb00232",
       "core/saved_target.ts": "fdd9f95f2edcff57ed3b9fe4ae17125c3c9f881b6e2515b4cebf1d67464bc6d7",
-      "duckdb/duckdb_introspection.ts": "a569130d6a640ce0cbef815b17ff25f9d7f8fd0b5bc1e964f8a399729d5a338f",
-      "duckdb/duckdb_lockdown.ts": "f3124a4e73d8d821ed2529f542cec54c4575ceb2edc7c52e7203afbca84ab6ef",
+      "duckdb/duckdb_introspection.ts": "38366fe26b75ebeb78e3b9583d0d1b7567530034253fcbfd092e44edaa60242b",
+      "duckdb/duckdb_lockdown.ts": "041367e414f1660193f2c82a17530f8c2878b990d414956e830c536c05a554b4",
       "duckdb/single_select.ts": "3d352fa2e6ea4570d6f0877f2422e1d6d215049ea8c7a9a1f3e91b895cb56bb0"
    },
-   "planChanges": [],
+   "planChanges": [
+      "The re-root of an extract holds the classes of its outputs.",
+      "A table whose build would read a stored field over a name that is declared again is refused.",
+      "A table whose build would sum a stored column once per row of a join is refused."
+   ],
    "written": "c1f6f1f858b3d9d0adfe44dd8bab63080c102743b42872ef0e1c0cc08407c389",
    "writtenChanges": []
 }

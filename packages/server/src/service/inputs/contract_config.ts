@@ -73,8 +73,10 @@ interface HeldByContract extends HeldSchemas {
  */
 export function heldByContract(
    contract: VersionContract,
+   /** As {@link ContractSchemas} takes it. */
+   from?: { isOwn?: boolean },
 ): (connection: InfoConnection, bigQueryProject?: string) => HeldByContract {
-   const schemas = new ContractSchemas(contract);
+   const schemas = new ContractSchemas(contract, from);
    return (connection, bigQueryProject) => {
       const project =
          bigQueryProject ??

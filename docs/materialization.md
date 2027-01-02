@@ -959,6 +959,44 @@ The answers are live's, so nothing is wrong, only slower. Each query's path repo
 its declared type and its stored type (or that the table does not hold it); a hidden column is
 named only as "a hidden column", with no types.
 
+**A number of an `inline=` join in a condition.** On Postgres, Snowflake and MySQL, an access rule,
+a `where:` and a query's own filter compare a joined number on its stored table only when the
+column's type is one of these: an integer of 32 bits or fewer, an 8-byte float, or a whole number
+declared with a precision of 15 or less (`NUMBER(15,0)`). On any other, such as a `bigint`, a
+`numeric` with decimals, a `real` or a domain, the query is answered live. The path report says
+`ROW_LEVEL_GATE` for a rule or a source's `where:`, and `COMPARISON_SEMANTICS` for the query's own.
+On Postgres the same holds for a query that reads such a number in any other way, as an output, a
+group or in an aggregate, and for a rollup's joined grain and a pair table: it is answered live, and
+the path report says `MISSING_FIELD`. Such a query takes as long as it would without the table. A
+`double precision` column is read from the table, but it is not exact above 15 digits. On Snowflake
+and MySQL, such a number that is only shown, grouped or summed is still read from the table, and may
+not be exact above 15 digits. This changes no other query. A source with
+`freshness.fallback="refuse"` answers such a query live too.
+
+**A name that is declared again.** An extension, or a query, can leave out (`except:`) or rename a
+field of a materialized source and declare its name again. A stored field that reads that name, at
+any depth, has another value there, so a query that reads it is answered live, and the path report
+says `MISSING_FIELD`. The fields that do not read the name, and the new field itself, are still
+answered from the table, and so is a source where the name is only left out. A query that is answered
+live here is slower, as it no longer reads the table. A source with `freshness.fallback="refuse"`
+answers such a query live too.
+
+A stored table, view, query or rollup whose own build would read such a field from the other
+source's table is not built (`upstream_table_unusable`, whose message names the field), nor is a
+stored table that reads that one. Each is answered live, with `freshness.fallback="refuse"` too. To
+have it built, declare the field that the message names again as well, in the same extension, or give
+the new definition a name of its own.
+
+**A sum or an average of a field that reads a join.** Where a dimension of a source with `inline=`
+reads a field of a join (`dimension: rate is carriers.rate`), Malloy takes `rate.sum()` and
+`rate.avg()` once per row of that join, and the source's table holds `rate` once per row of the
+source. So a query that has one, in a measure too, is answered live, on every database, and the path
+report names `sum(rate)` and `avg(rate)`, which count each row of the source and are answered from
+the table. A stored table, view or query whose own build would take such a sum over the source's
+table is not built (`upstream_table_unusable`) and is answered live. To have it built, take the
+`inline=` off the source, or write the aggregate through the join (`carriers.rate.sum()`). A source
+with `freshness.fallback="refuse"` answers such a query live too.
+
 **Integers past 2^53.** A stored table's columns are declared to Malloy as plain numbers, which it
 reads through a JavaScript number, so 9007199254740993 would come back as 9007199254740992. A
 column whose field Malloy types as a big integer (a DuckDB `BIGINT`, `HUGEINT` or `UBIGINT`, a
@@ -1152,7 +1190,9 @@ measures are answered from the source's own table, when it has one, or live.
 An extract follows the same rule: one whose query reads a stored table is built over that table,
 through the serve router, and waits for it in the build graph. It has no live answer, so where a
 stored downstream answers live, an extract over a refused upstream is refused, and one no stored
-table answers fails its build ([docs/extracts.md](extracts.md#targets-and-running-them)).
+table answers fails its build ([docs/extracts.md](extracts.md#targets-and-running-them)). There is
+one exception: where the table is there and current and does not hold a field as the extract's query
+reads it live, the whole extract is built from its origin.
 
 The other direction is refused: no stored table is built over an extract's copy, so an extract's
 new generation rebuilds nothing stored. A stored source over an extract's reader is refused
@@ -2547,6 +2587,7 @@ Publisher decides what it may build, refresh and serve on a warehouse by one tab
 
 | Capability                      | `duckdb`             | `postgres`         | `standardsql` | `snowflake`      | `databricks` | `trino` | `presto` | `mysql` | `sqlserver` |
 | ------------------------------- | -------------------- | ------------------ | ------------- | ---------------- | ------------ | ------- | -------- | ------- | ----------- |
+| `answersInexactLive`            | no                   | **yes**            | no            | no               | no           | no      | no       | no      | no          |
 | `binary64Types`                 | **2 types**          | **1 type**         | none          | 6 types?         | none         | none    | none     | none    | none        |
 | `bytewiseStringCompare`         | yes?                 | yes?               | yes?          | yes?             | no           | no      | no       | no      | no          |
 | `caseBlindColumnNames`          | **yes**              | no                 | yes?          | no               | yes?         | yes?    | yes?     | yes?    | yes?        |

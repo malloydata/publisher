@@ -276,6 +276,14 @@ export interface Capabilities {
     */
    binary64Types: readonly string[] | undefined;
    /**
+    * A query that reads a joined number which a stored table's record does not give
+    * exactly is answered live, whatever it reads it for. Postgres alone: on Snowflake a
+    * whole number is a `NUMBER(38,0)` unless its column says otherwise, so most inlined
+    * joins would leave their tables, and MySQL's are not measured. A condition is judged
+    * on no such number on any dialect (`reads/record_reads.ts`).
+    */
+   answersInexactLive: boolean;
+   /**
     * Where a database table's container (the dataset or schema a `name=`
     * places it in) is read, to refuse a table whose container does not exist
     * (`container_not_found`, run/target_container_read.ts): `dataset`, a
@@ -393,6 +401,7 @@ const NONE: DialectRow = Object.freeze({
    mixedBigintKeys: false,
    unprovenKeyGrouping: undefined,
    binary64Types: undefined,
+   answersInexactLive: false,
    containerCatalog: undefined,
    caseSensitiveCollationNames: false,
    readOnly: false,
@@ -459,6 +468,7 @@ export const CAPABILITIES: Record<DialectName, DialectRow> = {
       liveWritesFloat4Shortest: true,
       // `format_type` spells float8 and float(25..53) so.
       binary64Types: ["DOUBLE PRECISION"],
+      answersInexactLive: true,
       // No equality operator: "could not identify an equality operator for
       // type json" (and its arrays). `jsonb` groups.
       ungroupableTypes: {

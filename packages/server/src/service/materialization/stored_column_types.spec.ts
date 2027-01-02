@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
    bigIntegerReads,
    ducklakeStoresAsDouble,
+   exactInRecord,
    holdsZonedTimestamp,
    isZonedTimestamp,
    castToDeclaredTypes,
@@ -590,4 +591,51 @@ describe("isZonedTimestamp", () => {
          expect(isZonedTimestamp(type)).toBe(false);
       }
    });
+});
+
+describe("exactInRecord", () => {
+   const exact: Record<string, string[]> = {
+      postgres: [
+         ...["integer", "smallint", "double precision"],
+         ...["numeric(15,0)", "NUMERIC(9, 0)", "text", "boolean", "date"],
+         ...["character varying(20)", "integer[]", "text[]"],
+         ...["timestamp without time zone", "timestamp with time zone"],
+      ],
+      snowflake: [...["NUMBER(15,0)", "NUMBER(9)", "FLOAT", "DOUBLE", "TEXT"]],
+      mysql: ["int", "smallint", "double", "decimal(15,0)", "varchar(20)"],
+      trino: ["integer", "bigint", "double", "varchar"],
+      standardsql: ["INT64", "NUMERIC", "BIGNUMERIC", "FLOAT64"],
+      duckdb: ["BIGINT", "HUGEINT", "DECIMAL(38,4)", "REAL"],
+      databricks: ["bigint", "decimal(38,4)", "float"],
+   };
+   const inexact: Record<string, string[]> = {
+      postgres: [
+         ...["bigint", "numeric", "numeric(16,0)", "numeric(30,0)"],
+         ...["numeric(20,4)", "numeric(9,2)", "real", "bigint[]"],
+         // A domain, and what else Malloy does not know.
+         ...["app.tenant", "uuid", "jsonb", ""],
+      ],
+      snowflake: ["NUMBER(38,0)", "NUMBER(16,0)", "NUMBER(9,2)", "NUMBER"],
+      mysql: [
+         "bigint",
+         "decimal(16,0)",
+         "decimal(9,2)",
+         "numeric(20,0)",
+         "float",
+      ],
+      trino: ["decimal(20,4)"],
+      unknown_dialect: ["integer"],
+   };
+   for (const [types, expected] of [
+      [exact, true],
+      [inexact, false],
+   ] as const) {
+      for (const [dialect, names] of Object.entries(types)) {
+         for (const type of names) {
+            it(`${type} on ${dialect}: ${expected}`, () => {
+               expect(exactInRecord(type, dialect)).toBe(expected);
+            });
+         }
+      }
+   }
 });

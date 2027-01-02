@@ -296,7 +296,7 @@ interface JobContext {
    /** See {@link LoadPackageJob.targetContainers}. */
    targetContainers?: TargetContainerReader;
    /** See {@link MakeSavesJob.read}. */
-   readInputs?: MakeSavesJob["read"];
+   readInputs?: (missing: unknown) => Promise<unknown>;
    /**
     * The job's signal, its load's joined with {@link cancel}: its worker
     * requests are answered under it, so a schema read the job sent is
@@ -530,8 +530,11 @@ export interface MakeSavesJob {
    packagePath: string;
    packageName: string;
    job: unknown;
-   /** Reads the inputs the job lacks, here, where the connections are. */
-   read(missing: unknown): Promise<unknown>;
+   /**
+    * Reads the inputs the job lacks, here, where the connections are. `signal`
+    * aborts once the job is stopped, whatever stopped it.
+    */
+   read(missing: unknown, signal: AbortSignal): Promise<unknown>;
    /** Nobody waits for it: a load that somebody waits for goes first. */
    background?: boolean;
    /** Cancels the job, as {@link LoadPackageJob.signal} does a load. */
@@ -908,15 +911,15 @@ export class PackageLoadPool {
          background,
       }: Pick<MakeSavesJob, "packageName" | "signal" | "background">,
       listing: { folder: string },
+      /** Judges, here, the SQL of the authors that the worker finds: it opens no DuckDB. */
+      judgeAuthorSql: MakeSavesJob["read"],
    ): Promise<unknown> {
       return this.queueSaves({
          packagePath: listing.folder,
          packageName,
          background,
          job: { listing },
-         read: async () => {
-            throw new Error("A listing reads no inputs.");
-         },
+         read: judgeAuthorSql,
          signal,
          phase: "describing the compiled package",
       });
@@ -1246,7 +1249,7 @@ export class PackageLoadPool {
             },
             kind: "saves",
             compileReason: qj.compileReason,
-            readInputs: (missing) => qj.request.read(missing),
+            readInputs: (missing) => qj.request.read(missing, signal),
             clearTimer: clearJobTimer,
          });
          const message: MakeSavesRequest = {

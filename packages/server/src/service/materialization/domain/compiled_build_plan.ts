@@ -187,6 +187,12 @@ export interface CompiledBuildPlan<Finding = unknown> {
     */
    missingContainers?: Readonly<Record<string, TargetContainer>>;
    /**
+    * The tables refused because their build would save another value from an upstream's
+    * table (plan/build_plan.ts, `misreadUpstreams`), and those refused for want of one of them alone, by
+    * sourceID. An extract over one reads its definition. Absent: none.
+    */
+   misreading?: readonly string[];
+   /**
     * Each source served through another's stored table rather than
     * planned (an extension or rename that only inherits `#@ persist`), by
     * its sourceID: the source whose table it reads, and the freshness keys

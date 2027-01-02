@@ -611,7 +611,7 @@ export class Model {
     * The served copy on `virtual`: the author's own files with each stored
     * source re-rooted on its table.
     */
-   private servedCopy = this.newServedCopy();
+   private servedCopy: ServedCopyServe;
    /** What {@link setServedCopyContext} last set, for a dry-run copy. */
    private servedCopyContext:
       | Parameters<ServedCopyServe["setContext"]>
@@ -795,6 +795,8 @@ export class Model {
    }
    constructor(state: ModelState) {
       this.packageName = state.packageName;
+      // Takes the name for its log lines.
+      this.servedCopy = this.newServedCopy();
       this.modelPath = state.modelPath;
       this.dataStyles = state.dataStyles;
       this.modelType = state.modelType;
@@ -4196,6 +4198,7 @@ export class Model {
          givens: () => this.givens,
          snapshot: () => this.servingSnapshot(),
          factsFor: (runnable) => this.factsFor(runnable),
+         siblingModelDef: (url) => this.siblingModelDefResolver?.(url),
          storedMayAnswer: async (runnable, bypassesGates, snapshot) => {
             // A package with no list of the givens that its gates read
             // cannot tell a filter from an access rule.

@@ -78,6 +78,13 @@ import {
    resolveQuerySourceBase,
 } from "../model/ir/source_graph";
 import {
+   copiedClassesOf,
+   EVERY_OUTPUT,
+   readsCopyForACall,
+   type CopiedClasses,
+   type CopiedClassesByOutput,
+} from "./copied_classes";
+import {
    forEachFieldPath,
    isKnownToGovernNothing,
 } from "../model/ir/array_query";
@@ -233,7 +240,7 @@ interface IrStage {
 }
 
 /** The slice of a `->` query the lineage reads. */
-interface IrQuery {
+export interface IrQuery {
    structRef?: unknown;
    pipeline?: IrStage[];
 }
@@ -242,7 +249,13 @@ interface IrQuery {
 export interface ClassifiedInput {
    field: string;
    classifications: string[];
+   /** What the filters of an extract's query read, which its copy has under the name of `field`, one of its outputs. */
+   filterOfCopy?: true;
 }
+
+/** One input of a field is kept by each: an output of a copy is read apart from what filters it. */
+const inputKey = ({ field, filterOfCopy }: ClassifiedInput): string =>
+   filterOfCopy ? `${field}\0filter` : field;
 
 /** One `#(carries)` list a read is held to, and the source that declares it. */
 export interface Ceiling {
@@ -428,6 +441,66 @@ function stageReferences(stage: IrStage): {
    };
 }
 
+/** What a stage returns, by name, with the notes each output carries. */
+function returnedFields(stage: IrStage): IrField[] {
+   return (
+      stage.outputStruct?.fields ??
+      (stage.queryFields ?? []).flatMap((qf) => {
+         const name = queryFieldName(qf);
+         return name ? [{ name, annotations: qf.annotations }] : [];
+      })
+   );
+}
+
+/**
+ * What an extract's own query says of its outputs' classes, for the stage
+ * that reads its copy: `query`, compiled as the package has it, before its
+ * re-root. `noted` are the outputs whose notes that stage carries; what
+ * those say already is left out.
+ */
+export function classesForCopy(
+   modelDef: ModelDef | undefined,
+   query: IrQuery,
+   noted: ReadonlySet<string>,
+): CopiedClassesByOutput {
+   const last = query.pipeline?.at(-1);
+   if (!last) return new Map([[EVERY_OUTPUT, { unknown: true }]]);
+   const { entry } = queryRoots(modelDef, query);
+   const lineage = walkSourceClassifications(
+      returnedFields(last),
+      readQueryOutputs({ ...query, structRef: entry ?? query.structRef }),
+   );
+   const out = new Map<string, CopiedClasses>();
+   for (const field of returnedFields(last)) {
+      const name = activeName(field);
+      const c = name === undefined ? undefined : lineage.get(name);
+      if (name === undefined || !c) continue;
+      const classes = (list: ClassifiedInput[]): string[] =>
+         tokenSet(list.flatMap((i) => i.classifications));
+      const filter = classes(c.filtered);
+      const value = tokenSet([
+         ...classes(c.inputs.filter((i) => !c.filtered.includes(i))),
+         ...c.inferred.filter((k) => !filter.includes(k)),
+      ]);
+      const unknown = c.unresolved.length > 0;
+      const said = noted.has(name) ? c.declared : [];
+      if (
+         !unknown &&
+         [...c.declared, ...value, ...filter].every((k) => said.includes(k))
+      ) {
+         continue;
+      }
+      out.set(name, {
+         ...(c.declared.length > 0 ? { declared: c.declared } : {}),
+         ...(value.length > 0 ? { value } : {}),
+         ...(filter.length > 0 ? { filter } : {}),
+         ...(c.passthrough ? { copy: true } : {}),
+         ...(unknown ? { unknown: true } : {}),
+      });
+   }
+   return out;
+}
+
 /**
  * The lineage the stage after `prior` runs on: each output `prior` returns,
  * carrying what it read from `scope` (the lineage `prior` ran on), plus the
@@ -438,12 +511,7 @@ function nextStageLineage(
    prior: IrStage,
    next: IrStage,
 ): SourceLineage {
-   const returned =
-      prior.outputStruct?.fields ??
-      (prior.queryFields ?? []).flatMap((qf) => {
-         const name = queryFieldName(qf);
-         return name ? [{ name, annotations: qf.annotations }] : [];
-      });
+   const returned = returnedFields(prior);
    const lineage = walkSourceClassifications(
       [...returned, ...(next.extendSource ?? [])],
       stageOutputs(scope, prior),
@@ -452,8 +520,8 @@ function nextStageLineage(
    for (const f of returned) {
       const name = activeName(f);
       for (const c of (name ? lineage.get(name)?.filtered : undefined) ?? []) {
-         if (seen.has(c.field)) continue;
-         seen.add(c.field);
+         if (seen.has(inputKey(c))) continue;
+         seen.add(inputKey(c));
          lineage.rowFilters.push(c);
       }
    }
@@ -493,7 +561,12 @@ export function readQueryFieldReads(
    if (!stages?.length) return undefined;
    const input = queryInput(modelDef, q);
    if (!input) return undefined;
-   const first = readSourceClassifications(input.fields, input.query);
+   const table = readSourceClassifications(input.fields, input.query);
+   // A call of an extract's target reads its copy, whose columns are the
+   // target's outputs, by name.
+   const first = readsCopyForACall(stages[0].filterList)
+      ? withOutputsOf(table, stages[0])
+      : table;
    let lineage = first;
    let complete = true;
    const paths = new Set<string>();
@@ -550,6 +623,20 @@ export function readQueryFieldReads(
       scopes,
       complete,
    };
+}
+
+/** `table`, each column as the output of `stage` of its name has it. */
+function withOutputsOf(table: SourceLineage, stage: IrStage): SourceLineage {
+   const lineage = new SourceLineage(table);
+   lineage.truncated = table.truncated;
+   const outputs = walkSourceClassifications(
+      returnedFields(stage),
+      stageOutputs(table, stage),
+   );
+   for (const [path, c] of outputs) {
+      if (table.has(path)) lineage.set(path, c);
+   }
+   return lineage;
 }
 
 /** Whether two meanings of one path are plain alike: no class, ceiling or unread input on either, so either judges the same. */
@@ -870,6 +957,8 @@ interface OutputReads {
    passthrough: boolean;
    /** True for a `nest:`, whose outputs are each read on their own. */
    nest?: boolean;
+   /** What an extract's own query says of it, when the stage reads the extract's copy. */
+   copied?: CopiedClasses;
 }
 
 /**
@@ -1065,8 +1154,13 @@ function walkSourceClassifications(
       let ceilings = entry.ceilings;
       let ceilingUnresolved = entry.ceilingUnresolved;
       const texts = annotationTexts(field.annotations);
-      const own = readClassification(texts);
       const outReads = out ? out.outputs.reads.get(out.rel) : undefined;
+      const copied = outReads?.copied;
+      const noted = readClassification(texts);
+      const own =
+         noted.values.length === 0 && copied?.declared
+            ? { ...noted, values: copied.declared }
+            : noted;
       // A part of a computed record carries no expression of its own: it returns a piece of the record.
       // A part of a record literal (`r is { a is x, b is y }`) is its own element, read beside the record.
       const literal = outReads ? undefined : recordLiteralPart(entry, byPath);
@@ -1110,8 +1204,8 @@ function walkSourceClassifications(
       if (outReads?.nest && parts.length === 0) unresolvedRead(path);
       const take = (list: ClassifiedInput[]): void => {
          for (const c of list) {
-            if (seenInput.has(c.field)) continue;
-            seenInput.add(c.field);
+            if (seenInput.has(inputKey(c))) continue;
+            seenInput.add(inputKey(c));
             inputs.push(c);
          }
       };
@@ -1175,10 +1269,19 @@ function walkSourceClassifications(
                : part,
          );
       }
+      if (copied?.value) take([{ field: path, classifications: copied.value }]);
+      if (copied?.unknown) unresolvedRead(path);
       const valueInputs = inputs.length;
       read(reads.filter);
       take(filters);
       take(out?.outputs.rowFilters ?? []);
+      if (copied?.filter) {
+         inputs.push({
+            field: path,
+            classifications: copied.filter,
+            filterOfCopy: true,
+         });
+      }
       visiting.delete(path);
       const classesOf = (list: ClassifiedInput[]): string[] =>
          tokenSet(list.flatMap((i) => i.classifications));
@@ -1200,7 +1303,9 @@ function walkSourceClassifications(
                  )
                : [],
          filtered: inputs.slice(valueInputs),
-         passthrough: reads.passthrough,
+         passthrough:
+            reads.passthrough &&
+            (!copied || copied.copy === true || copied.unknown === true),
          unresolved,
          unread,
          ceilings,
@@ -1291,15 +1396,18 @@ function stageOutputs(
       depth: number,
    ): void => {
       const filter = [...inherited, ...fieldReferences(level.filterList)];
+      const copied = copiedClassesOf(level.filterList);
       for (const qf of level.queryFields ?? []) {
          const name = queryFieldName(qf);
          if (!name) continue;
+         const held = copied?.get(name) ?? copied?.get(EVERY_OUTPUT);
          const path = prefix ? `${prefix}.${name}` : name;
          reads.set(path, {
             value: queryFieldReads(qf),
             filter,
             passthrough: qf.type === "fieldref" || isPassthrough(qf.e),
             ...(qf.type === "turtle" ? { nest: true } : {}),
+            ...(held ? { copied: held } : {}),
          });
          const nested = qf.type === "turtle" ? qf.pipeline : undefined;
          if (nested?.length === 1 && depth < MAX_JOIN_RECURSION_DEPTH) {
@@ -1378,7 +1486,9 @@ export function readViewExposures(
                });
             }
             for (const f of c.filtered) {
-               if (!reads.some((r) => r.field === f.field)) reads.push(f);
+               if (!reads.some((r) => inputKey(r) === inputKey(f))) {
+                  reads.push(f);
+               }
             }
          }
       }

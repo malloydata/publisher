@@ -27,11 +27,13 @@ import * as path from "path";
 
 import { AccessDeniedError } from "../../errors";
 import { logger } from "../../logger";
+import type { Binding } from "../materialization/domain/binding";
 import { Environment } from "../environment/environment";
 import { compileURL } from "../core/compile_root";
 import { Model } from "./model";
 import { modelFromFile } from "../../test_helpers/model_from_file";
 import type { Package } from "./package";
+import { contractsOf } from "../../test_helpers/contract_fixture";
 import { installSettings } from "../../test_helpers/settings_env";
 import { recordModelCapabilities } from "../../test_helpers/string_capability";
 import { parsePackageName } from "../core/identity";
@@ -393,7 +395,7 @@ source: X is duckdb.sql("SELECT 'org1' AS org_id, 1 AS id UNION ALL SELECT 'org2
             });
             model.setServedCopyContext(dir, connMap);
             await recordModelCapabilities(model);
-            model.setServeBindings([
+            const bindings: Binding[] = [
                {
                   kind: "persist",
                   tier: "database",
@@ -403,7 +405,8 @@ source: X is duckdb.sql("SELECT 'org1' AS org_id, 1 AS id UNION ALL SELECT 'org2
                   tablePath: "qm_orders_mz",
                   schema: [{ name: "amount", type: "BIGINT" }],
                },
-            ]);
+            ];
+            model.setServeBindings(bindings, contractsOf(bindings));
 
             const q = "run: qm_orders -> { aggregate: total }";
             // 99: served from the stored table, so the served copy compiled it.

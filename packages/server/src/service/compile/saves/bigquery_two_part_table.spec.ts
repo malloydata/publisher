@@ -285,6 +285,115 @@ describe("where the contract holds a table that a compile asks for", () => {
       expect(schemas.heldTable(on("p"), "x.users")).toBeUndefined();
    });
 
+   describe("under a project that the connection no longer names", () => {
+      const table = (handle: string, ...asked: string[]) => ({
+         connectionName: "bq",
+         kind: "table",
+         handle,
+         schema: {
+            type: "table",
+            name: `bq:${asked[0] ?? handle}`,
+            tablePath: handle,
+            connection: "bq",
+            dialect: "standardsql",
+            fields: [],
+         },
+         ...(asked.length > 1 && { alsoAskedAs: asked.slice(1) }),
+      });
+      const holding = (
+         inputs: object[],
+         { isOwn = true, publisher = "0.32.7" } = {},
+      ) =>
+         new ContractSchemas(
+            {
+               ...contract,
+               capturedBy: { ...contract.capturedBy, publisher },
+               inputs,
+            } as unknown as VersionContract,
+            { isOwn },
+         );
+      const P = table("p.d.users", "d.users");
+
+      it("is where this server read it", () => {
+         const own = holding([P, table("q.d.users")]);
+         // In full it is another name, and says nothing of `d.users`.
+         expect(own.heldTable(on("q"), "d.users")).toEqual({
+            handle: "p.d.users",
+            isMoved: true,
+         });
+         expect(own.heldTable(on("q"), "q.d.users")).toEqual({
+            handle: "q.d.users",
+         });
+         expect(
+            own.answerTable("bq", "standardsql", "d.users", "p.d.users"),
+         ).toMatchObject({
+            schema: { name: "bq:d.users", tablePath: "p.d.users" },
+         });
+         const both = holding([table("p.d.users", "p.d.users", "d.users")]);
+         expect(both.heldTable(on("q"), "d.users")).toEqual({
+            handle: "p.d.users",
+            isMoved: true,
+         });
+      });
+
+      it("is not, where another table is held under the project named now", () => {
+         const own = holding([P, table("q.d.more", "d.more")]);
+         expect(own.heldTable(on("q"), "d.users")).toBeUndefined();
+         expect(own.heldTable(on("p"), "d.more")).toBeUndefined();
+         expect(own.heldTable(on("r"), "d.users")).toEqual({
+            handle: "p.d.users",
+            isMoved: true,
+         });
+      });
+
+      it("is the credential's, where no project was in the settings then", () => {
+         const unsaid = "`{{projectId}}`.d.users";
+         const own = holding([table(unsaid, "d.users")]);
+         expect(own.heldTable(on("q"), "d.users")).toEqual({
+            handle: unsaid,
+            isMoved: true,
+         });
+      });
+
+      it("is where the settings say first", () => {
+         const own = holding([P, table("q.d.users", "d.users")]);
+         expect(own.heldTable(on("q"), "d.users")).toEqual({
+            handle: "q.d.users",
+         });
+         expect(own.heldTable(on("p"), "d.users")).toEqual({
+            handle: "p.d.users",
+         });
+      });
+
+      const r = table("r.d.users", "d.users");
+      it.each([
+         ["a host's contract", [P], { isOwn: false }, on("q")],
+         ["two other projects", [P, r], {}, on("q")],
+         ["no project in the settings", [P], {}, on()],
+         [
+            "a contract from before 0.31.0",
+            [P],
+            { publisher: "0.30.1" },
+            on("q"),
+         ],
+         [
+            "another connection type",
+            [P],
+            {},
+            { ...on(), connectionType: "postgres" },
+         ],
+         [
+            "a table that is no project's",
+            [table("elsewhere", "d.users")],
+            {},
+            on("q"),
+         ],
+      ])("is nowhere for %s", (_, inputs, from, connection) => {
+         const schemas = holding(inputs, from);
+         expect(schemas.heldTable(connection, "d.users")).toBeUndefined();
+      });
+   });
+
    it("is not under a project on a connection that is no BigQuery", () => {
       const held = new ContractSchemas({
          ...contract,
@@ -440,7 +549,11 @@ describe("the project a BigQuery connection reads a dataset under", () => {
 
 describe("a version that a start makes from such a contract, with the warehouse away", () => {
    /** The version, in an environment whose connection `bq` is configured as `settings` says. */
-   const versionOn = async (settings: object, directory: string) => {
+   const versionOn = async (
+      settings: object,
+      directory: string,
+      of: { hostsHash?: string } = {},
+   ) => {
       const configured = { name: "bq", type: "bigquery", ...settings };
       const opened = recordConnectionType(bigquery, "bigquery", {
          config: configured,
@@ -460,7 +573,12 @@ describe("a version that a start makes from such a contract, with the warehouse 
             } as Version,
          ],
          unversioned: () => [],
-         contractOf: async () => ({ state: "held", contract, skipped: [] }),
+         contractOf: async () => ({
+            state: "held",
+            contract,
+            skipped: [],
+            ...of,
+         }),
          contracts: undefined,
          folderOf: async () => folder,
          fileHashesOf: () => undefined,
@@ -510,10 +628,25 @@ describe("a version that a start makes from such a contract, with the warehouse 
       expect([...qualified]).toEqual([]);
    }, 120_000);
 
-   it("has neither where its connection is configured for another project", async () => {
-      const { packageName, job, read } = await versionOn(
+   it("has its saves made where its connection is configured for another project since", async () => {
+      qualified.clear();
+      const { job, read } = await versionOn(
          { bigqueryConnection: { defaultProjectId: "q" } },
          "start-another",
+      );
+      const { made } = await makeWholeSaves(job, read!);
+      expect(made.map(({ path, state }) => [path, state]).sort()).toEqual([
+         ["others.malloy", "saved"],
+         ["users.malloy", "saved"],
+      ]);
+      expect([...qualified]).toEqual([]);
+   }, 120_000);
+
+   it("has neither there when its host named the contract", async () => {
+      const { packageName, job, read } = await versionOn(
+         { bigqueryConnection: { defaultProjectId: "q" } },
+         "start-another-host",
+         { hostsHash: "hash" },
       );
       await expect(makeWholeSaves(job, read!)).rejects.toBeInstanceOf(
          ContractLacksInputError,

@@ -70,9 +70,8 @@ import { assertTestSeam } from "../../test_seam";
 import {
    attachedSystemSchemaIn,
    attachedSystemSchemaInParts,
-   attachedSystemSchemaOfNode,
+   introspectionCallInParse,
    introspectionIn,
-   isIntrospectionCall,
    isIntrospectionName,
    isRefusedOnlyAsCall,
 } from "./duckdb_introspection";
@@ -1764,7 +1763,8 @@ export function refusedOnLockedInstance(
  * for those, every function and table it names, and the catalog and schema
  * of every table it reads, is checked; SQL it fails to
  * parse is refused (DuckDB would refuse it too); other statement kinds are
- * left to {@link refusedOnLockedInstance}, which reads every statement.
+ * left to {@link refusedOnLockedInstance}, which reads every statement. A
+ * build's SELECT is given to {@link assertStatementAllowed} first.
  */
 function refusedByParser(parsed: ParsedSQL): string | undefined {
    if (parsed.error) {
@@ -1772,42 +1772,8 @@ function refusedByParser(parsed: ParsedSQL): string | undefined {
          ? "SQL DuckDB's parser rejects"
          : undefined;
    }
-   let refused: string | undefined;
-   const walk = (node: unknown): void => {
-      if (refused || node === null || typeof node !== "object") return;
-      if (Array.isArray(node)) {
-         node.forEach(walk);
-         return;
-      }
-      const schema = attachedSystemSchemaOfNode(
-         node as Record<string, unknown>,
-      );
-      if (schema) {
-         refused = `'${schema}'`;
-         return;
-      }
-      for (const [key, value] of Object.entries(node)) {
-         if (
-            (key === "function_name" ||
-               key === "table_name" ||
-               key === "catalog_name") &&
-            typeof value === "string"
-         ) {
-            const name = value.toLowerCase();
-            if (
-               key === "function_name"
-                  ? isIntrospectionCall(name)
-                  : isIntrospectionName(name)
-            ) {
-               refused = `'${name}'`;
-               return;
-            }
-         }
-         walk(value);
-      }
-   };
-   walk(parsed.statements);
-   return refused;
+   const name = introspectionCallInParse(parsed.statements);
+   return name && `'${name}'`;
 }
 
 /**
@@ -2073,6 +2039,8 @@ export async function authorSqlRefusals(
       ) => Promise<ReadonlySet<string>>;
       /** Told of each expression {@link toleratedExpression} lets load. */
       warn?: (warning: AuthorSqlWarning) => void;
+      /** Looked at before each text is judged: rejects with its reason. */
+      signal?: AbortSignal;
    } = {},
 ): Promise<string[]> {
    const { sqlSources, tablePaths, expressions, byConnection } = inventory;
@@ -2088,6 +2056,7 @@ export async function authorSqlRefusals(
       }
    }
    for (const { connection, what, sql } of byConnection) {
+      options.signal?.throwIfAborted();
       const scope = bound.get(connection);
       if (!scope) continue;
       const saved = await savedTargetRefusal(
@@ -2113,6 +2082,7 @@ export async function authorSqlRefusals(
    if (options.managedSchemas) {
       const managed = new Map<string, ReadonlySet<string> | undefined>();
       for (const { connection, what, sql } of byConnection) {
+         options.signal?.throwIfAborted();
          // An extract-bound connection's SQL is held above, to its own scope.
          if (bound.get(connection)) continue;
          if (!managed.has(connection)) {
@@ -2160,6 +2130,7 @@ export async function authorSqlRefusals(
       (await options.managedSchemas?.(connection)) !== undefined ||
       (await options.extractScope?.(connection)) !== undefined;
    for (const expression of expressions) {
+      options.signal?.throwIfAborted();
       const { fragments, argCount, given } = expression;
       const what =
          given === undefined
@@ -2195,6 +2166,7 @@ export async function authorSqlRefusals(
       }
    }
    for (const sql of sqlSources) {
+      options.signal?.throwIfAborted();
       if (containsStatementSeparator(sql)) {
          separator("a .sql() source");
          continue;
@@ -2204,6 +2176,7 @@ export async function authorSqlRefusals(
       else if (!(await isOneSelect(sql))) refuse("a .sql() source", sql);
    }
    for (const tablePath of tablePaths) {
+      options.signal?.throwIfAborted();
       if (containsStatementSeparator(tablePath)) {
          separator("a .table() source");
          continue;

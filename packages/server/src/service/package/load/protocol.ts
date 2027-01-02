@@ -948,7 +948,10 @@ export interface MakeSavesRequest {
    job: unknown;
 }
 
-/** Read the inputs that a {@link MakeSavesRequest} lacks: a worker runs no SQL. */
+/**
+ * Read the inputs that a {@link MakeSavesRequest} lacks, or, for a listing, judge the
+ * authors' SQL that `missing` holds: a worker runs no SQL.
+ */
 export interface ReadInputsRequest {
    type: "read-inputs";
    requestId: string;
