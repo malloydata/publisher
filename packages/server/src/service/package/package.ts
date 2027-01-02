@@ -97,9 +97,11 @@ import type {
 } from "../materialization";
 import {
    REFUSED_STAND_IN_COLUMN,
+   DescribeTimeoutError,
    ExtractBinder,
    extractBinderOf,
    extractNotBuilt,
+   openedInTime,
    type ExtractEnvironment,
 } from "../extracts/extract_binding";
 import { type KeptVerdicts, LIVE_CHECK } from "../extracts/extract_live_check";
@@ -8149,7 +8151,8 @@ export class Package implements LoadGatedPackage {
     * declares, scanned over `contract` alone: the texts it compiles in place of
     * the files' own, and each connection that answers an extract's target.
     * Reads no table. It opens the connection of each managed database that an
-    * extract is into, which attaches its catalog.
+    * extract is into, which attaches its catalog. How long it waits for one that
+    * does not answer, `waitingWithin` says (extract_binding.ts).
     */
    public static async extractsToMakeWith(
       {
@@ -8207,7 +8210,9 @@ export class Package implements LoadGatedPackage {
             if (name && (await binder.bindsConnection(name))) {
                answering.set(
                   name,
-                  await config.connections.lookupConnection(name),
+                  await openedInTime(name, () =>
+                     config.connections.lookupConnection(name),
+                  ),
                );
             }
          }
@@ -8228,19 +8233,28 @@ export class Package implements LoadGatedPackage {
       } catch (cause) {
          hasFailed = true;
          if (cause instanceof ExtractConnectionAwayError) throw cause;
+         const lakes = (environment.connections?.() ?? []).flatMap(
+            ({ name, type }) => (name && type === "ducklake" ? [name] : []),
+         );
+         // It may answer by now, and another that does not is not why.
+         if (
+            cause instanceof DescribeTimeoutError &&
+            lakes.includes(cause.what)
+         ) {
+            throw new ExtractConnectionAwayError(cause.what, { cause });
+         }
          // The scan opens it at several places, and does not say that it did.
-         for (const { name, type } of environment.connections?.() ?? []) {
-            if (!name || type !== "ducklake") continue;
+         for (const name of lakes) {
             // Not known when the scan itself has failed.
             const binder = extractBinderOf(config)!;
             if (!(await binder.bindsConnection(name).catch(() => true))) {
                continue;
             }
-            await connections()
-               .connections.lookupConnection(name)
-               .catch(() => {
-                  throw new ExtractConnectionAwayError(name, { cause });
-               });
+            await openedInTime(name, () =>
+               connections().connections.lookupConnection(name),
+            ).catch(() => {
+               throw new ExtractConnectionAwayError(name, { cause });
+            });
          }
          throw cause;
       } finally {

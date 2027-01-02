@@ -25,6 +25,7 @@ import {
    ExtractBinder,
    type ExtractEnvironment,
 } from "../extracts/extract_binding";
+import { SchemaWaits } from "../extracts/extract_schema_waits";
 import type { VersionContract } from "../inputs/contract";
 import { asNamed } from "../inputs/contract_config";
 import { withModel } from "../package/load_package";
@@ -56,11 +57,17 @@ let files: Record<string, string>;
 let written: WrittenSave[][];
 /** The connections that do not open now, and which were asked for. */
 let away: Set<string>;
+/** The connections whose database accepts a session and then says nothing. */
+let silent: Set<string>;
+/** One more managed connection, which the environment lists first and no version uses. */
+let unused: string | undefined;
 let opened: string[];
 beforeEach(async () => {
    files = FILES;
    written = [];
    away = new Set();
+   silent = new Set();
+   unused = undefined;
    opened = [];
    stand = await heldLake(
       (makeSaves) => async (request) => {
@@ -90,11 +97,22 @@ function told(): Partial<StartingEnvironment> {
    const own = stand?.server.environment.atStart();
    if (!own) return {};
    return {
+      ...(unused && {
+         extracts: () => {
+            const extracts = own.extracts();
+            const first = { name: unused, type: "ducklake" } as const;
+            return {
+               ...extracts,
+               connections: () => [first, ...extracts.connections!()],
+            };
+         },
+      }),
       malloyConfig: () => {
          const config = own.malloyConfig();
          const lookupConnection = async (name: string) => {
             opened.push(name);
             if (away.has(name)) throw new Error(`${name} does not answer`);
+            if (silent.has(name)) return new Promise<never>(() => {});
             return config.connections.lookupConnection(name);
          };
          return new Proxy(config, {
@@ -302,6 +320,72 @@ it("makes a version that has no file without the origin of its extract, as with 
    // What was just made is held without its long texts, as what is read from its file.
    expect(compiled("1.0.0")).toMatchObject({ holdsTexts: false });
    expect(await stand.restart({ captures: false })).toBe(0);
+}, 60_000);
+
+/** Starts again with a limit of 1.5 s, not 30 s, on what one connection takes; `late` hears each time it passes. */
+async function startWithShortWaits(late: () => void = () => {}) {
+   const { ask } = SchemaWaits.prototype;
+   const spy = spyOn(SchemaWaits.prototype, "ask").mockImplementation(
+      async function <T>(
+         this: SchemaWaits,
+         name: string,
+         work: () => Promise<T>,
+      ) {
+         Object.assign(this, { ms: 1_500 });
+         try {
+            return (await ask.call(this, name, work)) as T;
+         } catch (error) {
+            late();
+            throw error;
+         }
+      },
+   );
+   try {
+      await stand.restart({ captures: false });
+   } finally {
+      spy.mockRestore();
+   }
+}
+const CANNOT_OPEN = {
+   state: "failed",
+   reason: expect.stringContaining(
+      'Connection "lake", into which it extracts, cannot be opened now.',
+   ),
+   triesAgain: true,
+};
+
+it("does not hold the start for a database that never answers, and waits for it once", async () => {
+   await publish("1.0.0");
+   await publish("2.0.0");
+   await loseTheVersionFiles();
+   silent = new Set(["lake"]);
+   const start = Date.now();
+   await startWithShortWaits();
+   // The limit, and the 5 s that all later waits have together.
+   expect(Date.now() - start).toBeLessThan(15_000);
+   expect(compiled("1.0.0")).toMatchObject(CANNOT_OPEN);
+   expect(compiled("2.0.0")).toMatchObject(CANNOT_OPEN);
+   silent = new Set();
+   await stand.restart({ captures: false });
+   expect(compiled("1.0.0")).toMatchObject({ holdsTexts: false });
+   expect(compiled("2.0.0")).toMatchObject({ holdsTexts: false });
+}, 60_000);
+
+it("tries a version again whose database answers only after the wait for it", async () => {
+   await publish("2.0.0");
+   await loseTheVersionFiles();
+   silent = new Set(["lake"]);
+   await startWithShortWaits(() => silent.clear());
+   expect(compiled()).toMatchObject(CANNOT_OPEN);
+}, 60_000);
+
+it("names the database that a version waited for, where another is silent too", async () => {
+   await publish("2.0.0");
+   await loseTheVersionFiles();
+   unused = "unused";
+   silent = new Set(["unused", "lake"]);
+   await startWithShortWaits();
+   expect(compiled()).toMatchObject(CANNOT_OPEN);
 }, 60_000);
 
 const ORDERED = `source: raw is origin.table('main.src') extend {

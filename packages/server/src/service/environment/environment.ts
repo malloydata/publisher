@@ -246,6 +246,8 @@ import { readPackageManifest } from "../core/package_manifest";
 import {
    destinationMoveBySettings,
    type ExtractEnvironment,
+   newSchemaWaits,
+   type SchemaWaits,
 } from "../extracts/extract_binding";
 import { PackageSandboxEras } from "./package_sandbox_eras";
 import { unlessAborted } from "../core/unless_aborted";
@@ -951,6 +953,11 @@ export type UnusableContract =
 /** See {@link Environment.atStart}. */
 export interface StartingEnvironment {
    environmentName: string;
+   /**
+    * What this start, or one later try, waits for the environment's databases: one that
+    * never answers is waited for once, whatever the number of versions that open it.
+    */
+   waits: SchemaWaits;
    tableMoves(): TableMoves;
    /** Every version in service whose package is not served from a watched folder. */
    versions(): Promise<Version[]>;
@@ -6966,6 +6973,7 @@ export class Environment {
    public atStart(): StartingEnvironment {
       return {
          environmentName: this.environmentName,
+         waits: newSchemaWaits(),
          tableMoves: () => this.tableMoves(),
          versions: async () =>
             ((await this.versionService?.activeVersions()) ?? []).filter(

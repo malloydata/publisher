@@ -13,6 +13,7 @@
  */
 
 import { sqlKey, type Connection } from "@malloydata/malloy";
+import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import { within } from "../core/deadline";
 import {
    readSqlSchema,
@@ -28,24 +29,41 @@ const SILENT_MS = 1_000;
 export const ALL_SILENT_MS = 5_000;
 
 export class SchemaWaits {
-   /** Of each silent connection, what is left for its later reads. */
-   private readonly left = new Map<string, number>();
+   /** As {@link ofEnvironment}, for the package's own sandbox. */
+   private readonly ofSandbox = new Map<string, number>();
 
    constructor(
       private readonly ms: number,
       /** Whether a read failed without an answer of its database: it was not reached. */
       private readonly notReached: (error: unknown) => boolean,
+      /** Of each silent connection, what is left for its later reads. */
+      private readonly ofEnvironment = new Map<string, number>(),
    ) {}
+
+   /**
+    * The same for one more package of the environment: a connection that is silent for
+    * one is for all, but for the sandbox, which each package has its own of.
+    */
+   forPackage(): SchemaWaits {
+      return new SchemaWaits(this.ms, this.notReached, this.ofEnvironment);
+   }
+
+   private leftOf(name: string): Map<string, number> {
+      return name === PACKAGE_SANDBOX_CONNECTION
+         ? this.ofSandbox
+         : this.ofEnvironment;
+   }
 
    /** `work`, which asks connection `name`, within the limit; else a {@link DescribeTimeoutError}. */
    async ask<T>(name: string, work: () => Promise<T>): Promise<T> {
-      const left = this.left.get(name);
+      const all = this.leftOf(name);
+      const left = all.get(name);
       const ms =
          left === undefined ? this.ms : Math.min(this.ms, SILENT_MS, left);
       return within(work(), ms, () => {
-         const now = this.left.get(name);
-         if (left === undefined) this.left.set(name, now ?? ALL_SILENT_MS);
-         else if (now !== undefined) this.left.set(name, Math.max(0, now - ms));
+         const now = all.get(name);
+         if (left === undefined) all.set(name, now ?? ALL_SILENT_MS);
+         else if (now !== undefined) all.set(name, Math.max(0, now - ms));
          throw new DescribeTimeoutError(name, Math.max(1, ms));
       });
    }
@@ -123,7 +141,7 @@ export class SchemaWaits {
             !gaveUp(failure) &&
             !this.notReached(failure)
          ) {
-            this.left.delete(connection.name);
+            this.leftOf(connection.name).delete(connection.name);
          }
       }
    }
