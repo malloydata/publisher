@@ -52,6 +52,7 @@
  * store that value, the same idea as rare-word weighting in keyword search.
  */
 
+import { redactSecrets } from "../../redaction";
 import { NotStoredError, type StoredOnly } from "./stored_only";
 import type { GivenValue } from "@malloydata/malloy";
 import { readDueAt, type ValueRefresh } from "./value_refresh";
@@ -1111,7 +1112,7 @@ export async function buildValueIndex(args: {
             dimension: node.key,
             reason: unset
                ? `the read needs the given ${unset[1]}, which has no default. Fix: name its values for this package in publisher.config.json, "retrieval": { "dimensionValues": { "givens": { "${args.read.packageName}": { "${unset[1]}": [...] } } } }`
-               : `the read failed: ${message.slice(0, 200)}`,
+               : `the read failed: ${redactSecrets(message).slice(0, 200)}`,
          });
       } finally {
          noteDue();

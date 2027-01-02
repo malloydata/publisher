@@ -928,6 +928,10 @@ function recordListingCount(count: ListingCount): void {
    } else recordIndexUpstreamsUnknown(count[1]);
 }
 
+/** A compile's message as a list answers it: it quotes lines of the file. */
+const masked = (message: string | undefined) =>
+   message && redactSecrets(message);
+
 export class Package implements LoadGatedPackage {
    private readonly environmentName: string;
    private packageName: string;
@@ -1938,7 +1942,7 @@ export class Package implements LoadGatedPackage {
                model: sm.modelPath,
                message:
                   `The load-time checks could not read this model ` +
-                  `(${errMessage(hydrateErr)}), so its render-tag and dashboard findings ` +
+                  `(${redactSecrets(errMessage(hydrateErr))}), so its render-tag and dashboard findings ` +
                   `are unknown rather than clean.`,
                severity: "error",
                code: RENDER_TAG_CHECK_FAILED_CODE,
@@ -2671,7 +2675,14 @@ export class Package implements LoadGatedPackage {
             report ? [[path, report]] : [],
          ),
       );
-      this.entities = Object.freeze(listing.entities);
+      // A listing that was saved holds the message as the compile gave it.
+      this.entities = Object.freeze(
+         listing.entities.map((model) =>
+            model.error === undefined
+               ? model
+               : { ...model, error: redactSecrets(model.error) },
+         ),
+      );
       this.renderTagWarnings = listing.warnings.renderTags;
       this.entitiesWarnings = listing.warnings.entities;
       this.readerWarnings = listing.warnings.notebookCells as ReportWarning[];
@@ -5402,7 +5413,11 @@ export class Package implements LoadGatedPackage {
          }),
       ];
       if (allWarnings.length > 0) {
-         metadata.warnings = allWarnings;
+         // One can quote a compile's or a database's own text.
+         metadata.warnings = allWarnings.map((warning) => ({
+            ...warning,
+            message: redactSecrets(warning.message),
+         }));
       }
       return metadata;
    }
@@ -6352,7 +6367,14 @@ export class Package implements LoadGatedPackage {
     * author curated away. This only explains the refusal.
     */
    public brokenSurfaceWarnings(): ApiPackageWarning[] {
-      if (this.held) return this.held.version.listing.warnings.brokenSurface;
+      if (this.held) {
+         return this.held.version.listing.warnings.brokenSurface.map(
+            (warning) => ({
+               ...warning,
+               message: redactSecrets(warning.message),
+            }),
+         );
+      }
       const exploreSet = this.exploreSet();
       if (!exploreSet || exploreSet.size === 0) return [];
       const surface = Array.from(this.models.entries()).filter(
@@ -6396,7 +6418,10 @@ export class Package implements LoadGatedPackage {
                   .map(
                      ([modelPath, model]) =>
                         `${modelPath}: ` +
-                        `${model.getCompilationError()?.message ?? "unknown error"}`,
+                        redactSecrets(
+                           model.getCompilationError()?.message ??
+                              "unknown error",
+                        ),
                   )
                   .join("; "),
          },
@@ -6903,7 +6928,7 @@ export class Package implements LoadGatedPackage {
                   path: modelPath,
                   packageName: this.packageName,
                   isHidden: isHidden(modelPath),
-                  error,
+                  error: masked(error),
                };
             }),
       );
@@ -7209,7 +7234,7 @@ export class Package implements LoadGatedPackage {
                autorun: true,
                entryFile: modelPath,
                givens: [],
-               error: model.getCompilationError()?.message,
+               error: masked(model.getCompilationError()?.message),
             };
          }
          // Served whatever the surface: it limits what tiles read, not listing.
@@ -7827,7 +7852,8 @@ export class Package implements LoadGatedPackage {
          title: title ?? report.name,
          description,
          editable: report.path.endsWith(MODEL_FILE_SUFFIX),
-         ...(error !== undefined && { error }),
+         // A listing that was saved holds the message as the compile gave it.
+         ...(error !== undefined && { error: redactSecrets(error) }),
       };
    }
 
@@ -7900,7 +7926,7 @@ export class Package implements LoadGatedPackage {
                ),
             );
          } catch (err) {
-            entry.error = errMessage(err);
+            entry.error = redactSecrets(errMessage(err));
          }
       }
       return {

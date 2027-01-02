@@ -38,6 +38,7 @@
  * a target's first field.
  */
 
+import { redactSecrets } from "../../redaction";
 import type { AccessIdentity } from "../../service/governance/access_record";
 import type { PackageLookup } from "../../service/server_root/environment_ports";
 import type { ValueFetcher } from "./values";
@@ -608,7 +609,14 @@ async function valuesFor(
       }));
    } catch (error) {
       warnings.push(
-         `The values of ${label} were not searched: ${(error instanceof Error ? error.message.slice(0, 200) : String(error)).replace(/\.+$/, "")}. ${entered.gated ? "The source has an access gate; send the givens it needs, or read its values with execute_query." : "Read its values with execute_query."}`,
+         `The values of ${label} were not searched: ${redactSecrets(
+            error instanceof Error ? error.message : String(error),
+         )
+            .slice(0, 200)
+            .replace(
+               /\.+$/,
+               "",
+            )}. ${entered.gated ? "The source has an access gate; send the givens it needs, or read its values with execute_query." : "Read its values with execute_query."}`,
       );
       return [];
    }

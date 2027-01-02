@@ -338,7 +338,9 @@ describe("compile_model, package scope: curation findings", () => {
          spyOn(Model, "fromSerialized").mockImplementation(
             (...args: Parameters<typeof Model.fromSerialized>) => {
                if (args[3].modelPath === "dashboards/hidden.malloy") {
-                  throw new Error("simulated hydration failure");
+                  throw new Error(
+                     "simulated hydration failure at postgres://u:FAKEPW9@h/db",
+                  );
                }
                return real(...args);
             },
@@ -359,7 +361,7 @@ describe("compile_model, package scope: curation findings", () => {
             model: "dashboards/hidden.malloy",
             message:
                "The load-time checks could not read this model (simulated " +
-               "hydration failure), so its render-tag and dashboard findings are unknown " +
+               "hydration failure at postgres://u:***@h/db), so its render-tag and dashboard findings are unknown " +
                "rather than clean.",
          } as (typeof problems)[number],
       ]);
