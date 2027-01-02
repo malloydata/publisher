@@ -34,7 +34,9 @@ const ALLOWED_HOSTS = resolveAdminAllowedHosts(
 // Loads open DuckDB sessions with these limits, so a bad value fails startup, not every load.
 assertDuckDBResourceConfig();
 const CATALOG_CONFIG = catalogAdminConfig();
-const catalogs = CATALOG_CONFIG ? new CatalogAdmin(CATALOG_CONFIG) : null;
+const catalogs = CATALOG_CONFIG
+   ? new CatalogAdmin(CATALOG_CONFIG, "admin-only")
+   : null;
 
 removeStaleBuildDirs();
 

@@ -242,11 +242,14 @@ describe.skipIf(!SUPERUSER)("loads", () => {
    beforeAll(async () => {
       await superuser(`DROP DATABASE IF EXISTS ${DB} WITH (FORCE)`);
       await superuser(`CREATE DATABASE ${DB}`);
-      admin = new CatalogAdmin({
-         catalogDatabase: conninfo,
-         // A short wait, so a spec that holds the slot sees the refusal in milliseconds.
-         loadSlotWaitMillis: 300,
-      });
+      admin = new CatalogAdmin(
+         {
+            catalogDatabase: conninfo,
+            // A short wait, so a spec that holds the slot sees the refusal in milliseconds.
+            loadSlotWaitMillis: 300,
+         },
+         "admin-only",
+      );
       await admin.createCatalog({
          name: CATALOG,
          dataPath,
@@ -3089,7 +3092,10 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          const object = await parquet(
             "SELECT i AS id, 'v' || i AS v FROM range(1, 4) t(i)",
          );
-         const other = new CatalogAdmin({ catalogDatabase: conninfo });
+         const other = new CatalogAdmin(
+            { catalogDatabase: conninfo },
+            "admin-only",
+         );
          let busy: CatalogAdminError | undefined;
          const first = await beforeCommit(
             async () => {
@@ -3127,7 +3133,10 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             "SELECT i AS id, 'v' || i AS v FROM range(1, 4) t(i)",
          );
          await merge("cp_busy", [object]);
-         const other = new CatalogAdmin({ catalogDatabase: conninfo });
+         const other = new CatalogAdmin(
+            { catalogDatabase: conninfo },
+            "admin-only",
+         );
          let busy: CatalogAdminError | undefined;
          await beforeCommit(
             async () => {
@@ -3435,7 +3444,10 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             const object = await parquet(
                "SELECT i AS id, 'v' || i AS v FROM range(1, 4) t(i)",
             );
-            const other = new CatalogAdmin({ catalogDatabase: conninfo });
+            const other = new CatalogAdmin(
+               { catalogDatabase: conninfo },
+               "admin-only",
+            );
             let same: ReturnType<typeof keyed> | undefined;
             let changed: Promise<CatalogAdminError> | undefined;
             let once = false;
@@ -3470,10 +3482,13 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             const harness = await startMetricsHarness();
             resetInstrumentsForTesting();
             const object = await parquet("SELECT 1 AS id, 'x' AS v");
-            const impatient = new CatalogAdmin({
-               catalogDatabase: conninfo,
-               arrivalWaitMillis: 300,
-            });
+            const impatient = new CatalogAdmin(
+               {
+                  catalogDatabase: conninfo,
+                  arrivalWaitMillis: 300,
+               },
+               "admin-only",
+            );
             let busy: CatalogAdminError | undefined;
             let first: Awaited<ReturnType<typeof keyed>>;
             try {
@@ -3509,7 +3524,10 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          it("refuses a committed key's changed body as 409 IDEMPOTENCY_KEY_REUSED, not 503 LOAD_BUSY, while another write holds the table's lock", async () => {
             const object = await parquet("SELECT 1 AS id, 'x' AS v");
             await keyed(admin, "reuse_busy", [object], "k");
-            const other = new CatalogAdmin({ catalogDatabase: conninfo });
+            const other = new CatalogAdmin(
+               { catalogDatabase: conninfo },
+               "admin-only",
+            );
             let reused: CatalogAdminError | undefined;
             let once = false;
             await beforeCommit(
@@ -3563,7 +3581,10 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                "SELECT i AS id, 'v' || i AS v FROM range(1, 4) t(i)",
             );
             // The first send commits with the key outside the arrival lock this request holds.
-            const lone = new CatalogAdmin({ catalogDatabase: conninfo });
+            const lone = new CatalogAdmin(
+               { catalogDatabase: conninfo },
+               "admin-only",
+            );
             const unlocked = spyOn(lone, "withTableLock");
             unlocked.mockImplementation(
                (catalog, schema, table, fn) =>
@@ -3850,9 +3871,12 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          await superuser(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
          await superuser(`CREATE DATABASE ${database}`);
          try {
-            const deadAdmin = new CatalogAdmin({
-               catalogDatabase: deadConninfo,
-            });
+            const deadAdmin = new CatalogAdmin(
+               {
+                  catalogDatabase: deadConninfo,
+               },
+               "admin-only",
+            );
             await deadAdmin.createCatalog({
                name: CATALOG,
                dataPath: deadPath,
@@ -4023,7 +4047,10 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                /port=\d+/,
                `port=${proxy.port}`,
             );
-            proxied = new CatalogAdmin({ catalogDatabase: proxiedConninfo });
+            proxied = new CatalogAdmin(
+               { catalogDatabase: proxiedConninfo },
+               "admin-only",
+            );
          });
          afterAll(async () => {
             await proxy.close();

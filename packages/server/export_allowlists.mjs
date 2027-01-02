@@ -178,7 +178,6 @@ export const SPEC_ONLY_EXPORTS = {
    // What a spec's environment is given in place of a server's holder.
    "service/environment/holder_for_specs.ts#setHolderForSpecs": SPEC_ONLY,
    "constants.ts#TEMP_DIR_PATH": SPEC_ONLY,
-   "deprecations/deprecation_notes.ts#markDeprecated": SPEC_ONLY,
    "deprecations/expiry.ts#dueAt": SPEC_ONLY,
    "deprecations/expiry.ts#entryProblems": SPEC_ONLY,
    "driver_errors.ts#isObjectStoreRefusal": SPEC_ONLY,

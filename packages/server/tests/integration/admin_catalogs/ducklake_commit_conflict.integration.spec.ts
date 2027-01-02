@@ -100,7 +100,10 @@ describe.skipIf(!SUPERUSER)(
       beforeAll(async () => {
          await superuser(`DROP DATABASE IF EXISTS ${DB} WITH (FORCE)`);
          await superuser(`CREATE DATABASE ${DB}`);
-         await new CatalogAdmin({ catalogDatabase: conninfo }).createCatalog({
+         await new CatalogAdmin(
+            { catalogDatabase: conninfo },
+            "admin-only",
+         ).createCatalog({
             name: CATALOG,
             dataPath: join(root, "data"),
             encrypted: false,

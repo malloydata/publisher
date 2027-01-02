@@ -118,6 +118,10 @@ async function standIn(
    const real = session.runSQL.bind(session);
    session.runSQL = (async (sql: string, ...rest: unknown[]) => {
       statements.push(normalize(sql));
+      // No snapshots: an aggregate over no rows is one row of NULL.
+      if (/^SELECT .* FROM ducklake_snapshots\(/.test(sql)) {
+         return { rows: [{ head: null, l: null }] };
+      }
       // The DuckLake settings the stand-in has no extension for.
       if (/ducklake_|\.set_commit_message\(/.test(sql)) {
          return { rows: [] };
@@ -340,7 +344,12 @@ describe("a storage destination is handled by its type", () => {
          ],
       });
       expect(await cleanup(lake)).toEqual({
-         value: { expiredSnapshots: 0, deletedFiles: 0 },
+         value: {
+            expired: [],
+            kept: [],
+            notFound: [],
+            deletedFiles: 0,
+         },
          attaches: ["read-write lake"],
          // Expiry names an explicit version list (none here), sparing every
          // extract generation's snapshot.

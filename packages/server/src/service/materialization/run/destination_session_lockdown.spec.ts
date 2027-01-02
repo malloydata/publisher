@@ -273,7 +273,7 @@ describe("the DuckLake file cleanup", () => {
          snapshotsOlderThan: later,
          filesOlderThan: later,
       });
-      expect(result.expiredSnapshots).toBeGreaterThan(0);
+      expect(result.expired.length).toBeGreaterThan(0);
       const check = await open();
       try {
          const left = (

@@ -31,7 +31,8 @@ import {
    spyOn,
 } from "bun:test";
 import { savedTargetPath } from "../core/saved_target";
-import { authorSqlRefusals } from "../duckdb/duckdb_lockdown";
+import * as connections from "../connections/connection";
+import * as lockdown from "../duckdb/duckdb_lockdown";
 import { withPinnedExtracts } from "./extract_pin";
 import { makeSnapshot, pin } from "../materialization/domain/binding";
 import { EXTRACT_GATE_REFUSAL } from "../materialization/domain/gate_refusal";
@@ -112,6 +113,10 @@ import {
 } from "../materialization/domain/extract_resolution";
 import { checkExtractInstructions } from "../materialization/domain/extract_instructions";
 import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
+import {
+   cleanupStorageFiles,
+   type AdminListener,
+} from "../materialization/run/storage_admin";
 import { extractRefusalWarnings } from "../materialization/package_warnings";
 import { NO_EXTRACTS, type ExtractScan } from "./extract_scan";
 import {
@@ -280,7 +285,9 @@ async function tagged(
    generation: number,
    sql: string,
 ): Promise<number> {
-   const tag = JSON.stringify({ publisherExtract: { address, generation } });
+   const tag = JSON.stringify({
+      publisherExtract: { address, generation, place: "p" },
+   });
    await lakeSQL("BEGIN TRANSACTION");
    await lakeSQL(
       `CALL credible.set_commit_message('malloy-publisher', 'extract ${address}__g${generation}', extra_info => '${tag}')`,
@@ -405,6 +412,35 @@ function busyReads(): Connection {
 
 async function lakeSQL(sql: string) {
    return (await destination.runSQL(sql)).rows;
+}
+
+/** An admin listener's expiry of this spec's catalog, which it has to itself meanwhile. */
+async function expire(
+   selector:
+      | { snapshots: number[]; listener: AdminListener }
+      | { snapshotsOlderThan: Date },
+) {
+   const file = path.join(tmp, "meta.ducklake");
+   const attach = `ATTACH 'ducklake:${file}' AS credible (DATA_PATH '${lake}')`;
+   await lakeSQL("DETACH credible");
+   const spy = spyOn(connections, "attachDuckLakeReadWrite").mockImplementation(
+      async (s) => {
+         await s.runSQL("LOAD ducklake");
+         await s.runSQL(attach);
+         lockdown.allowForLockdown(s, lake);
+      },
+   );
+   try {
+      return await cleanupStorageFiles({
+         destinationName: "credible",
+         destinationConnection: destinationConfig as never,
+         filesOlderThan: new Date(Date.now() + 86_400_000),
+         ...selector,
+      });
+   } finally {
+      spy.mockRestore();
+      await lakeSQL(attach);
+   }
 }
 
 beforeAll(async () => {
@@ -835,7 +871,7 @@ source: given_in is credible.sql("""SELECT id FROM (%{ by_name -> { select: id }
    it("loads no author's SQL that names a target as a save does, and holds a save to the declared ones", async () => {
       const scope = extractScopeOf(bound)!;
       const refusals = (what: string, sql: string) =>
-         authorSqlRefusals(
+         lockdown.authorSqlRefusals(
             "m.malloy",
             {
                sqlSources: [],
@@ -2381,6 +2417,54 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       );
    });
 
+   it("still reads a bound generation after a serving listener's expiry, and after an admin-only one's only its table's newest", async () => {
+      const { manifest, address, bound } = await setUp("expiry");
+      const table = `credible.extracts.${address}__g1`;
+      const first = snapshots.get(`${address}__g1`)!;
+      const second = await tagged(
+         address,
+         2,
+         `INSERT INTO ${table} VALUES (2)`,
+      );
+      const third = await tagged(address, 3, `INSERT INTO ${table} VALUES (3)`);
+      // The head is another commit, so no generation is kept only as the latest.
+      await lakeSQL("CREATE TABLE credible.main.after_expiry (id BIGINT)");
+      const full = entryOf("credible.expiry", address, 1);
+      const newest = {
+         ...full,
+         generation: 3,
+         extract: { ...full.extract, snapshot: third, base: { generation: 1 } },
+      };
+      const rows = async (on: typeof bound) =>
+         (
+            await on.runSQL(
+               `SELECT count(*)::INTEGER AS n FROM credible.extracts.${address}`,
+            )
+         ).rows;
+      manifest.push(full);
+      expect(await rows(bound)).toEqual([{ n: 1 }]);
+
+      const listed = [first, second, third];
+      const served = await expire({ snapshots: listed, listener: "serving" });
+      expect(served.expired).toEqual([]);
+      await expire({ snapshotsOlderThan: new Date(Date.now() + 86_400_000) });
+      expect(await rows(bound)).toEqual([{ n: 1 }]);
+
+      const only = await expire({ snapshots: listed, listener: "admin-only" });
+      expect(only.expired).toEqual([first, second]);
+      manifest.splice(0, manifest.length, newest);
+      expect(await rows(bound)).toEqual([{ n: 3 }]);
+      // A replica that reads the older one now has only the host's list to keep it.
+      const replica = binderFor("expiry", dirOf("expiry"));
+      manifestOf(replica).push(full);
+      const behind = (await replica.lookup(
+         "credible",
+      )) as ExtractBoundConnection;
+      expect(extractReasonOf(await failureOf(rows(behind)))).toBe(
+         "EXTRACT_AWAITING_BUILD",
+      );
+   });
+
    it("binds nothing when it does not match this version's extract", async () => {
       const { manifest, address, reason } = await setUp("mismatch");
       const good = entryOf("credible.mismatch", address, 1);
@@ -2788,6 +2872,8 @@ query: body_tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
       const [recovered] = await held.bound.statuses();
       expect(recovered).toMatchObject({ state: "bound", generation: 2 });
       expect(recovered.problem).toBeUndefined();
+      // A full generation's too: a host spares what `/status` reports.
+      expect(recovered.snapshot).toBe(snapshots.get(`${held.address}__g2`)!);
       expect(
          (
             await held.bound.runSQL(
