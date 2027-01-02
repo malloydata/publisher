@@ -68,9 +68,10 @@ These are in earlier releases too.
 
 - **A live query can answer null or 0 for a number column that now holds text.** This happens after a column changes from
   a number to text in the database, where the source is still answered. Text that is no number comes back as null, and
-  an empty text as 0, with no message. Where `inputs.policy` is `standalone`, the source is refused once the change is
-  seen. Under `host` with no contract that the host named, it is only reported, as `load-type-field-mismatch` on
-  `GET /api/v0/status`. Publish a new version after such a change.
+  an empty text as 0, with no message. With `refuseOnDrift` on, the default, and `inputs.policy` at
+  `standalone`, the default too, the source is refused once the change is seen. With `refuseOnDrift` off, or under `host`
+  with no contract that the host named, it is only reported, as `load-type-field-mismatch` on `GET /api/v0/status`, but
+  for a source with an access rule, which is refused. Publish a new version after such a change.
   ([#3576](https://github.com/malloydata/publisher/issues/3576))
 - **A listing of a large schema can leave tables out.** It reads at most 100,000 columns. The tables past that are missing
   from the answer and from its total, with no sign of it. BigQuery is not affected.
