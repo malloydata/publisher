@@ -368,7 +368,9 @@ it("warns of a bound table that is not there, until a bind reads it", async () =
    expect(await unread()).toEqual([
       expect.objectContaining({
          severity: "warn",
-         message: expect.stringMatching(/kept_built.*could not be read/),
+         message: expect.stringMatching(
+            /kept_built.*could not be read.*the catalog query failed: .*does not exist.*answered live/,
+         ),
       }),
    ]);
    expect(await answer(await now())).toMatchObject({ rows: LIVE });

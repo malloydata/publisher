@@ -13,6 +13,7 @@ import {
    ROLLUP_NOT_BUILT_CODE,
    type PackageAnnotationFinding,
 } from "../core/annotations/annotation_reader";
+import { callerVisibleMessage } from "../core/last_compile";
 import { rollupLabel } from "./domain/rollup_measures";
 import { SQL_EMBED_FIX } from "./domain/source_decline";
 import { components } from "../../api";
@@ -33,6 +34,7 @@ import type {
    CheckedMaterialization,
    FreshnessCheckFinding,
 } from "./plan/freshness_checks";
+import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import { DUCKLAKE_DATA_INLINING_ON } from "../connections/types/ducklake_inlining";
 import { CronEvaluator } from "./run/cron_evaluator";
 import type { PlannedExtract } from "./domain/extract_generation";
@@ -1203,9 +1205,11 @@ const DATABASE_TABLE_UNREADABLE_CODE = "database-table-unreadable";
 /** The longest read error a `database-table-unreadable` warning quotes. */
 const UNREAD_DETAIL_MAX = 300;
 
-/** `detail`'s first line, bounded, as a warning quotes it after its reason. */
+/** `detail`'s first line, bounded and naming no path of this server, as a warning quotes it after its reason. */
 function unreadDetailText(detail: string | undefined): string {
-   const line = detail?.split("\n")[0]?.trim();
+   const line = callerVisibleMessage(detail ?? "")
+      .split("\n")[0]
+      .trim();
    if (!line) return "";
    return `: ${line.length > UNREAD_DETAIL_MAX ? `${line.slice(0, UNREAD_DETAIL_MAX - 3)}...` : line}`;
 }
@@ -1223,10 +1227,14 @@ const UNREAD_REASON_TEXT: Readonly<Record<UnreadReason, string>> = {
 
 /**
  * One warning per bound table whose columns the bind could not read
- * (`database-table-unreadable`): its sources answer live until a read succeeds.
+ * (`database-table-unreadable`): its sources answer live, or are refused where
+ * their fallback is `refuse`, until a read succeeds.
  * The reason is a fixed class; the message also quotes the read's own
  * error (`detail`), its connection's secrets already redacted, first line
- * only and bounded. Named by the table, and by the source a query names (a
+ * only and bounded. A table a restart lost from the package's own in-memory
+ * DuckDB comes back by a build, not by another read, and the message says so:
+ * DuckDB answers its read with an error, so the reason is no proof of it.
+ * Named by the table, and by the source a query names (a
  * rollup's base), in the model that declares it; `sourceEntityId` and
  * `sourceName` name the unread table's own source (a rollup's, not its
  * base).
@@ -1267,10 +1275,14 @@ export function databaseTableUnreadWarnings(
          ...(source ? { sourceName: source.name } : {}),
          severity: "warn",
          message:
-            `${table}${name ? ` of \`${name}\`` : ""} could not be read in its database when it was bound (${UNREAD_REASON_TEXT[reason]}${unreadDetailText(detail)}), so its queries are answered live. ` +
+            `${table}${name ? ` of \`${name}\`` : ""} could not be read in its database when it was bound (${UNREAD_REASON_TEXT[reason]}${unreadDetailText(detail)}), so its queries are ${source?.neverLive ? "refused, as its `freshness.fallback` is `refuse`" : "answered live"}. ` +
             (pending(sourceEntityId)
                ? "A retry is pending."
-               : "It is read again at the next bind or manifest poll."),
+               : "It is read again at the next bind or manifest poll.") +
+            (source?.connectionName === PACKAGE_SANDBOX_CONNECTION &&
+            (reason === "not_found" || reason === "catalog_query_failed")
+               ? " The package's own DuckDB is in memory: if the server restarted since the build, the table is gone and needs a new build."
+               : ""),
       });
    }
    return warnings;

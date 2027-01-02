@@ -926,10 +926,10 @@ mechanism. A column the table holds as a naive timestamp declared `date`, or as 
 `boolean`, is not such a move: those are the types a build writes by design for a `date`
 truncation and a `boolean` flag, recorded in its contract. A table
 whose columns cannot be read at the bind (missing, unreadable, or slower than the bound) is answered
-live, with a `database-table-unreadable` package warning that names the table, a fixed reason (an
-`UnreadReason`), the
-first line of the read's own error, secrets redacted (the log carries it whole, with whether this
-server's session broker turned the read away) and whether a retry is pending, and read
+live, or refused under `freshness.fallback="refuse"`, with a `database-table-unreadable` package
+warning that names the table, a fixed reason (an `UnreadReason`), the
+first line of the read's own error, secrets redacted and no path of the server's in it
+(the log carries it whole, with whether this server's session broker turned the read away) and whether a retry is pending, and read
 again with backoff (after 1 second, doubling to at most a
 minute, ten times), and by any later poll of an unchanged manifest, until a read succeeds, when the
 warning clears. A read that failed for a reason of its own (the catalog query or the connection

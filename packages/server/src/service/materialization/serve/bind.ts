@@ -477,6 +477,8 @@ export function storedFieldsOf(
 export interface UnreadTable {
    sourceEntityId: string;
    reason: UnreadReason;
+   /** The read's own error, its connection's secrets redacted. */
+   detail?: string;
    /**
     * This server's session broker turned the read away, so the table stays
     * bound on its column contract (its previous verdict) and is read again:
@@ -611,6 +613,9 @@ export function applyObservedColumns(args: {
          unread.push({
             sourceEntityId: id,
             reason: observedRead.unread,
+            ...(observedRead.detail !== undefined
+               ? { detail: observedRead.detail }
+               : {}),
          });
          left.add(id);
          continue;

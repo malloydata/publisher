@@ -28,7 +28,6 @@ import { SourceMap } from "../text/source_map";
 
 type ApiPackageWarning = components["schemas"]["PackageWarning"];
 
-/** Awaits the maintainer's yes. */
 export const REFUSE_THROUGH_FILES_CODE = "freshness-refuse-through-files";
 
 type Plan = Pick<
