@@ -82,9 +82,9 @@ async function shown(pkg: Package, curation = "index.malloy") {
          if (answer && "rows" in (answer as object)) answered.push(name);
       }
    }
-   const listed = pkg
-      .getSurfaceEntities()
-      .flatMap(({ sources }) => sources?.map(({ name }) => name) ?? []);
+   const listed = (await pkg.getSurfaceEntities()).flatMap(
+      ({ sources }) => sources?.map(({ name }) => name) ?? [],
+   );
    return { listed: [...new Set(listed)], answered: [...new Set(answered)] };
 }
 const NOTHING = { listed: [], answered: [] };

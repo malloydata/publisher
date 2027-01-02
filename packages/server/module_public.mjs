@@ -119,7 +119,7 @@ export const MODULE_PUBLIC = {
       "model_reads",
       "package_data",
    ],
-   "service/entities": ["plan", "extract", "to_api"],
+   "service/entities": ["plan", "extract", "to_api", "hidden_targets"],
    "service/versions": ["version_service"],
    // skill_sets joins when skills/package_workflows.ts is split (plan §4.2).
    "service/skills": ["package_skills"],

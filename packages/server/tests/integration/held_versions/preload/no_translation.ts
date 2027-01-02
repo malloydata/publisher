@@ -34,7 +34,15 @@ const OWN = {
       "malloynbRunStages",
       "queryDistinctValues",
    ],
+   /**
+    * The text of a linear report, parsed and not compiled, when its model is made from
+    * what is saved. `GET …/entities` reads the model of each file with a join, to find
+    * the sources that its joins point at and the caller may not see.
+    */
+   withAReport: ["attachServedNotebookCells"],
 };
+/** The end of the URL that a report's text is parsed as, and nothing is compiled as. */
+const REPORT_TEXT = "/publisher-notebook-reader/notebook.malloy";
 
 interface Translator {
    sourceURL: string;
@@ -70,6 +78,9 @@ translator.translate = function (extending) {
    const isQuery = extending !== undefined;
    const isAllowed =
       OWN.atStart.some(isBy) ||
+      (!isQuery &&
+         this.sourceURL.endsWith(REPORT_TEXT) &&
+         OWN.withAReport.some(isBy)) ||
       (isQuery && (asked().has(text) || OWN.overSavedModels.some(isBy)));
    if (!isAllowed) {
       const frames = stack

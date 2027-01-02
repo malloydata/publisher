@@ -45,9 +45,17 @@ before this convention existed.
   file still compiles for import and join resolution, but is hidden. `GET .../models/{path}` for a
   hidden file answers 404, with the same message a query to it gets. For a file it does return,
   the response lists only the names that file publishes, and `sourceText` is left out when the file
-  text names a source it does not publish. A join to a hidden source keeps only its name and the
-  names and types of its fields, which is what querying through it needs; the hidden source's table,
-  SQL and connection are left out.
+  text names a source it does not publish. A join to a hidden source keeps only its name, what is
+  written on the join itself, and the names and types of its fields, which is what querying through
+  it needs. The hidden source's own name, table, SQL, connection, gates and `#(doc)` are left
+  out, and so are its fields' annotations and expressions, on the join and on a view or query that
+  returns one of them. A visible source's own field that reads one keeps the class it takes from it
+  ([classification](classification.md#what-publisher-does-with-a-class)), loses a doc copied from
+  it, and keeps a `#(doc)` written on the field itself. `get_context`,
+  `GET …/packages/{pkg}/entities` and the report read of a `.malloynb`
+  (`GET …/packages/{pkg}/reports/{path}`) show such a join the same way. The report read also leaves
+  out a source locked with `#(authorize) false`, and describes no query over one; the text of the
+  cells is the author's, and is shown as written.
 
   Reports (`.malloy` files with an `## artifact` tag, wherever they live in the package, and legacy
   `.malloynb` files) are always listed, whatever the surface. To hide a report, remove its tag; the
@@ -163,7 +171,8 @@ parameter and `GET …/models/{path}` a `givens` query parameter, each the calle
 trusted tier set them. A source whose lock cannot admit the caller on the `#(secure)` givens
 supplied, or whose lock reads a secure given the trusted tier did not supply, is omitted from the
 listing and the ranked results, with its fields, queries and source info, the way a source locked
-with `#(authorize) false` always is. The counts count only what is shown. On
+with `#(authorize) false` always is. A join to it from a source that is shown says no more than a
+join to a hidden source does ([above](#the-two-granularities)). The counts count only what is shown. On
 `GET …/models/{path}` the omission covers the whole response, the file's `sourceText` included.
 
 Only a secure given takes part. A plain given is whatever the request supplies, so hiding on it

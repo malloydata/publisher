@@ -390,8 +390,22 @@ export class ModelController {
          // from `Model.getModel()` must not take it): a mid-swap read sees the
          // old file, the new one, or ENOENT, and ENOENT only withholds the text.
          const wantsText = !options.include || options.include.has("content");
+         const parts = partsFor(options.include);
+         const hidden =
+            parts.modelDef || parts.modelInfo || parts.sourceInfos
+               ? await p.hiddenSources(
+                    model,
+                    model.joinTargets(),
+                    options.givens,
+                    includeHiddenFilesAndSources
+                       ? undefined
+                       : model.publishedSourceIds(),
+                 )
+               : undefined;
          const [compiled, sourceText] = await Promise.all([
-            model.getModel(partsFor(options.include)),
+            // A join says of a source hidden from this caller only what the
+            // join itself wrote (service/model/hidden_joins.ts).
+            model.getModel(parts, hidden),
             // Withheld when the text names a source the file does not publish,
             // unless the caller asked to see the files off the surface. Not read
             // at all when `include` leaves `content` out.

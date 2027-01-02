@@ -179,6 +179,7 @@ import "@malloydata/db-duckdb/native";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { findingSeverity } from "../core/annotations/annotation_reader";
 import {
+   type GivenValue,
    type LookupConnection,
    Connection,
    FixedConnectionMap,
@@ -200,7 +201,9 @@ import type { SourceAddress } from "../entities/internal_types";
 import { toApiEntities } from "../entities/to_api";
 import type { IndexUpstreamsUnknown } from "../materialization/domain/index_upstreams";
 import { isUnconditionalDenyAuthorize } from "../governance/access_gates";
+import { lockedForCaller } from "../governance/discovery_lock";
 import { splitSourcePath } from "../entities/explore_walk";
+import { entitiesWithoutHiddenTargets } from "../entities/hidden_targets";
 import { components } from "../../api";
 import {
    getPackageLoadPool,
@@ -579,6 +582,17 @@ export interface PackageOfVersion {
       /** Keeps `found` for the next load. Never rejects. */
       keep(found: InputCheckState["extracts"]): Promise<void>;
    };
+}
+
+/** What holds of a source for every caller. */
+interface JudgedSource {
+   /** The file that declares it, and its name there. */
+   path: string;
+   name: string;
+   /** Its identity in {@link Package.listedSources}. */
+   identity: string | undefined;
+   /** `#(authorize) false`, or declared by no file of the package. */
+   denied: boolean;
 }
 
 interface ServedReport {
@@ -1170,6 +1184,8 @@ export class Package implements LoadGatedPackage {
     * it. Set with the boundary; empty without one.
     */
    private servedSourceAddresses = new Map<string, SourceAddress>();
+   /** Every source the surface lists, by the same identity. Undefined: no surface, all are. */
+   private listedSources: ReadonlySet<string> | undefined;
    /** The last discovery, which the lint re-runs over. */
    private discovery?: ReportDiscovery;
    /** Manifest deprecations the load tolerated, reported at publish and in `warnings`. */
@@ -1630,9 +1646,10 @@ export class Package implements LoadGatedPackage {
                : undefined,
          };
       });
-      const { boundaries, sourceAddresses } = this.surfaceOf(files);
-      this.modelPolicy.setQueryBoundaries(boundaries);
-      this.servedSourceAddresses = sourceAddresses;
+      const surface = this.surfaceOf(files);
+      this.modelPolicy.setQueryBoundaries(surface.boundaries);
+      this.servedSourceAddresses = surface.sourceAddresses;
+      this.listedSources = surface.listedSources;
    }
 
    private surfaceOf(files: readonly SurfaceFile[], paths = this.modelPaths()) {
@@ -2659,11 +2676,12 @@ export class Package implements LoadGatedPackage {
       this.entitiesWarnings = listing.warnings.entities;
       this.readerWarnings = listing.warnings.notebookCells as ReportWarning[];
       this.reportWarnings = listing.warnings.reports as ReportWarning[];
-      const { boundaries, sourceAddresses } = this.surfaceOf(
+      const { boundaries, sourceAddresses, listedSources } = this.surfaceOf(
          version.surfaceFiles(),
          version.paths,
       );
       this.servedSourceAddresses = sourceAddresses;
+      this.listedSources = listedSources;
       const folder = this.packagePath;
       this.held = new ModelsInUse({
          version,
@@ -4917,10 +4935,153 @@ export class Package implements LoadGatedPackage {
    /**
     * {@link entities} under the rules `GET …/models/{path}` applies: only the
     * files on the package's surface, and no source locked with
-    * `#(authorize) false` (its fields and schema go with it). The whole set is
-    * for a host that indexes, and asks for it.
+    * `#(authorize) false` (its fields and schema go with it), and of a join to
+    * a source this leaves out, only what the join says. The whole set is for a
+    * host that indexes, and asks for it. Made for each answer, not kept: the
+    * cut of a large package is megabytes.
     */
-   public getSurfaceEntities(): ApiModelEntities[] {
+   public async getSurfaceEntities(): Promise<ApiModelEntities[]> {
+      const shown: ApiModelEntities[] = [];
+      // One at a time: a version that keeps no model in memory reads each.
+      for (const model of this.entitiesOnSurface()) {
+         // Without a join there is nothing to cut, and no model to read.
+         const joins = model.fields?.some(({ join }) => join);
+         shown.push(joins ? await this.entitiesWithJoinsCut(model) : model);
+      }
+      return shown;
+   }
+
+   private entitiesWithJoinsCut(
+      entities: ApiModelEntities,
+   ): Promise<ApiModelEntities> {
+      return this.withModelAt(entities.modelPath, async (model) => {
+         // Nothing says what its joins point at, so none of it is shown.
+         if (!model) return { modelPath: entities.modelPath };
+         const hidden = await this.hiddenSources(
+            model,
+            model.joinTargets(),
+            undefined,
+            model.publishedSourceIds(),
+         );
+         return hidden.size === 0
+            ? entities
+            : entitiesWithoutHiddenTargets(entities, model.joinTrees(), (id) =>
+                 hidden.has(id),
+              );
+      });
+   }
+
+   /**
+    * Of the sources `ids` names (`name@file`), those discovery does not show
+    * the caller: not exported by any file the package lists, nor among
+    * `shown`, the ones the file being read shows itself (undefined: curation
+    * is lifted for this read, and hides none); denied to everyone
+    * (`#(authorize) false`); or locked for a caller who holds `givens`. Each is
+    * judged in the file that declares it, whatever imports it; one that a cell
+    * of a `.malloynb` declares, in `reader`, the model that names them. One that
+    * neither declares counts as hidden.
+    */
+   public async hiddenSources(
+      reader: Model,
+      ids: Iterable<string>,
+      givens: Record<string, GivenValue> | undefined,
+      shown: ReadonlySet<string> | undefined,
+   ): Promise<Set<string>> {
+      const hidden = new Set<string>();
+      const asked = new Map<string, { id: string; name: string }[]>();
+      const judged = await this.judgeSources(reader, ids);
+      for (const [id, { path, name, identity, denied }] of judged) {
+         const listed =
+            this.listedSources === undefined ||
+            shown === undefined ||
+            shown.has(id) ||
+            (identity !== undefined && this.listedSources.has(identity));
+         if (denied || !listed) hidden.add(id);
+         else if (givens) {
+            asked.set(path, [...(asked.get(path) ?? []), { id, name }]);
+         }
+      }
+      for (const [path, wanted] of asked) {
+         await this.withModelAt(path, async (model) => {
+            const names = wanted.map(({ name }) => name);
+            const locked =
+               model && (await lockedForCaller(model, names, givens));
+            for (const { id, name } of wanted) {
+               if (!locked || locked.has(name)) hidden.add(id);
+            }
+         });
+      }
+      return hidden;
+   }
+
+   /** What {@link judgeSources} found; a package's files do not change after its load. */
+   private readonly judgedSources = new Map<string, JudgedSource>();
+
+   /** What holds of each of `ids` for every caller, each file read once. */
+   private async judgeSources(
+      reader: Model,
+      ids: Iterable<string>,
+   ): Promise<Map<string, JudgedSource>> {
+      const found = new Map<string, JudgedSource>();
+      const unread: string[] = [];
+      for (const id of new Set(ids)) {
+         const judged = this.judgedSources.get(id);
+         if (judged) found.set(id, judged);
+         else unread.push(id);
+      }
+      const judge = (
+         model: Model | undefined,
+         here: readonly string[],
+         path: string,
+         ofCells = false,
+      ) => {
+         const sources = new Map(
+            model?.getSources(true)?.map((source) => [source.name, source]),
+         );
+         for (const id of here) {
+            // A cell's source has an identity of this compile alone, which
+            // only the model that holds it can name.
+            const name = ofCells
+               ? model?.nameOfSourceId(id)
+               : parseSourceID(id)?.name;
+            const source = name === undefined ? undefined : sources.get(name);
+            const judged = {
+               path,
+               name: name ?? "",
+               identity:
+                  name === undefined
+                     ? undefined
+                     : model?.definitionIdentity(name),
+               denied: !source || isUnconditionalDenyAuthorize(source),
+            };
+            found.set(id, judged);
+            if (model && !ofCells) this.judgedSources.set(id, judged);
+         }
+      };
+      const pathOf = unread.length > 0 ? this.pathByImportUrl() : undefined;
+      const byPath = Map.groupBy(unread, (id) => {
+         const url = parseSourceID(id)?.url;
+         return url === undefined ? undefined : pathOf?.(url);
+      });
+      for (const [path, here] of byPath) {
+         if (path !== undefined) {
+            await this.withModelAt(path, (model) => judge(model, here, path));
+            continue;
+         }
+         // `internal://` is what Malloy calls the text of a cell.
+         const isOfCell = (id: string) =>
+            parseSourceID(id)?.url.startsWith("internal://") === true;
+         judge(reader, here.filter(isOfCell), reader.getPath(), true);
+         judge(
+            undefined,
+            here.filter((id) => !isOfCell(id)),
+            "",
+         );
+      }
+      return found;
+   }
+
+   private entitiesOnSurface(): ApiModelEntities[] {
       const names = this.published();
       return (this.entities ?? []).flatMap((model) => {
          const file = names[model.modelPath];
@@ -6298,6 +6459,15 @@ export class Package implements LoadGatedPackage {
       | Pick<ModelsInUse, "use" | "useAlone" | "useOne" | "inUse">
       | undefined {
       return this.held;
+   }
+
+   private async withModelAt<R>(
+      modelPath: string,
+      run: (model: Model | undefined) => R | Promise<R>,
+   ): Promise<R> {
+      return this.held
+         ? this.held.useOne(modelPath, run)
+         : run(this.getModel(modelPath));
    }
 
    private async withModels<R>(
@@ -7711,8 +7881,23 @@ export class Package implements LoadGatedPackage {
          entry.error === undefined
       ) {
          try {
-            notebook = await this.withModels([report.path], ([model]) =>
-               model?.getNotebook(),
+            // The read says who asks with no givens, so a source is withheld,
+            // and a join to it cut, by the rules for every caller.
+            notebook = await this.withModelAt(report.path, async (model) =>
+               model?.getNotebook(
+                  await this.hiddenSources(
+                     model,
+                     model.joinTargets(),
+                     undefined,
+                     model.publishedSourceIds(),
+                  ),
+                  await this.hiddenSources(
+                     model,
+                     model.notebookSourceIds(),
+                     undefined,
+                     undefined,
+                  ),
+               ),
             );
          } catch (err) {
             entry.error = errMessage(err);

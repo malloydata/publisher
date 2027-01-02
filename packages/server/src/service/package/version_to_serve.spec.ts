@@ -86,7 +86,7 @@ async function shown(pkg: Package): Promise<Record<string, unknown>> {
       operational,
       package: pkg.getPackageMetadata(),
       listed: await pkg.listModels(),
-      entities: pkg.getSurfaceEntities(),
+      entities: await pkg.getSurfaceEntities(),
       summary: pkg.materialization().materializationSummary() ?? null,
       models,
    });

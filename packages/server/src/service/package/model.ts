@@ -16,6 +16,7 @@ import {
    type DocumentLocation,
    ModelDef,
    ModelMaterializer,
+   type Query,
    QueryMaterializer,
 } from "@malloydata/malloy";
 import * as Malloy from "@malloydata/malloy-interfaces";
@@ -201,6 +202,13 @@ import {
 import { quotedIdentifier } from "../core/malloy_text";
 import { SAVED_TARGETS, nameTargetsAsDeclared } from "../core/saved_target";
 import { runReadsPublished, scrubHiddenIds } from "../model/model_projection";
+import {
+   infoWithoutHiddenTargets,
+   joinTargetIds as sourceIdsOf,
+   joinTargetsWithin,
+   joinTreesOf,
+   type JoinTree,
+} from "../model/hidden_joins";
 import type { MaterializePlan } from "../materialization/domain/table_plans";
 import { RollupVariantServe } from "../materialization/serve/rollup_variants";
 import type { CapabilityRound } from "../materialization/domain/collation";
@@ -3159,17 +3167,20 @@ export class Model {
 
    /**
     * The compiled model a model read serves, with only the larger `parts` it
-    * names built; every part when none are named.
+    * names built; every part when none are named. `hidden` are the sources
+    * the reader may not see, by identity, of those a join here points at
+    * ({@link joinTargets}, `Package.hiddenSources`).
     */
    public async getModel(
       parts: ModelReadParts = ALL_MODEL_READ_PARTS,
+      hidden: ReadonlySet<string> = new Set(),
    ): Promise<ApiCompiledModel> {
       if (this.compilationError) {
          throw this.compilationError;
       }
 
       if (this.modelType === "model") {
-         return this.getStandardModel(parts);
+         return this.getStandardModel(parts, hidden);
       } else {
          throw new ModelNotFoundError(
             `${this.modelPath} is not a valid model name.  Model files must end in .malloy.`,
@@ -3382,7 +3393,12 @@ export class Model {
     * A `.malloynb` read as cells, for the reports read. Anything else is
     * refused: a `.malloy` report's tiles are in its manifest.
     */
-   public async getNotebook(): Promise<ApiReportCells> {
+   public async getNotebook(
+      /** Of {@link joinTargets}, those the reader may not see. */
+      hidden: ReadonlySet<string> = new Set(),
+      /** Of {@link notebookSourceIds}, those no caller may query. */
+      denied: ReadonlySet<string> = new Set(),
+   ): Promise<ApiReportCells> {
       if (!this.modelPath.endsWith(NOTEBOOK_FILE_SUFFIX)) {
          throw new ModelNotFoundError(
             `${this.modelPath} is not a .malloynb. Only a .malloynb is read as cells; a .malloy report's tiles are in its manifest.`,
@@ -3391,7 +3407,21 @@ export class Model {
       if (this.compilationError) {
          throw this.compilationError;
       }
-      return this.getNotebookModel();
+      return this.getNotebookModel(hidden, denied);
+   }
+
+   /** The identity of every source a `.malloynb` names, or reads in a run. */
+   public notebookSourceIds(): Set<string> {
+      const ids = new Set<string>();
+      for (const named of Object.values(this.modelDef?.contents ?? {})) {
+         for (const id of sourceIdsOf(named)) ids.add(id);
+      }
+      for (const { modelDef } of this.runnableNotebookCells ?? []) {
+         for (const { structRef } of modelDef?.queryList ?? []) {
+            for (const id of sourceIdsOf(structRef)) ids.add(id);
+         }
+      }
+      return ids;
    }
 
    /** The served copy reading this model's state, over the tables `pinned` gives. */
@@ -4457,13 +4487,19 @@ export class Model {
     */
    public servedModelDefText(
       published: Set<string> | undefined = this.publishedNames(),
+      hidden: ReadonlySet<string> = new Set(),
    ): string | undefined {
       // A model whose definition was too large once is too large every time:
       // each try builds up to the runtime's string limit (hundreds of MB)
-      // before it fails, so a failure is remembered per published set.
-      const key = published ? [...published].sort().join("\u0000") : "";
+      // before it fails, so a failure is remembered per published and hidden set.
+      const key = JSON.stringify([
+         published && [...published].sort(),
+         [...hidden].sort(),
+      ]);
       if (this.unwritableModelDefs.has(key)) return undefined;
-      const text = stringifyOrUndefined(this.publishedModelDef(published));
+      const text = stringifyOrUndefined(
+         this.publishedModelDef(published, hidden),
+      );
       if (text === undefined) {
          this.unwritableModelDefs.add(key);
          logger.warn(
@@ -4480,12 +4516,60 @@ export class Model {
 
    /**
     * The published sets whose `modelDef` was too large to write
-    * ({@link servedModelDefText}), by their sorted names.
+    * ({@link servedModelDefText}), by their sorted names and what was hidden.
     */
    private readonly unwritableModelDefs = new Set<string>();
 
-   private getStandardModel(parts: ModelReadParts): ApiCompiledModel {
+   /** Every source a join of this model points at, by compiled identity. */
+   public joinTargets(): Set<string> {
+      const { contents, queryList, sourceRegistry } = this.modelDef ?? {};
+      return joinTargetsWithin([contents, queryList, sourceRegistry]);
+   }
+
+   /** The name this model gives the source of identity `id`. */
+   public nameOfSourceId(id: string): string | undefined {
+      return Object.entries(this.modelDef?.contents ?? {}).find(
+         ([, def]) => (def as { sourceID?: unknown }).sourceID === id,
+      )?.[0];
+   }
+
+   /** Reads what each source or query this model names says of others. */
+   public joinTrees(): (name: string) => JoinTree {
+      const contents = this.modelDef?.contents;
+      const treeOf = joinTreesOf(contents);
+      return (name) => treeOf(contents?.[name]);
+   }
+
+   /** The identities of the sources this file publishes; of every one when it curates nothing. */
+   public publishedSourceIds(
+      published: Set<string> | undefined = this.publishedNames(),
+   ): Set<string> {
+      // Identities are `<declared name>@<file>`: an export renamed on import
+      // (`orders is internal_orders`) is published as the source it declares.
+      const ids = new Set<string>();
+      for (const [name, def] of Object.entries(this.modelDef?.contents ?? {})) {
+         const id = (def as { sourceID?: unknown }).sourceID;
+         if (typeof id === "string" && (published?.has(name) ?? true)) {
+            ids.add(id);
+         }
+      }
+      return ids;
+   }
+
+   private getStandardModel(
+      parts: ModelReadParts,
+      hidden: ReadonlySet<string>,
+   ): ApiCompiledModel {
       const published = this.publishedNames();
+      const joinsOf = this.joinTrees();
+      const shown = <T extends { name: string; schema: unknown }>(
+         info: T,
+      ): T =>
+         hidden.size === 0
+            ? info
+            : infoWithoutHiddenTargets(info, joinsOf(info.name), (id) =>
+                 hidden.has(id),
+              );
       const keep = <T extends { name?: string }>(items: T[] | undefined) =>
          published && items
             ? items.filter((item) => item.name && published.has(item.name))
@@ -4500,7 +4584,7 @@ export class Model {
          // in memory, and outside the spec: built only for a read that does
          // not say which parts it wants (`include`).
          ...(parts.modelDef
-            ? { modelDef: this.servedModelDefText(published) }
+            ? { modelDef: this.servedModelDefText(published, hidden) }
             : {}),
          // Precomputed and export-curated by Malloy; `keep` adds a dashboard's
          // surface rule.
@@ -4510,8 +4594,14 @@ export class Model {
                     this.modelInfo
                        ? {
                             ...this.modelInfo,
-                            entries: keep(this.modelInfo.entries),
-                            anonymous_queries: this.publishedRuns(published),
+                            entries: keep(this.modelInfo.entries)?.map(
+                               (entry) =>
+                                  "schema" in entry ? shown(entry) : entry,
+                            ),
+                            anonymous_queries: this.publishedRuns(
+                               published,
+                               hidden,
+                            ),
                          }
                        : {},
                  ),
@@ -4520,7 +4610,7 @@ export class Model {
          ...(parts.sourceInfos
             ? {
                  sourceInfos: keep(this.getSourceInfos())?.map((sourceInfo) =>
-                    JSON.stringify(sourceInfo),
+                    JSON.stringify(shown(sourceInfo)),
                  ),
               }
             : {}),
@@ -4623,44 +4713,46 @@ export class Model {
     */
    private publishedModelDef(
       published: Set<string> | undefined,
+      hidden: ReadonlySet<string>,
    ): ModelDef | undefined {
-      if (!published || !this.modelDef) return this.modelDef;
+      if (!this.modelDef || (!published && hidden.size === 0)) {
+         return this.modelDef;
+      }
       // `sourceRegistry` is keyed `name@file` and lists every source the file
       // can see; `queryList` holds the file's top-level `run:` statements, each
       // with the source it reads inline. `modelAnnotations`, `dependencies`
       // and `imports` are keyed by file, not by source, and are kept.
-      const runsPublished = (query: unknown) =>
-         runReadsPublished(query, published);
-      // Identities are `<declared name>@<file>`: an export renamed on import
-      // (`orders is internal_orders`) is published as the source it declares.
-      const publishedIds = new Set<string>();
-      for (const name of published) {
-         const id = (
-            this.modelDef.contents?.[name] as { sourceID?: unknown } | undefined
-         )?.sourceID;
-         if (typeof id === "string") publishedIds.add(id);
-      }
-      return {
-         ...this.modelDef,
-         contents: Object.fromEntries(
-            Object.entries(this.modelDef.contents ?? {})
-               .filter(([name]) => published.has(name))
-               .map(([name, def]) => [name, scrubHiddenIds(def, publishedIds)]),
-         ),
-         exports: (this.modelDef.exports ?? []).filter((name) =>
-            published.has(name),
-         ),
-         sourceRegistry: Object.fromEntries(
-            Object.entries(this.modelDef.sourceRegistry ?? {}).filter(([key]) =>
-               publishedIds.has(key),
+      const publishedIds = published && this.publishedSourceIds(published);
+      const isHidden = (id: string) =>
+         hidden.has(id) ||
+         (publishedIds !== undefined && !publishedIds.has(id));
+      return scrubHiddenIds(
+         {
+            ...this.modelDef,
+            contents: Object.fromEntries(
+               Object.entries(this.modelDef.contents ?? {}).filter(
+                  ([name]) => published?.has(name) ?? true,
+               ),
             ),
-         ),
-         queryList: (this.modelDef.queryList ?? []).filter(runsPublished),
-         // Every name the file uses, with where it is defined: editor
-         // go-to-definition data that names hidden sources and their fields.
-         // Nothing that reads this response uses it.
-         references: [],
-      };
+            exports: (this.modelDef.exports ?? []).filter(
+               (name) => published?.has(name) ?? true,
+            ),
+            sourceRegistry: Object.fromEntries(
+               Object.entries(this.modelDef.sourceRegistry ?? {}).filter(
+                  ([id]) => !isHidden(id),
+               ),
+            ),
+            queryList: (this.modelDef.queryList ?? []).filter(
+               (query) => !published || runReadsPublished(query, published),
+            ),
+            // Every name the file uses, with where it is defined: editor
+            // go-to-definition data that names hidden sources and their fields.
+            // Nothing that reads this response uses it.
+            references: [],
+         },
+         isHidden,
+         this.modelDef,
+      );
    }
 
    /**
@@ -4669,13 +4761,23 @@ export class Model {
     */
    private publishedRuns(
       published: Set<string> | undefined,
+      hidden: ReadonlySet<string>,
    ): Malloy.ModelInfo["anonymous_queries"] | undefined {
       const runs = this.modelInfo?.anonymous_queries;
-      if (!published || !runs) return runs;
+      if (!runs || (!published && hidden.size === 0)) return runs;
       const queryList = this.modelDef?.queryList ?? [];
       // Index-aligned with `queryList`; when they disagree, show none.
       if (queryList.length !== runs.length) return [];
-      return runs.filter((_, k) => runReadsPublished(queryList[k], published));
+      const treeOf = joinTreesOf(this.modelDef?.contents);
+      return runs.flatMap((run, k) =>
+         !published || runReadsPublished(queryList[k], published)
+            ? [
+                 infoWithoutHiddenTargets(run, treeOf(queryList[k]), (id) =>
+                    hidden.has(id),
+                 ),
+              ]
+            : [],
+      );
    }
 
    /**
@@ -4837,7 +4939,39 @@ export class Model {
       return shown;
    }
 
-   private async getNotebookModel(): Promise<ApiReportCells> {
+   private async getNotebookModel(
+      hidden: ReadonlySet<string>,
+      denied: ReadonlySet<string>,
+   ): Promise<ApiReportCells> {
+      const joinsOf = this.joinTrees();
+      const isHidden = (id: string) => hidden.has(id);
+      const contents = this.modelDef?.contents ?? {};
+      const isDenied = (read: unknown): boolean => {
+         const def = typeof read === "string" ? contents[read] : read;
+         const { type, structRef } = (def ?? {}) as Partial<Query> & {
+            type?: string;
+         };
+         return type === "query"
+            ? isDenied(structRef)
+            : sourceIdsOf(def).some((id) => denied.has(id));
+      };
+      const describedSource = (info: Malloy.SourceInfo) =>
+         infoWithoutHiddenTargets(info, joinsOf(info.name), isHidden);
+      // Without its compiled query, where a run's text comes from is unknown.
+      const describedRun = <T extends { schema: unknown }>(
+         info: T,
+         query: Query | undefined,
+         from: ModelDef | undefined,
+      ): T | undefined => {
+         if (hidden.size + denied.size === 0) return info;
+         return !query || isDenied(query.structRef)
+            ? undefined
+            : infoWithoutHiddenTargets(
+                 info,
+                 joinTreesOf(from?.contents)(query),
+                 isHidden,
+              );
+      };
       // Return raw cell contents without executing them
       const cells = this.runnableNotebookCells ?? [];
       const notebookCells: ApiNotebookCell[] = [];
@@ -4848,9 +4982,12 @@ export class Model {
                cell.deriveQueryInfo !== undefined) &&
             (await this.showsCellQueryInfo(index, cell));
          if (shown) shownCells.add(index);
-         const queryInfo = shown
+         const info = shown
             ? (cell.queryInfo ?? (await cell.deriveQueryInfo?.()))
             : undefined;
+         const queryInfo =
+            info &&
+            describedRun(info, cell.modelDef?.queryList.at(-1), cell.modelDef);
          notebookCells.push({
             type: cell.type,
             kind: cell.kind,
@@ -4858,7 +4995,12 @@ export class Model {
             proseLines: cell.proseLines,
             codeLine: cell.codeLine,
             caption: cell.caption,
-            newSources: this.serializeNewSources(cell.newSources, index),
+            newSources: this.serializeNewSources(
+               cell.newSources
+                  ?.filter(({ name }) => !isDenied(name))
+                  .map(describedSource),
+               index,
+            ),
             queryInfo: queryInfo ? JSON.stringify(queryInfo) : undefined,
             runQuery: isMalloynbPath(this.modelPath)
                ? malloynbRunQuery(cell)
@@ -4877,7 +5019,8 @@ export class Model {
       // it shows only what a query on it may name.
       const readable = this.notebookQueryable(notebookCells.length - 1);
       const shownSource = (name: string | undefined) =>
-         !readable || (name !== undefined && readable(name));
+         (!readable || (name !== undefined && readable(name))) &&
+         (name === undefined || !isDenied(name));
       const shownRuns = readable
          ? this.shownRunIndexes(cells, shownCells)
          : undefined;
@@ -4891,15 +5034,26 @@ export class Model {
             this.modelInfo
                ? {
                     ...this.modelInfo,
-                    entries: this.modelInfo.entries?.filter((entry) =>
-                       entry.kind === "source" ? shownSource(entry.name) : true,
-                    ),
+                    entries: this.modelInfo.entries
+                       ?.filter((entry) =>
+                          entry.kind === "source"
+                             ? shownSource(entry.name)
+                             : !isDenied(entry.name),
+                       )
+                       .map((entry) =>
+                          infoWithoutHiddenTargets(
+                             entry,
+                             joinsOf(entry.name),
+                             isHidden,
+                          ),
+                       ),
                     // The same surface filter each cell's `queryInfo` gets.
-                    anonymous_queries: shownRuns
-                       ? this.modelInfo.anonymous_queries?.filter((_, k) =>
-                            shownRuns.has(k),
-                         )
-                       : this.modelInfo.anonymous_queries,
+                    anonymous_queries:
+                       this.modelInfo.anonymous_queries?.flatMap((run, k) => {
+                          if (shownRuns && !shownRuns.has(k)) return [];
+                          const query = this.modelDef?.queryList[k];
+                          return describedRun(run, query, this.modelDef) ?? [];
+                       }),
                  }
                : {},
          ),
@@ -4909,7 +5063,10 @@ export class Model {
          queries:
             this.modelDef &&
             this.queries?.filter(
-               (query) => !readable || shownSource(query.sourceName),
+               (query) =>
+                  (!readable || shownSource(query.sourceName)) &&
+                  !isDenied(query.name) &&
+                  !isDenied(query.sourceName),
             ),
          annotations: allAnnotations,
          // Derived here so notebook `##` and dashboard artifact tags arrive as
