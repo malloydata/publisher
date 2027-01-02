@@ -382,7 +382,7 @@ start --first-parent <bad> <good>`) and revert the PR that broke it with a PR in
   commit it gates, once
   ([Mac failures that do not hold a release](../../../docs/release-process.md#mac-failures-that-do-not-hold-a-release)).
 - Rerun failed jobs only. Quarantine a flaky test as the process doc's
-  [Costs](../../../docs/release-process.md#costs) says.
+  [Flakes section](../../../docs/release-process.md#flakes-are-diagnosed-before-a-rerun) says.
 - Each PR: one full independent review, then delta reviews of its fixes, up to the cap in
   [Costs](../../../docs/release-process.md#costs). Past it, mark the step `blocked` for the
   maintainer.

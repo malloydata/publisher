@@ -38,7 +38,10 @@
 //              reverted; it posts for a person and stops.
 //   pending  no commit in reach has finished checks yet; or (`held`) a
 //            path-filtered suite's verdict or red commit is out of reach,
-//            which holds merges like a red.
+//            which holds merges like a red, a FIX_LABEL PR included. It
+//            looks for a red one up to HELD_REACH (100) merges back, prints
+//            the command that clears each, and with --act opens an issue
+//            after HELD_POST_MINUTES (60).
 //
 // While the branch is red, merge-when-green.mjs holds every PR into it except
 // a sync merge or one labelled FIX_LABEL (that state is the hold; there is

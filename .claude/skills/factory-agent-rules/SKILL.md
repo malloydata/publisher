@@ -139,5 +139,6 @@ The repository is public.
 - **You never merge and never approve.** Do not merge a PR, and do not post a "Maintainer review"
   approval comment. Only the maintainer's main session does either, and it posts an approval only
   after the maintainer's own yes.
-  The one exception is the patch agent's fix merge in
-  [the release process](../../../docs/release-process.md#the-patch-flow), through the same script.
+  Two agents are the exception, both through the same script and never into `main`: the release
+  coordinator, which merges into the release branch, and the patch agent, which merges the fixes into
+  [the patch's branch](../../../docs/release-process.md#the-patch-flow).

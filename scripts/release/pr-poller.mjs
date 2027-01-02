@@ -34,6 +34,10 @@
 // reads that PR directly. Each base branch's required checks (its rulesets)
 // are read once and kept for the poller's lifetime.
 //
+// Without it a watcher makes about five calls a round for each PR, so 25 PRs at
+// a 60-second interval pass GitHub's 5,000 an hour. With it they make one
+// GraphQL query a minute, plus a few calls per PR when it is decided.
+//
 // The state is for waiting, not for deciding. merge-when-green.mjs --poller
 // waits on it and makes every decision it acts on (a merge, a refusal, a
 // timeout) from its own direct reads, as it always has, so the same checks

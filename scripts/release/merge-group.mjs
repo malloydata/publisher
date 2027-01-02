@@ -23,7 +23,9 @@
 //    in order, the tree and the results. It is posted on the group's last PR.
 //    When more than one PR of the group changes a security path, the same or
 //    not, each security review saw its own part: a security-review marker
-//    naming the combined version's tree goes beside it.
+//    naming the combined version's tree goes beside it. If the group stopped,
+//    the landing report also takes one that names the next group's tree, which
+//    holds what landed.
 // 3. --merge makes the combined version again from what the marker names, and
 //    lands nothing unless the PRs, heads, tree and checks are the same, every
 //    check passed, the two full runs passed on that tree (none for a group that

@@ -179,7 +179,7 @@ Start one fix agent per ready issue, in parallel, each in its own worktree
    fix outside it goes to a person.
 
 4. **Merge.** A patch is always built on its own `release/<x.y.z>` branch, cut from `main`, and its fix
-   PRs merge there one at a time under the release-branch rules, [the full runs](../../../docs/release-process.md#the-full-runs) at the merged head included, each with a patch changeset. A security
+   PRs merge there one at a time, or [as a group](../../../docs/release-process.md#groups-tested-once), under the release-branch rules, [the full runs](../../../docs/release-process.md#the-full-runs) at the merged head included, each with a patch changeset. A security
    fix has its code review and its separate security review first
    ([the patch flow](../../../docs/release-process.md#the-patch-flow)). If a minor's release branch is open, it gets the patch with the minor's own sync of `main`, at the end.
 5. **Land, announce, then release.** The patch's branch lands on `main` as a minor's does
@@ -215,8 +215,8 @@ five user-visible fixes in one patch, and a second failed fix for the same issue
 
 ## Cost rules
 
-Never wait on CI; the [ledger section](../../../docs/release-process.md#the-ledger) says who
+Never wait on CI; [Costs](../../../docs/release-process.md#costs) says who
 watches it. One full review per PR, then delta
 reviews of its fixes, up to the cap in the process doc's
-[Costs](../../../docs/release-process.md#costs); a review past it goes to the maintainer. [Models](../../../docs/release-process.md#models) gives the triage and fix agents' models; Costs gives the rule for a test that flakes twice. Rerun failed jobs only. CodeRabbit is advisory:
+[Costs](../../../docs/release-process.md#costs); a review past it goes to the maintainer. [Models](../../../docs/release-process.md#models) gives the triage and fix agents' models; [Flakes](../../../docs/release-process.md#flakes-are-diagnosed-before-a-rerun) gives the rule for a test that flakes twice. Rerun failed jobs only. CodeRabbit is advisory:
 never request it or wait for it.
