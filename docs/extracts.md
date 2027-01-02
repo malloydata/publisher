@@ -471,7 +471,9 @@ source](#targets-and-running-them)), but a new upstream starts no build of it ei
 - **Under a host**, which extracts build, and when, is the host's choice. Each manifest entry's
   `extract.upstreams` records the upstream generation or stored table its build read, and its
   `dataAsOf` the oldest of theirs, so a host can compare them with what is bound now. Publisher
-  reports them; it does not act on them.
+  reports them; it does not act on them. Within one run the order of the instructions does not
+  matter: an extract is built after every extract and stored table of that run that it reads, and
+  reads the generation that run built.
 
 ## Declaring how a column compares
 
