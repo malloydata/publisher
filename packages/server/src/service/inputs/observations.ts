@@ -71,6 +71,12 @@ interface Kept extends Observation {
 type Asked = Pick<InputName, "kind" | "asked">;
 
 export class InputObservations {
+   /**
+    * The last key of each `of` that {@link seen} was given: a hash takes longer
+    * the longer the SQL text, and every `/status` poll asks for each input.
+    */
+   private readonly keys = new WeakMap<object, Asked & { key: string }>();
+
    private constructor(
       private readonly store: InputObservationStore,
       private readonly kept: Map<string, Kept>,
@@ -100,16 +106,30 @@ export class InputObservations {
       return new InputObservations(store, kept);
    }
 
-   /** What the last checks of `input` found, under whatever identity and reader they ran. */
+   /**
+    * What the last checks of `input` found, under whatever identity and reader
+    * they ran. Its key is kept with `of`, the object it was made from, if given.
+    */
    seen(
       environmentId: string,
       connectionName: string,
-      { kind, asked }: Asked,
+      input: Asked,
+      of?: object,
    ): Readonly<Kept> | undefined {
       this.refuseShared(connectionName);
-      return this.kept.get(
-         keyOf(environmentId, connectionName, inputKey(kind, asked)),
-      );
+      const key = of
+         ? this.keyKeptWith(of, input)
+         : inputKey(input.kind, input.asked);
+      return this.kept.get(keyOf(environmentId, connectionName, key));
+   }
+
+   private keyKeptWith(of: object, { kind, asked }: Asked): string {
+      // By what it was made from too: then no change of `of` leaves an old key.
+      const last = this.keys.get(of);
+      if (last?.kind === kind && last.asked === asked) return last.key;
+      const key = inputKey(kind, asked);
+      this.keys.set(of, { kind, asked, key });
+      return key;
    }
 
    /**

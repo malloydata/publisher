@@ -1122,7 +1122,7 @@ describe("a contract that this release cannot use", () => {
       expect(older.getInputContract()?.capturedAt).not.toBe(
          "2001-01-01T00:00:00.000Z",
       );
-      const [told] = env.inputFindingsForStatus()[0]!.findings;
+      const [told] = env.problemsForStatus().inputFindings[0]!.findings;
       expect(told).toMatchObject({
          code: "load-contract-unreadable",
          severity: "warn",
@@ -1218,7 +1218,7 @@ describe("a binding record on a host's placement that names no contractLocation"
          expect(env.appliedGenerationOf(PKG, "1.0.0")).toBeNull();
       }
       expect(
-         env.inputFindingsForStatus()[0]?.findings.map((f) => f.code),
+         env.problemsForStatus().inputFindings[0]?.findings.map((f) => f.code),
       ).toContain("load-binding-record-passed-over");
       unloadVersion(env, PKG, "1.0.0");
       expect(told(await version(env, "1.0.0"))).toHaveLength(1);
@@ -1262,7 +1262,9 @@ describe("a stored table a bind kept, widened", () => {
          // One finding per table, each with its own id.
          expect(new Set(findings.map((f) => f.id)).size).toBe(2);
          expect(
-            env.inputFindingsForStatus()[0]?.findings.map((f) => f.code),
+            env
+               .problemsForStatus()
+               .inputFindings[0]?.findings.map((f) => f.code),
          ).toContain("load-type-field-widened");
       } finally {
          widened.mockRestore();

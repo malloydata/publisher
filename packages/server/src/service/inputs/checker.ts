@@ -410,6 +410,7 @@ export class InputChecker {
          environmentId,
          name.connectionName,
          name,
+         contract,
       );
       const verdict = asBefore(
          this.verdicts.of(contract, seen, now, capturedBy),
