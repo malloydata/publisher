@@ -369,10 +369,11 @@ export function materializedColumnsOf(
    const stored = new Map(binding.schema.map((c) => [c.name, c.type]));
    // Each field's class as the compile of record reads it, so a stored
    // column whose field infers its class (a dimension computed from a
-   // classified one) declares it: the column has no expression to read
-   // it from.
+   // classified one, an output of the source's own query) declares it: the
+   // column has no expression to read it from.
    const lineage = readSourceClassifications(
       def.fields as IrField[] | undefined,
+      (def as IrField).query,
    );
    // A stored column whose type is not live's (the upstream column's type
    // changed under the same content address, or the table was altered): read
