@@ -21,8 +21,9 @@ If you skip 0.32, read the [0.32 guide](../../upgrading-to-0.32.md) first.
 2. Raise the time that your platform allows for a start. The first start on 0.33.0 compiles every version that is not
    archived, before the server is ready.
 3. Upgrade, and wait until `GET /health/readiness` answers 200.
-4. Coming from 0.32.7 or earlier, build the extracts again that the rows of
-   [API clients and hosts](#2-api-clients-and-hosts) name. Their old copies are served until then.
+4. Coming from 0.32.7 or earlier, build again each `#(extract)` that reads a stored table which does not give a field
+   as live does: the row on it under [API clients and hosts](#2-api-clients-and-hosts) says which. Their old copies are
+   served until then.
 5. Build each `#(extract)` that reads another extract, in every version that you still serve. Its readers answer 409
    until it is built.
 6. Read `loadErrors` and `inputFindings` on `GET /api/v0/status`. They name what no longer loads, and what is refused.

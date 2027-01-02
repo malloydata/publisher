@@ -975,14 +975,18 @@ To answer such a condition from the table, declare the number as a dimension of 
 (`dimension: tenant is accounts.tenant_id`) and compare that: it is stored as a column of its own.
 On Postgres the same holds for a query that reads such a number in any other way, as an output, a
 group or in an aggregate, and for a rollup's joined grain and a pair table: it is answered live, and
-the path report says `MISSING_FIELD`. Every other query still reads the table. A source with
+the path report says `MISSING_FIELD`. Such a query takes as long as it would without the table. A
+`double precision` column is read from the table, but it is not exact above 15 digits. On Snowflake
+and MySQL, such a number that is only shown, grouped or summed is still read from the table, and may
+not be exact above 15 digits. Every other query still reads the table. A source with
 `freshness.fallback="refuse"` answers such a query live too.
 
 **A name that is declared again.** An extension, or a query, can leave out (`except:`) or rename a
 field of a materialized source and declare its name again. A stored field that reads that name, at
 any depth, has another value there, so a query that reads it is answered live, and the path report
 says `MISSING_FIELD`. The fields that do not read the name, and the new field itself, are still
-answered from the table, and so is a source where the name is only left out.
+answered from the table, and so is a source where the name is only left out. A query that is answered
+live here is slower, as it no longer reads the table.
 
 A stored table, view, query or rollup whose own build would read such a field from the other
 source's table is not built (`upstream_table_unusable`, whose message names the field), nor is a

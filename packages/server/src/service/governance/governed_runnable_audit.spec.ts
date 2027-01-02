@@ -15,7 +15,8 @@
  *   `declaredBuild` (`build_statement.ts`) call `mintBuildRunnable`.
  * - Only `query_execution.ts` and the governor unwrap a CallerRunnable;
  *   only `build_statement.ts` unwraps a BuildRunnable.
- * - `governBuild` is called only by `ModelServing.compileStoredRoute`.
+ * - `governBuild` is called only by `ModelServing.compileStoredRoute` and by
+ *   `ModelServing.liveBuildRead`, the read of an extract built from its origin.
  * - `declaredBuild` (an author's declaration, for its build) is called only
  *   from the build and declaration modules: `materialization/plan/`,
  *   `materialization/run/` and `extracts/`. That list IS the boundary of
