@@ -19048,8 +19048,8 @@ components:
             build plan resolves to, so nothing was built for it; not
             `retryable` until the caller reads the plan again, except where
             the run went without the file that declares the source since a
-            table or a connection was away: `reason` names the file, and it is
-            `retryable`). Every
+            table or a connection was away: `reason` names the file when the
+            package publishes it, and it is `retryable`). Every
             instructed source ends in `entries` or `failures`: one the run's
             plan refused since the caller read it is a refusal carrying the
             plan's reason, and any other unmatched instruction fails with

@@ -1952,7 +1952,7 @@ function recordUnresolvedInstructions(
       }
       const without = leftOutOf?.(instruction);
       const reason = without
-         ? `The run goes without the file ${without.path}, which declares ` +
+         ? `The run goes without ${without.name}, which declares ` +
            `the source of '${key}' (table ` +
            `'${instruction.physicalTableName}'), so it was not built: ` +
            without.why

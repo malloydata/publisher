@@ -15,7 +15,10 @@ export interface BuildFile {
 export interface FileLeftOut {
    /** In the package. */
    path: string;
+   /** For the server's log: it may quote the file's text. */
    why: string;
+   /** Whether its text is at fault, and not what it reads. */
+   doesNotCompile: boolean;
    /** Whether a later run may build it with no edit: what it reads was not there. */
    canRetry: boolean;
 }

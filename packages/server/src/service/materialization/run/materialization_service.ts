@@ -98,6 +98,7 @@ import {
    type TableOwners,
    tableOwnersIn,
    tableOwnersOf,
+   toldOf,
 } from "./left_out";
 import { type OmittedInRun, omittedInRun } from "./omitted_in_run";
 import {
@@ -702,6 +703,13 @@ interface RunTarget {
    /** What the run goes without, as its record says it. */
    omitted: OmittedInRun;
 }
+
+/** The files that the run goes without, as its record tells them. */
+const leftOutTold = ({ files, pkg }: Pick<RunTarget, "files" | "pkg">) =>
+   files.leftOut.map((file) => ({
+      path: file.path,
+      ...toldOf(file, pkg.publishesFile?.(file.path) === true),
+   }));
 
 /** A run's instructions, and what deriving them decided. */
 interface RunInstructions {
@@ -2995,7 +3003,7 @@ export class MaterializationService {
          ...built,
          entries: { ...derived.untouched, ...built.entries },
       };
-      const { leftOut } = target.files;
+      const leftOut = leftOutTold(target);
       const extractFailures = extracts?.failures() ?? {};
       const refused = new Set([
          ...derived.inputRefusals.addresses,
@@ -3076,7 +3084,7 @@ export class MaterializationService {
                   (each) => sources[each].sourceEntityId === sourceEntityId,
                );
             const file = id && declaringFile(id);
-            return target.files.leftOut.find(({ path }) => path === file);
+            return leftOutTold(target).find(({ path }) => path === file);
          },
          buildRefusal: (source) =>
             derived.inputRefusals.sources.get(source.sourceID),

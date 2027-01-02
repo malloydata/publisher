@@ -243,17 +243,24 @@ export function leftOutOfRun({
 }: Pick<VersionCapture, "saves" | "missing">): FileLeftOut[] {
    if (saves.made.some(({ state }) => state === "refused"))
       throwIfBusy(missing);
-   return saves.made.flatMap((file) =>
+   return saves.made.flatMap((file): FileLeftOut[] =>
       file.state === "failed"
          ? [
               {
                  path: file.path,
                  why: file.failed.message,
+                 doesNotCompile: true,
                  canRetry: false,
               },
            ]
          : file.state === "refused"
-           ? [{ path: file.path, ...whyRefused(file.inputs, missing) }]
+           ? [
+                {
+                   path: file.path,
+                   doesNotCompile: false,
+                   ...whyRefused(file.inputs, missing),
+                },
+             ]
            : [],
    );
 }

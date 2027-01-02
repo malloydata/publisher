@@ -27,6 +27,7 @@ import { type FileLake, fileLake } from "../../test_helpers/extract_lake";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
 import { serviceOverEnvironment } from "../../test_helpers/materialization_service_harness";
 import { contractWithout, editVersion } from "../../test_helpers/left_out";
+import { toApiRun } from "../../storage/mappers/run";
 
 const WIDE = `#(materialize)
 source: wide is warehouse.table('orders') -> { select: * }`;
@@ -574,6 +575,88 @@ source: bad is warehouse.sql("SELECT CAST(region AS INTEGER) AS n FROM orders") 
       const { status, names } = await build();
       expect([status, names]).toEqual(["MANIFEST_FILE_READY", []]);
    }, 90_000);
+
+   it.each([
+      [
+         "published",
+         {},
+         "The run goes without the file people.malloy, which declares the source of ",
+      ],
+      [
+         "hidden",
+         {
+            "index.malloy": `import { wide } from "wide.malloy"\nexport { wide }`,
+         },
+         "The run goes without a file that the package does not publish, which declares the source of ",
+      ],
+   ])(
+      "is told of without a line of its %s file",
+      async (listed, index, says) => {
+         const url = "https://acct.blob.core.windows.net/c/x.parquet?sv=1&sig=";
+         const text = PEOPLE.replace(
+            "group_by: region;",
+            `where: region != '${url}FAKESIG123' and region != 'postgres://u:FAKEPW9@h/db'; group_by: region;`,
+         );
+         await start({ ...index, "wide.malloy": WIDE, "people.malloy": text });
+         const held = await stand.server.loaded();
+         const sources = Object.values(held.getBuildPlan().sources);
+         await contractWithout(stand, "customers");
+         await alter("ALTER TABLE customers RENAME COLUMN region TO region2");
+         const asked = (...names: string[]) =>
+            build({
+               buildInstructions: names.map((name) => ({
+                  sourceEntityId: sources.find((s) => s.name === name)!
+                     .sourceEntityId,
+                  materializedTableId: name,
+                  physicalTableName: `host_${name}`,
+                  generation: 1,
+                  realization: "COPY",
+               })),
+            });
+         const json = (value: unknown) =>
+            JSON.stringify(value, (_, v) =>
+               typeof v === "bigint" ? Number(v) : v,
+            );
+         const run = await asked("wide", "people");
+         expect(run.names).toEqual(["wide"]);
+         // Nothing else is asked for, so this run fails, and says why as its error.
+         const alone = await asked("people");
+         expect(alone.status).toBe("FAILED");
+         const again = await stand.server.loaded();
+         const summaries = [held, again].map((pkg) =>
+            pkg.materialization().materializationSummary(),
+         );
+         const told = {
+            run: json([run, toApiRun(run)]),
+            alone: json([alone, toApiRun(alone)]),
+            summaries: json(summaries),
+            reload: json([again.getPackageMetadata(), again.inputsAnswer()]),
+         };
+         for (const [where, said] of Object.entries(told)) {
+            expect([where, said.match(/FAKESIG123|FAKEPW9|group_by/g)]).toEqual(
+               [where, null],
+            );
+         }
+         const failed = summaries.flatMap((summary) =>
+            summary!.items.flatMap(({ state, message }) =>
+               state === "failed" ? [message] : [],
+            ),
+         );
+         expect(failed.length).toBeGreaterThan(0);
+         for (const reason of [
+            run.failed[0]!.reason,
+            alone.failed[0]!.reason,
+            alone.error,
+            ...failed,
+         ]) {
+            expect(reason).toContain(says);
+            expect(reason).toContain("It does not compile.");
+            if (listed === "hidden")
+               expect(reason).not.toContain("people.malloy");
+         }
+      },
+      90_000,
+   );
 
    it("fails by its file's name where a host asks for it", async () => {
       await start(FILES);

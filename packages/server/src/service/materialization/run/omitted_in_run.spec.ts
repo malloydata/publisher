@@ -25,8 +25,18 @@ it("lists each model file once, by its path in the package, and not one that dec
    expect(
       omittedInRun(
          [
-            { path: "models/b.malloy", why: "no such field", canRetry: false },
-            { path: "a.malloy", why: "gone", canRetry: true },
+            {
+               path: "models/b.malloy",
+               why: "no such field",
+               doesNotCompile: true,
+               canRetry: false,
+            },
+            {
+               path: "a.malloy",
+               why: "gone",
+               doesNotCompile: false,
+               canRetry: true,
+            },
          ],
          {
             omittedFiles: [
