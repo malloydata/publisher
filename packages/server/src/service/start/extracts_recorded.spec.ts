@@ -13,13 +13,13 @@ import * as fs from "fs";
 import * as path from "path";
 import { heldLake, type HeldLake } from "../../test_helpers/held_lake";
 import { answerTo } from "../../test_helpers/every_query";
+import { sandboxesOpenedFor } from "../../test_helpers/sandboxes_opened";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { SaveStore } from "../compile/saves/save_store";
 import { type VersionFile, VersionFiles } from "../compile/saves/version_file";
 import type { VersionRecord } from "../compile/saves/version_record";
 import type { WrittenSave } from "../compile/saves/written_saves";
 import { VersionMaker } from "../compile/saves/version_maker";
-import { openDuckDBInstances } from "../duckdb/duckdb_instance_sharing";
 import type { StartingEnvironment } from "../environment/environment";
 import {
    ExtractBinder,
@@ -686,10 +686,9 @@ query: own is raw -> { select: id }`,
       .getLoaded("pkg", "2.0.0"))!;
    const packagePath = path.join(stand.directory, "own");
    writePackageFiles(packagePath, files);
-   const open = () =>
-      openDuckDBInstances().filter(({ owner }) => owner === "package").length;
-   const before = open();
+   const sandboxes = sandboxesOpenedFor(packagePath);
    const failed = new Error("one of the reads failed");
+   type Bases = { base(name?: string): Promise<DuckDBConnection> };
    let goOn!: () => void;
    const hasEnded = new Promise<void>((resolve) => (goOn = resolve));
    let late: Promise<unknown> | undefined;
@@ -702,7 +701,14 @@ query: own is raw -> { select: id }`,
             return texts;
          },
       ),
-      spyOn(ExtractBinder.prototype, "boundFiles").mockRejectedValue(failed),
+      // It fails once it has used the sandbox, which the scan then has to close.
+      spyOn(ExtractBinder.prototype, "boundFiles").mockImplementation(
+         async function (this: ExtractBinder) {
+            const { base } = this as unknown as Bases;
+            await (await base.call(this, "duckdb")).runSQL("SELECT 1");
+            throw failed;
+         },
+      ),
    ];
    try {
       const own = stand.server.environment.atStart();
@@ -714,12 +720,8 @@ query: own is raw -> { select: id }`,
             loaded.getInputContract()!,
          ),
       ).rejects.toBe(failed);
-      const asked = spyOn(
-         ExtractBinder.prototype as unknown as {
-            base(name?: string): Promise<DuckDBConnection>;
-         },
-         "base",
-      );
+      expect([sandboxes.opened(), sandboxes.open()]).toEqual([1, 0]);
+      const asked = spyOn(ExtractBinder.prototype as unknown as Bases, "base");
       spies.push(asked as never);
       goOn();
       await late;
@@ -732,12 +734,13 @@ query: own is raw -> { select: id }`,
             await (lookup.value as DuckDBConnection).runSQL("SELECT 1");
          }
       }
-      expect(open()).toBe(before);
+      expect(sandboxes.opened()).toBe(1);
       expect(asked).toHaveBeenCalledWith("duckdb");
       expect(new Set(lookups.map(({ status }) => status))).toEqual(
          new Set(["rejected"]),
       );
    } finally {
+      sandboxes.stop();
       spies.forEach((spy) => spy.mockRestore());
    }
 }, 60_000);

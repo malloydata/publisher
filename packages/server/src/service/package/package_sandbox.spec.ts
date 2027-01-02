@@ -8,10 +8,10 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 // It installs what closes an instance and counts it.
+import { sandboxesOpenedFor } from "../../test_helpers/sandboxes_opened";
 import "../connections/connection";
 import { closeMalloyConfig } from "../duckdb/duckdb_hard_close";
 import { UnknownConnectionKeys } from "../address/stored_identity";
-import { openDuckDBInstances } from "../duckdb/duckdb_instance_sharing";
 import { runBounded } from "../materialization/domain/bounded_pool";
 import { Package } from "./package";
 import {
@@ -99,11 +99,7 @@ describe("a package's DuckDB sandbox", () => {
          fs.mkdtempSync(path.join(os.tmpdir(), "sandbox-pkg-")),
       );
       roots.push(packagePath);
-      // As the metric `publisher_duckdb_instances` counts them.
-      const open = () =>
-         openDuckDBInstances().filter(({ owner }) => owner === "package")
-            .length;
-      const before = open();
+      const sandboxes = sandboxesOpenedFor(packagePath);
       const stopped = new Error("stopped");
       const late: unknown[] = [];
       let reads!: Promise<unknown>;
@@ -123,7 +119,7 @@ describe("a package's DuckDB sandbox", () => {
                   await sandbox.runSQL("SELECT 1");
                };
                await read();
-               expect(open()).toBe(before + 1);
+               expect(sandboxes.open()).toBe(1);
                // One read has started, and two wait for their turn.
                reads = runBounded(
                   [
@@ -137,12 +133,13 @@ describe("a package's DuckDB sandbox", () => {
             },
          ),
       ).rejects.toBe(stopped);
-      expect(open()).toBe(before);
+      expect(sandboxes.open()).toBe(0);
 
       goOn();
       await reads;
+      sandboxes.stop();
 
-      expect(open()).toBe(before);
+      expect(sandboxes.opened()).toBe(1);
       expect(late.map(String)).toEqual([
          expect.stringContaining("have ended"),
          expect.stringContaining("have ended"),
