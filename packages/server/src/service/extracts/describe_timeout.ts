@@ -31,7 +31,10 @@ export const LOAD_DESCRIBE_CONCURRENCY = 4;
 
 /** The describe ran out of time: `what` had not answered. */
 export class DescribeTimeoutError extends Error {
-   constructor(what: string, ms: number) {
+   constructor(
+      readonly what: string,
+      ms: number,
+   ) {
       super(`${what} did not answer within the describe's ${ms} ms timeout`);
       this.name = "DescribeTimeoutError";
    }

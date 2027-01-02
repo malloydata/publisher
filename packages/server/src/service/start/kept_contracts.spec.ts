@@ -22,6 +22,7 @@ import type { MissingInput } from "../compile/saves/model_keys";
 import { VersionMaker } from "../compile/saves/version_maker";
 import { makeWholeSaves } from "../compile/saves/whole_saves";
 import type { StartingEnvironment } from "../environment/environment";
+import { newSchemaWaits } from "../extracts/extract_binding";
 import { Capture, contractText } from "../inputs/capture";
 import { decodeContract, type VersionContract } from "../inputs/contract";
 import { readUpstreamSchemas } from "../materialization/run/upstream_schema_read";
@@ -91,6 +92,7 @@ const environmentWith = (
    }));
    return {
       environmentName: "e",
+      waits: newSchemaWaits(),
       tableMoves: () => "refuse",
       versions: async () => [ROW],
       unversioned: () => [],

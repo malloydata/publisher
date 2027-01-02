@@ -46,7 +46,7 @@ import type {
    StartingEnvironment,
    UnusableContract,
 } from "../environment/environment";
-import { areOfConnections } from "../extracts/extract_binding";
+import { areOfConnections, waitingWithin } from "../extracts/extract_binding";
 import type { MissingInput } from "../inputs/capture";
 import { decodeCheckState, verdictMap } from "../inputs/check_state";
 import {
@@ -506,11 +506,13 @@ export function atStart(
          const held = contractToMakeWith(contract);
          const usable = usableConnections(environment);
          const scan = () =>
-            Package.extractsToMakeWith(
-               { packageName, packagePath: folder },
-               environment.malloyConfig,
-               environment.extracts(),
-               held,
+            waitingWithin(environment.waits.forPackage(), () =>
+               Package.extractsToMakeWith(
+                  { packageName, packagePath: folder },
+                  environment.malloyConfig,
+                  environment.extracts(),
+                  held,
+               ),
             ).catch(asNotMade(folder));
          const readsWith = (bound: Iterable<[string, InfoConnection]>) => {
             const all = new Map(usable);
@@ -858,7 +860,7 @@ export function connectionsWith(
 }
 
 async function dialectOf(
-   { connections, malloyConfig }: StartingEnvironment,
+   { connections, malloyConfig, waits }: StartingEnvironment,
    name: string,
 ): Promise<string | undefined> {
    if (name === PACKAGE_SANDBOX_CONNECTION) return "duckdb";
@@ -870,7 +872,9 @@ async function dialectOf(
       const config = malloyConfig();
       const connection =
          (await connectionAsConfigured(config, name)) ??
-         (await config.connections.lookupConnection(name));
+         (await waits.ask(name, () =>
+            config.connections.lookupConnection(name),
+         ));
       return connection.dialectName;
    } catch (cause) {
       throw new NotMadeError(cannotOpen(`Connection "${name}"`), {
