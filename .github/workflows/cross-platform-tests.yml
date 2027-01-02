@@ -13,8 +13,8 @@
 #   platform-sensitive PR runs it once on its reviewed head, on a
 #   platform-sensitive release-branch push;
 #   release-gates.yml and release-macs.yml on a release candidate, checked out by `ref`): the
-#   whole suite on each OS, split the same way into eight jobs: the server
-#   suites in shards (four on Windows, three on macOS) and the client suites in
+#   whole suite on each OS, split the same way into nine jobs: the server
+#   suites in shards (five on Windows, three on macOS) and the client suites in
 #   a job of their own on Windows and in the last server shard on macOS. The
 #   `Platform: (macOS, Windows)` job needs every one of them. With
 #   `macos: false` (a release-branch push, and the release gates) only the
@@ -173,15 +173,16 @@ jobs:
           if-no-files-found: ignore
 
   linux_server_unit:
-    name: "Linux: server unit (${{ matrix.shard }}/4)"
+    name: "Linux: server unit (${{ matrix.shard }}/5)"
     if: inputs.linux && !inputs.skip_tests
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-latest' }}
-    # Near 33 minutes in all when the shards are balanced; one that took many new
-    # specs without a timing was cancelled at 45 while passing.
+    # Near 33 minutes in all when the shards are balanced. With four shards they took
+    # 38 to 42, and one that got many new specs without a timing was cancelled at 45
+    # while passing.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -200,7 +201,7 @@ jobs:
           quarantined=$(bun scripts/ci/quarantine.mjs ignore-args)
           # shellcheck disable=SC2086 # $quarantined is spliced unquoted on purpose: one --path-ignore-patterns per listed file (quarantine.mjs checks each path is safe to split)
           bun run --cwd packages/server test:coverage --serial $quarantined \
-            --shard=${{ matrix.shard }}/4 \
+            --shard=${{ matrix.shard }}/5 \
             --timings="$RUNNER_TEMP/shard-timings.json" --update-timings \
             --reporter=junit --reporter-outfile="$RUNNER_TEMP/junit/unit.xml"
         shell: bash
@@ -437,7 +438,7 @@ jobs:
   #
   # The whole suite on each OS, split like the Linux suite so a run waits about
   # as long as its slowest job rather than the sum: the server suites in
-  # shards, four on Windows and three on macOS, and the client suites beside
+  # shards, five on Windows and three on macOS, and the client suites beside
   # them. In one job per OS the server suites alone took 40 (Windows) to 51
   # (macOS) minutes. Not on
   # every PR: it runs on main as it moves, as a release gate
@@ -446,8 +447,8 @@ jobs:
   # reviewed head). Never on Credible's runners, which are Linux
   # x64 only.
   #
-  # One matrix, eight jobs. Windows runs the client suites in a job of their
-  # own beside its four server shards. macOS runs them in the last of its
+  # One matrix, nine jobs. Windows runs the client suites in a job of their
+  # own beside its five server shards. macOS runs them in the last of its
   # three server shards (about two minutes on top of its tests), so a run
   # takes three macOS runners, not four. With two shards the first, which
   # carried the client suites, ran past its 45 minutes and was cancelled
@@ -485,20 +486,21 @@ jobs:
         include: >-
           ${{ fromJSON(format('[{0}{1}{2}]',
           inputs.windows && '{"os":"windows-latest","clients":true,"suites":"SDK, Console, skills, examples, scripts, CLI"},
-          {"os":"windows-latest","shard":1,"of":4,"suites":"server (1/4)"},
-          {"os":"windows-latest","shard":2,"of":4,"suites":"server (2/4)"},
-          {"os":"windows-latest","shard":3,"of":4,"suites":"server (3/4)"},
-          {"os":"windows-latest","shard":4,"of":4,"suites":"server (4/4)"}' || '',
+          {"os":"windows-latest","shard":1,"of":5,"suites":"server (1/5)"},
+          {"os":"windows-latest","shard":2,"of":5,"suites":"server (2/5)"},
+          {"os":"windows-latest","shard":3,"of":5,"suites":"server (3/5)"},
+          {"os":"windows-latest","shard":4,"of":5,"suites":"server (4/5)"},
+          {"os":"windows-latest","shard":5,"of":5,"suites":"server (5/5)"}' || '',
           inputs.windows && inputs.macos && ',' || '',
           inputs.macos && '{"os":"macos-latest","shard":1,"of":3,"suites":"server (1/3)"},
           {"os":"macos-latest","shard":2,"of":3,"suites":"server (2/3)"},
           {"os":"macos-latest","shard":3,"of":3,"clients":true,"suites":"server (3/3), SDK, Console, skills, examples, scripts, CLI"}' || '')) }}
     runs-on: ${{ matrix.os }}
     # A macOS server shard has room for a slow machine: one ran past 75 minutes
-    # with its tests still passing. A Windows shard takes up to about 48: some
-    # specs run nearly twice as long there as on Linux, whose durations place
-    # the files.
-    timeout-minutes: ${{ matrix.shard && (matrix.os == 'macos-latest' && 120 || 60) || 30 }}
+    # with its tests still passing. With four shards a Windows one took 40 to 60
+    # from one machine to the next, and one was stopped at 60 near the end of its
+    # list with its tests passing: the limit is for a hang, not for that.
+    timeout-minutes: ${{ matrix.shard && (matrix.os == 'macos-latest' && 120 || 90) || 30 }}
 
     steps:
       - name: Configure Temp Directory (Windows)
