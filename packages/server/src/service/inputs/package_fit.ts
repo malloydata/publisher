@@ -11,7 +11,7 @@ import type { components } from "../../api";
 import { logger } from "../../logger";
 import { redactSecrets } from "../../redaction";
 import { inputKey, inputOfKey } from "../model/ir/column_reads";
-import type { AskedNames, CompiledFor } from "./asked_names";
+import type { AskedNames, AskedTable, CompiledFor } from "./asked_names";
 import { finishFinding } from "./binding_check";
 import type {
    ConnectionFit,
@@ -46,6 +46,11 @@ export class PackageFit {
 
    private names(): AskedNames | undefined {
       return this.parts.fit.namesOf(this.parts.environment, this.held);
+   }
+
+   /** How a table stands that the package's extracts ask for. */
+   askedFor(table?: AskedTable): ReturnType<AskedNames["asked"]> {
+      return this.names()?.asked(table);
    }
 
    /** Whether nothing that it was loaded for has changed. It looks in the settings alone. */

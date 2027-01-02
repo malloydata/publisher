@@ -43,7 +43,13 @@ export async function runInputs(
    {
       maker,
       signal,
-   }: { maker: Pick<VersionMaker, "buildModels">; signal?: AbortSignal },
+      isOutdated = () => false,
+   }: {
+      maker: Pick<VersionMaker, "buildModels">;
+      signal?: AbortSignal;
+      /** Whether a name in the file is read at another table by now. */
+      isOutdated?(file: VersionFile): boolean;
+   },
 ): Promise<BuildPlanInputs> {
    const made = async () => {
       const { version, file, leftOut } = await of();
@@ -63,9 +69,9 @@ export async function runInputs(
             why: leftOut.map(({ why }) => redactSecrets(why, "operator")),
          });
       }
-      return { environment: version.environment, stored, built, leftOut };
+      return { environment: version.environment, file, stored, built, leftOut };
    };
-   const { environment, stored, built, leftOut } = await made().catch(
+   const { environment, file, stored, built, leftOut } = await made().catch(
       (error: unknown) => {
          if (signal?.aborted) throw new BuildCancelledError();
          logger.warn("What a run builds could not be planned", {
@@ -80,6 +86,13 @@ export async function runInputs(
    const connections = await connectionsNow(environment, stored.connections, {
       away: new Away(),
    });
+   // An address holds the project of its connection, and not the table that it is built from.
+   if (isOutdated(file)) {
+      throw new RunNotPlannedError(
+         "The connections of the environment lead a table name of the version to another table now, and the version is being compiled again for it.",
+         { cause: undefined, isForNow: true },
+      );
+   }
    return {
       stored,
       settings: {

@@ -40,13 +40,15 @@ function connectionsAsTold(
    let edits = 0;
    return (): ReturnType<typeof environment.checkedConnections> => {
       const own = environment.checkedConnections();
-      const configs = told().connections?.();
-      const now = configs && JSON.stringify(configs);
+      const { connections, tableMoves } = told();
+      const configs = connections?.();
+      const now = configs && JSON.stringify([configs, tableMoves?.()]);
       if (now !== before) edits++;
       before = now;
       return {
          ...own,
          edits: () => own.edits() + edits,
+         ...(tableMoves && { tableMoves }),
          settings: (name) => {
             const settings = own.settings(name);
             const config = configs

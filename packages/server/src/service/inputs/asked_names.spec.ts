@@ -53,6 +53,59 @@ describe("a version's names against the connections as they are now", () => {
       expect(names.table("bq", "p.d.t", () => true)).toMatchObject(led);
    });
 
+   describe("of a version whose contract has a name elsewhere by now", () => {
+      const at = (place: string, project: string, canCompile?: boolean) =>
+         new AskedNames(COMPILED, () => onBigQuery(project), {
+            placeOf: () => place,
+            canCompile,
+         });
+      const KEY = inputKey("bq", "p.d.t");
+
+      it("has it compiled again, and refuses nothing meanwhile", () => {
+         const names = at("q.d.t", "q");
+         expect([...names.outdated]).toEqual([KEY]);
+         expect(names.refused.size).toBe(0);
+      });
+
+      it("refuses it where the settings lead the name elsewhere than the contract", () => {
+         const names = at("q.d.t", "r");
+         // It is compiled again too, for the contract's.
+         expect([...names.outdated]).toEqual([KEY]);
+         expect(names.refused.get(KEY)).toMatchObject({
+            held: "q.d.t",
+            now: "r.d.t",
+         });
+      });
+
+      it("refuses it once it could not be compiled again", () => {
+         const names = at("q.d.t", "q", false);
+         expect(names.outdated.size).toBe(0);
+         expect(names.refused.get(KEY)).toMatchObject({
+            held: "p.d.t",
+            now: "q.d.t",
+         });
+      });
+
+      it("says of one table what it says of the version's names", () => {
+         const asked = (names: AskedNames, name: string) =>
+            names.asked({ connection: "bq", path: name });
+         expect(asked(at("q.d.t", "q"), "d.t")).toBe("outdated");
+         expect(asked(at("q.d.t", "r"), "d.t")).toMatchObject({
+            now: "r.d.t",
+         });
+         expect(asked(at("p.d.t", "p"), "d.t")).toBeUndefined();
+         expect(asked(at("p.d.t", "p"), "d.other")).toBeUndefined();
+         // Nothing says where a name is read that is not recorded.
+         expect(asked(at("q.d.t", "r"), "d.other")).toMatchObject({
+            now: "r.d.t",
+         });
+         expect(at("q.d.t", "r").asked()).toMatchObject({ now: "r.d.t" });
+         expect(
+            at("q.d.t", "r").asked({ connection: "pg", path: "d.t" }),
+         ).toBeUndefined();
+      });
+   });
+
    it("refuses a table when one of its two names leads elsewhere", () => {
       const both = {
          ...COMPILED,

@@ -822,8 +822,9 @@ export class PackageController {
                      loaded.applyRecordedVerdicts(
                         recordVerdicts(
                            bindingRecord,
-                           loaded.getInputContract(),
+                           loaded.getStoredContract(),
                            at,
+                           (input) => loaded.placesOfInput(input),
                         ),
                         at,
                      );

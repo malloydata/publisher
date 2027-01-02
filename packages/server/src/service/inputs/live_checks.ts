@@ -58,7 +58,8 @@ import {
 } from "./query_reads";
 import type { InputName } from "./read_inputs";
 import type { InputVerdict } from "./verdict";
-import type { CompiledFor } from "./asked_names";
+import type { AskedNames, AskedTable, CompiledFor } from "./asked_names";
+import { shortNamesOf } from "./contract_at_settings";
 import type { Finding } from "./judge";
 
 /** A finding, and since when; undefined where the settings alone show it. */
@@ -96,6 +97,11 @@ const BY_NAME = { tableOf: (_: string, handle: string) => handle };
 /** What a query and a build both say of themselves. */
 export interface ToPermit extends Pick<PermitRequest, "asRead"> {
    version: VersionKey;
+   /**
+    * What the copy that asks was compiled for. It may be an older one than what is held
+    * of the version, and reads its own tables. Absent: as what is held.
+    */
+   compiledFor?: CompiledFor;
    /** When the version was loaded. */
    loadedAt: Date;
    /** The author SQL of the model file. */
@@ -133,6 +139,8 @@ export class LiveChecks {
    private readonly wereBroken = new Map<string, Set<string>>();
    /** By version, what it was compiled for, and how its names stand since the last edit. */
    private readonly compiledFor = new Map<string, HeldNames>();
+   /** The same by what was handed in, for the copies that still answer from an older one. */
+   private readonly ofCopies = new WeakMap<CompiledFor, HeldNames>();
    private readonly clock: CheckClock;
    private readonly sqlLists = new ReachedSqlLists();
    private readonly fit: ConnectionFit;
@@ -167,7 +175,9 @@ export class LiveChecks {
     * Holds the whole `contract` of a version, in place of an earlier one.
     * Starts no check. An input of `refusedBefore`, the verdicts that an earlier
     * release left, by `inputKey`, stays refused until a check has read it.
-    * `compiledFor`: what its names led to, from the version's file.
+    * `compiledFor`: what its names led to, from the version's file. `stored`: its
+    * contract in the store, where `contract` is another (`contract_at_settings.ts`).
+    * `notCompiledAt`: the edit ({@link editsOf}) that it cannot be compiled for.
     */
    hold(
       version: VersionKey,
@@ -175,19 +185,36 @@ export class LiveChecks {
       {
          refusedBefore,
          compiledFor,
+         stored = contract,
+         notCompiledAt,
       }: {
          refusedBefore?: ReadonlyMap<string, InputVerdict>;
          compiledFor?: CompiledFor;
+         stored?: VersionContract;
+         notCompiledAt?: number;
       } = {},
    ): void {
       this.forget(version);
       if (compiledFor) {
          const { readAt, dialects } = compiledFor;
-         this.compiledFor.set(versionKeyOf(version), {
+         const names: HeldNames = {
             compiled: { readAt, dialects },
-         });
+            shortNames: shortNamesOf(stored),
+            notCompiledAt,
+         };
+         this.compiledFor.set(versionKeyOf(version), names);
+         this.ofCopies.set(compiledFor, names);
       }
-      this.held.hold(version, contract, refusedBefore);
+      const keysOf = ({ inputs }: VersionContract) =>
+         inputs.map((input) => inputKey(input.connectionName, input.handle));
+      const published = new Set(keysOf(stored));
+      this.held.hold(
+         version,
+         contract,
+         refusedBefore,
+         // A table that the version was not published over may be quite another.
+         keysOf(contract).filter((key) => !published.has(key)),
+      );
    }
 
    release(version: VersionKey): void {
@@ -200,6 +227,59 @@ export class LiveChecks {
       this.ownFiles.delete(key);
       this.wereBroken.delete(key);
       this.compiledFor.delete(key);
+   }
+
+   /** What `copy`, or what is held of the version, was compiled for. */
+   private namesFor(
+      version: VersionKey,
+      copy: CompiledFor | undefined,
+   ): HeldNames | undefined {
+      const now = this.compiledFor.get(versionKeyOf(version));
+      if (!copy || !now) return now;
+      let names = this.ofCopies.get(copy);
+      if (!names) {
+         const { readAt, dialects } = copy;
+         const { shortNames } = now;
+         names = { compiled: { readAt, dialects }, shortNames };
+         this.ofCopies.set(copy, names);
+      }
+      return names;
+   }
+
+   /**
+    * Whether `copy`, or what is held of the version, is to be compiled again, since a
+    * name in it is read at another table now.
+    */
+   isOutdated(version: VersionKey, copy?: CompiledFor): boolean {
+      const names = this.fit.namesOf(
+         version.environmentId,
+         this.namesFor(version, copy),
+      );
+      return (names?.outdated.size ?? 0) > 0;
+   }
+
+   /** How a table stands that the version's extracts ask for ({@link AskedNames.asked}). */
+   askedFor(
+      version: VersionKey,
+      compiledFor: CompiledFor | undefined,
+      table?: AskedTable,
+   ): ReturnType<AskedNames["asked"]> {
+      return this.fit
+         .namesOf(version.environmentId, this.namesFor(version, compiledFor))
+         ?.asked(table);
+   }
+
+   /** Which edit of the environment's connections is the last. */
+   editsOf(environmentId: string): number | undefined {
+      return this.parts.connections(environmentId)?.edits();
+   }
+
+   /** It could not be compiled again: until the next edit, what reads those tables is refused. */
+   noteNotCompiled(version: VersionKey): void {
+      const held = this.namesFor(version, undefined);
+      if (!held) return;
+      held.notCompiledAt = held.at;
+      held.names = undefined;
    }
 
    /** What of `reads` the connections no longer fit ({@link ConnectionFit.misfit}), as an input of the version. */
@@ -417,6 +497,7 @@ export class LiveChecks {
          reportsBreaks,
          asRead,
          writesTo,
+         compiledFor: copy,
       }: ToPermit & Pick<BuildToPermit, "writesTo">,
       runs: boolean,
       readsBy: (
@@ -427,7 +508,7 @@ export class LiveChecks {
       const contract = this.held.of(version);
       if (!contract) return { waiting: true };
       // Kept over each wait: a copy that is released meanwhile is judged all the same.
-      const compiledFor = this.compiledFor.get(versionKeyOf(version));
+      const compiledFor = this.namesFor(version, copy);
       const { reads, sql } = readsBy(contract, {
          // A `virtual()` handle is the table of its name.
          tableOf: (_, handle) => handle,

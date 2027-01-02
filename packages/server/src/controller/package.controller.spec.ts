@@ -1582,6 +1582,7 @@ describe("PackageController.dryRunPackage", () => {
          return {
             ...loadedPackage,
             getInputContract: () => contract,
+            getStoredContract: () => contract,
             formatInvalidExplores: () => "",
             formatInvalidPersistencePolicy: () => "",
             formatLoadGateText: () => "",

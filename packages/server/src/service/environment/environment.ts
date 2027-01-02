@@ -33,6 +33,7 @@ import {
    type HeldContract,
 } from "../inputs/kept_contract";
 import { holderForSpecs } from "./holder_for_specs";
+import { requestedTableMoves } from "../core/table_moves";
 import {
    connectionRefused,
    inputRefused,
@@ -67,6 +68,7 @@ import type {
    ReadOutcome,
    ResourceRepository,
    StoredVersionContract,
+   TableMoves,
    Version,
    VersionBindingStore,
    VersionContractStore,
@@ -884,6 +886,7 @@ interface DeletePackageOptions {
 /** What an environment request changed: an absent field was not carried. */
 export interface EnvironmentUpdate {
    readme?: string;
+   tableMoves?: TableMoves;
    /** The connection list's new state, credentials merged in. */
    connections?: ApiConnection[];
    /** The storage destination list's new state. */
@@ -948,6 +951,7 @@ export type UnusableContract =
 /** See {@link Environment.atStart}. */
 export interface StartingEnvironment {
    environmentName: string;
+   tableMoves(): TableMoves;
    /** Every version in service whose package is not served from a watched folder. */
    versions(): Promise<Version[]>;
    /**
@@ -1029,6 +1033,8 @@ export interface HeldVersion {
     * has none, or has not all of one yet. Rejects for one that cannot be read.
     */
    contract(): Promise<VersionContract | undefined>;
+   /** The contract in the store, where the version goes by another (`tableMoves: follow`). */
+   storedContract?(): Promise<VersionContract | undefined>;
    /** Where that contract comes from. Absent without a record. */
    contractStanding?: JudgedBy["contract"];
    /** Its files were compiled when it was loaded: they were not found saved. */
@@ -1776,6 +1782,7 @@ export class Environment {
          resource: environmentResource(this.environmentName),
          name: this.environmentName,
          location: this.environmentPath,
+         tableMoves: "refuse",
       };
       this.metadataLoaded = this.reloadEnvironmentMetadata();
    }
@@ -1857,6 +1864,7 @@ export class Environment {
       } = {},
    ) {
       const payloadConnections = payload.connections;
+      const tableMoves = requestedTableMoves(payload.tableMoves);
       if (payloadConnections || payload.storageDestinations !== undefined) {
          await this.runConnectionUpdateExclusive(async () => {
             // Resolved under the lock so a keep reference reads the previous update's result; refused before anything changes.
@@ -1927,6 +1935,7 @@ export class Environment {
                           ...(payload.readme !== undefined
                              ? { readme: payload.readme }
                              : {}),
+                          ...(tableMoves ? { tableMoves } : {}),
                           ...(nextMalloyConfig
                              ? { connections: nextMalloyConfig.apiConnections }
                              : {}),
@@ -1948,6 +1957,8 @@ export class Environment {
                   .catch(() => undefined);
                throw error;
             }
+            // Before the connections, so that their edit is judged by it.
+            if (tableMoves) this.setTableMoves(tableMoves);
             if (nextDestinations) {
                this.applyStorageDestinations(nextDestinations);
             }
@@ -1969,7 +1980,11 @@ export class Environment {
             }
             if (refusal) options.onMoveRefused?.(refusal);
          });
-      } else if (payload.readme !== undefined || options.persist) {
+      } else if (
+         payload.readme !== undefined ||
+         tableMoves ||
+         options.persist
+      ) {
          const readme = payload.readme;
          // Under the same lock as a PATCH that carries lists, so two PATCHes
          // cannot leave the file, the store and memory with different readmes.
@@ -1977,13 +1992,43 @@ export class Environment {
          // request may carry syncs.
          await this.runConnectionUpdateExclusive(async () => {
             await this.writeReadmeThenPersist(readme, async () => {
-               await options.persist?.(readme === undefined ? {} : { readme });
+               await options.persist?.({
+                  ...(readme !== undefined && { readme }),
+                  ...(tableMoves && { tableMoves }),
+               });
             });
             if (readme !== undefined) this.metadata.readme = readme;
+            if (tableMoves) this.setTableMoves(tableMoves);
          });
       }
 
       return this;
+   }
+
+   /** What a published version does when an edit leads a table name to another project. */
+   public tableMoves(): TableMoves {
+      return this.metadata.tableMoves ?? "refuse";
+   }
+
+   /** A change counts as an edit of each connection that it is about. */
+   public setTableMoves(next: TableMoves): void {
+      const before = this.tableMoves();
+      this.metadata.tableMoves = next;
+      if (next === before) return;
+      logger.info("The environment's tableMoves changed", {
+         environmentName: this.environmentName,
+         from: before,
+         to: next,
+      });
+      this.settingsEdit = ++settingsEdits;
+      this.noteConnectionChanges(
+         new Set(
+            this.apiConnections.flatMap(({ name, type }) =>
+               name && type === "bigquery" ? [name] : [],
+            ),
+         ),
+         new Set(),
+      );
    }
 
    /** The connections as they stand, built again over `destinations`: each attaches afresh, so it sees the schemas its catalog holds now. */
@@ -2303,6 +2348,7 @@ export class Environment {
       return {
          names: () => this.apiConnections.flatMap(({ name }) => name ?? []),
          edits: () => this.settingsEdit,
+         tableMoves: () => this.tableMoves(),
          settings: (connectionName) => {
             const config = this.apiConnections.find(
                ({ name }) => name === connectionName,
@@ -6406,8 +6452,9 @@ export class Environment {
       const at = new Date();
       const verdicts = recordVerdicts(
          record,
-         targets[0]?.getInputContract(),
+         targets[0]?.getStoredContract(),
          at,
+         targets[0] && ((input) => targets[0].placesOfInput(input)),
       );
       let appliedTo: Package | undefined;
       for (const target of targets) {
@@ -6500,7 +6547,9 @@ export class Environment {
       if (applied !== undefined && record.generation <= applied) return;
       // Passed over by the apply as well (applyBindingRecord).
       if (loaded.getInputContract() === undefined) return;
-      recordVerdicts(record, loaded.getInputContract(), new Date());
+      recordVerdicts(record, loaded.getStoredContract(), new Date(), (input) =>
+         loaded.placesOfInput(input),
+      );
    }
 
    /**
@@ -6921,6 +6970,7 @@ export class Environment {
    public atStart(): StartingEnvironment {
       return {
          environmentName: this.environmentName,
+         tableMoves: () => this.tableMoves(),
          versions: async () =>
             ((await this.versionService?.activeVersions()) ?? []).filter(
                ({ packageName }) => !this.isLive(packageName),
@@ -7171,6 +7221,7 @@ export class Environment {
          fit: this.connectionFit,
          dryRun,
          contract,
+         storedContract: await held.storedContract?.(),
          needsTypes: asPublished({}, requests ?? null).isNewPublish,
          lacksContract:
             !isUnversioned &&

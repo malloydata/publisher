@@ -75,6 +75,12 @@ import {
 import { ExtractConnectionAwayError, Package } from "../package/package";
 import type { HeldChecks } from "./live_checks";
 import { keptPart, withInputsHash } from "../inputs/capture_requests";
+import {
+   type ContractNow,
+   contractAtSettings,
+   withoutLeft,
+} from "../inputs/contract_at_settings";
+import type { ConnectionNow } from "../inputs/asked_names";
 import { versionFolder } from "./version_folder";
 
 /** A version that a start can make. */
@@ -90,6 +96,8 @@ export interface VersionAtStart extends KeptVersion {
    refusedBefore: Refusals;
    /** Its contract is whole for some of its files alone, and was kept as such. */
    part?: KeptPart;
+   /** `contract` is not the one in the store: names are read elsewhere by now. */
+   moved?: MovedContract;
    /**
     * Keeps the inputs hash of what was made, so that the next start finds its file.
     * Not while the contract lacks what was asked for: the answer is what it lacks.
@@ -99,6 +107,12 @@ export interface VersionAtStart extends KeptVersion {
       inputsHash: string;
       untyped: readonly UpstreamTable[];
    }): Promise<readonly MissingInput[]>;
+}
+
+interface MovedContract extends ContractNow {
+   stored: VersionContract;
+   /** Of `stored`. What it lacks then, no capture can read. */
+   isWhole: boolean;
 }
 
 /** `missing`: what the others read, as far as it is known. */
@@ -156,13 +170,52 @@ export async function versionAtStart(
    environment: StartingEnvironment,
    directory: string,
    row: Version,
+   /** False: by its contract in the store, wherever its names lead now. */
+   { follows = true } = {},
 ): Promise<VersionAtStart | NoContract> {
    const known = await knownContract(environment, row);
    const part = await partOf(environment, row, known);
-   if (part) return atStart(environment, directory, row, part);
-   return "state" in known
-      ? known
-      : atStart(environment, directory, row, known);
+   const found = part ?? known;
+   return "state" in found
+      ? found
+      : atStart(
+           environment,
+           directory,
+           row,
+           follows ? atSettings(environment, row, found) : found,
+        );
+}
+
+/**
+ * `known` by the settings of now, where the environment follows its table names. What
+ * is made of it has no key in the store, whose contract stays as it is.
+ */
+function atSettings(
+   environment: StartingEnvironment,
+   { versionId }: Version,
+   known: KnownContract,
+): KnownContract {
+   if (environment.tableMoves() !== "follow" || versionId === UNVERSIONED) {
+      return known;
+   }
+   const on = withProject(environment);
+   if (on.size === 0) return known;
+   let stored: VersionContract;
+   try {
+      stored = known.contract();
+   } catch {
+      // Whoever loads the version says why.
+      return known;
+   }
+   const now = contractAtSettings(stored, (name) => on.get(name));
+   if (!now) return known;
+   const { inputsHash, keptAs: _, mark: __, ...rest } = known;
+   const isWhole = inputsHash !== undefined && !known.part;
+   return {
+      ...rest,
+      contract: () => now.contract,
+      moved: { ...now, stored, isWhole },
+   };
 }
 
 /** What was kept of the last capture of a version whose contract, `known`, is not whole. */
@@ -211,6 +264,7 @@ interface KnownContract {
    skipped: readonly SkippedContractInput[];
    refusedBefore: Refusals;
    part?: KeptPart;
+   moved?: MovedContract;
 }
 
 export async function knownContract(
@@ -419,6 +473,7 @@ export function atStart(
       skipped,
       refusedBefore,
       part,
+      moved,
    }: KnownContract,
 ): VersionAtStart {
    const { packageName, versionId, contentHash } = row;
@@ -434,6 +489,7 @@ export function atStart(
       contract,
       refusedBefore,
       part,
+      moved,
       ...(inputsHash !== undefined && {
          key: compiledVersionKey({
             contentHash,
@@ -467,6 +523,8 @@ export function atStart(
                (name) => dialectOf(environment, name),
                {
                   isPart: part !== undefined,
+                  // Counts only where the contract says so too: of a name that
+                  // is followed, it says the table of now alone.
                   readAt: file?.version.readAt,
                },
             );
@@ -488,7 +546,8 @@ export function atStart(
             environmentName,
             packageName,
             contentHash,
-            contract: held,
+            // A table that only it has would count as read.
+            contract: withoutLeft(held, moved?.left ?? new Set()),
             job: {
                ...jobWith({
                   readerStored,
@@ -535,7 +594,7 @@ export function atStart(
       keep: async (made) => {
          const ofRow = { known: inputsHash, keptAs, made: made.inputsHash };
          if (part) {
-            await keepInputsHash(environment, row, ofRow);
+            if (!moved) await keepInputsHash(environment, row, ofRow);
             return part.missing;
          }
          // What a catalog said of a table is kept, "it is not there" too.
@@ -549,7 +608,7 @@ export function atStart(
                lacks: "types" as const,
                reason: "not_finished" as const,
             }));
-         if (missing.length === 0 && skipped.length === 0) {
+         if (missing.length === 0 && skipped.length === 0 && !moved) {
             await keepInputsHash(environment, row, { ...ofRow, over: mark });
          }
          return missing;
@@ -762,6 +821,20 @@ function usableConnections({
    }
    // The package's own shadows one of the environment by that name.
    return usable.set(PACKAGE_SANDBOX_CONNECTION, { type: "duckdb" });
+}
+
+/** The connections whose settings name the project of a table that is asked for without one. */
+export function withProject(
+   environment: StartingEnvironment,
+): ReadonlyMap<string, ConnectionNow> {
+   return new Map(
+      [...usableConnections(environment)].flatMap(
+         ([name, { type: connectionType, bigQueryProject }]) =>
+            bigQueryProject === undefined
+               ? []
+               : [[name, { name, connectionType, bigQueryProject }] as const],
+      ),
+   );
 }
 
 /** Each connection that a version may use, those of its earlier contract `file` too. */

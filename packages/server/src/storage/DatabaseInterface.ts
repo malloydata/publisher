@@ -9,7 +9,7 @@ import type { ServingReader } from "../service/materialization/domain/serving_li
 import type { CatalogQueries } from "./catalog_driver";
 import type { RevisionedWrite } from "./revision";
 import type { ConnectionRecord } from "./records/connection";
-import type { EnvironmentRecord } from "./records/environment";
+import type { EnvironmentRecord, TableMoves } from "./records/environment";
 import type {
    LastCompile,
    PackageListRecord,
@@ -27,7 +27,7 @@ import type {
 // The stored records live in storage/records/; re-exported for the store's
 // callers.
 export type { ConnectionRecord } from "./records/connection";
-export type { EnvironmentRecord } from "./records/environment";
+export type { EnvironmentRecord, TableMoves } from "./records/environment";
 export type {
    LastCompile,
    PackageListRecord,
@@ -334,8 +334,8 @@ export interface ResourceRepository
    createEnvironment(
       environment: Omit<
          EnvironmentRecord,
-         "id" | "createdAt" | "updatedAt" | "revision"
-      > & { id?: string },
+         "id" | "createdAt" | "updatedAt" | "revision" | "tableMoves"
+      > & { id?: string; tableMoves?: TableMoves },
    ): Promise<EnvironmentRecord>;
    /** With `expectedRevision`, REVISION_CONFLICT unless the row is at it, writing nothing. */
    updateEnvironment(
@@ -840,6 +840,7 @@ export interface NamedSettings {
 /** What one environment request changed; an absent field was not carried. */
 export interface EnvironmentChange {
    description?: string;
+   tableMoves?: TableMoves;
    connections?: readonly NamedSettings[];
    storageDestinations?: readonly NamedSettings[];
    /** The syncs `updateSyncs` takes: the environment's whole list, decided from what the transaction reads. */

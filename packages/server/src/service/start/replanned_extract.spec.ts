@@ -8,7 +8,7 @@
  */
 
 import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
-import { SourceRefusedError } from "../../errors";
+import { InputCheckPendingError, SourceRefusedError } from "../../errors";
 import {
    askedWithoutCredential,
    type BigQueryOverHttp,
@@ -16,6 +16,7 @@ import {
 } from "../../test_helpers/bigquery_over_http";
 import { type FileLake, fileLake } from "../../test_helpers/extract_lake";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
+import { pollUntil } from "../../test_helpers/poll";
 import { DUCKLAKE } from "../connections/types/ducklake";
 import { setInputCheckModeForTests } from "../inputs/binding_check";
 import { inputKey } from "../model/ir/column_reads";
@@ -27,7 +28,11 @@ let stand: HeldServer;
 let restores: (() => void)[];
 
 beforeEach(async () => {
-   bigQuery = bigQueryOverHttp(["p-1.d.us.ers", "q-1.d.us.ers"]);
+   bigQuery = bigQueryOverHttp([
+      "p-1.d.us.ers",
+      "q-1.d.us.ers",
+      "p-1.d.oth.ers",
+   ]);
    restores = [
       askedWithoutCredential(bigQuery.host),
       () => setInputCheckModeForTests(undefined),
@@ -66,14 +71,14 @@ afterEach(async () => {
    bigQuery.stop();
 });
 
-const bq = (defaultProjectId: string) =>
+const bq = (defaultProjectId: string | undefined) =>
    ({
       name: "bq",
       type: "bigquery",
       bigqueryConnection: { defaultProjectId },
    }) as never;
 
-const lead = (project: string) => {
+const lead = (project: string | undefined) => {
    const { environment } = stand.server;
    const others = environment.extractEnvironment().connections!();
    return environment.update({
@@ -128,3 +133,79 @@ for (const mode of ["enforce", "observe"] as const) {
       expect(await refusals()).toEqual([undefined, undefined]);
    }, 60_000);
 }
+
+it("is planned for the project of now, at another address, where the environment follows", async () => {
+   const planned = async () => {
+      const { loaded } = (await stand.server.environment
+         .getVersionService()!
+         .getLoaded("pkg", "1.0.0"))!;
+      return [loaded, plannedIn(loaded, "lake.users_x")] as const;
+   };
+   await stand.server.publish({ "m.malloy": MODEL });
+   await stand.restart();
+   stand.server.environment.setTableMoves("follow");
+   const [, before] = await planned();
+   expect(before.inputs).toEqual([inputKey("bq", `p-1.${ASKED}`)]);
+
+   await lead("q-1");
+   await pollUntil(
+      async () =>
+         (await planned())[1]?.inputs?.[0] === inputKey("bq", `q-1.${ASKED}`),
+      20_000,
+   );
+   const [pkg, now] = await planned();
+   expect(now.inputs).toEqual([inputKey("bq", `q-1.${ASKED}`)]);
+   expect(now.sourceEntityId).not.toBe(before.sourceEntityId);
+   // This BigQuery tells no column types, and nothing vouches for the new table before.
+   expect(await codeOf(pkg.extractBuildRefusal(now))).toBeInstanceOf(
+      InputCheckPendingError,
+   );
+}, 60_000);
+
+it.each(["refuse", "follow"] as const)(
+   "under %s, one beside a name that is held under two projects is planned while the connection names none",
+   async (moves) => {
+      const STORED = ["env-1", "pkg", "1.0.0"] as const;
+      const { server } = stand;
+      await server.publish({
+         "m.malloy": `source: users is bq.table('${ASKED}')
+#(extract) into="lake.items_x"
+source: items_x is duckdb.table('items.csv') -> { select: id }
+`,
+         "items.csv": "id\n1\n",
+      });
+      const { connections: _, ...contract } = await server.contract();
+      const [version] = await server.environment.atStart().versions();
+      await server.store.deleteVersionContract(...STORED);
+      await server.store.putCapturedVersionContract(...STORED, {
+         contentHash: version!.contentHash,
+         contract: JSON.stringify({
+            ...contract,
+            capturedBy: { publisher: "0.33.0" },
+            inputs: contract.inputs.flatMap((input) => {
+               if (input.handle !== `p-1.${ASKED}`) return input;
+               const handle = `q-1.${ASKED}`;
+               const schema = {
+                  ...(input.schema as object),
+                  tablePath: handle,
+               };
+               return [input, { ...input, handle, schema }];
+            }),
+         }),
+      });
+      await stand.restart();
+      server.environment.setTableMoves(moves);
+      const targets = async () => {
+         const { loaded } = (await server.environment
+            .getVersionService()!
+            .getLoaded("pkg", "1.0.0"))!;
+         await loaded.refreshExtracts();
+         return loaded.getExtractPlan().map(({ target }) => target);
+      };
+      for (const project of [undefined, "q-1"]) {
+         await lead(project);
+         expect(await targets()).toEqual(["lake.items_x"]);
+      }
+   },
+   60_000,
+);

@@ -75,6 +75,7 @@ import {
    type UnreadContract,
    type VersionContract,
 } from "../inputs/contract";
+import { placesNow } from "../inputs/contract_at_settings";
 import {
    enterLoadPhase,
    packageLoadSignal,
@@ -525,6 +526,8 @@ export interface PackageOfVersion {
    dryRun?: boolean;
    /** The contract that the version is compiled against. */
    contract?: VersionContract;
+   /** The one in the store, where `contract` is another (`tableMoves: follow`). */
+   storedContract?: VersionContract;
    /** For one with no contract, whether it was published on 0.31.0 or later (`keepsUntyped`). */
    needsTypes?: true;
    /** It has no contract, or has not all of one: what its load found lacks something. */
@@ -539,7 +542,7 @@ export interface PackageOfVersion {
    /** The checks of its inputs, which say what may run. Absent: nothing is checked. */
    permits?: Pick<
       VersionPermitsParts,
-      "checks" | "version" | "loadedAt" | "judgedBy"
+      "checks" | "version" | "loadedAt" | "judgedBy" | "compiledFor"
    >;
    /** What it was compiled for, and what says whether its connections still fit that. Asked where there are no `permits`. */
    compiledFor?: CompiledFor;
@@ -1650,7 +1653,7 @@ export class Package implements LoadGatedPackage {
       if (this.held) return;
       for (const [modelPath, model] of this.models) {
          // A model built outside a load (a spec's double) may not take them.
-         model.setInputRefusals?.(() => this.inputVerdicts);
+         model.setInputRefusals?.(() => this.verdictsNow());
          this.askPermitsFor(modelPath, model);
       }
    }
@@ -1720,7 +1723,7 @@ export class Package implements LoadGatedPackage {
       const refusal = refusalOf(
          query,
          contents,
-         this.inputVerdicts ?? new Map(),
+         this.verdictsNow() ?? new Map(),
          { asWritten },
       );
       return (
@@ -2487,6 +2490,7 @@ export class Package implements LoadGatedPackage {
       version,
       dryRun = false,
       contract,
+      storedContract,
       needsTypes,
       lacksContract,
       typesUnread = [],
@@ -2582,6 +2586,7 @@ export class Package implements LoadGatedPackage {
          isNewPublish: needsTypes,
       });
       pkg.inputs = contract && { contract };
+      pkg.storedContract = storedContract;
       pkg.upstreamTypesUnread = typesUnread;
       pkg.missing = missingInputs;
       pkg.inputReads = version.listing.readers;
@@ -2893,6 +2898,74 @@ export class Package implements LoadGatedPackage {
       return this.inputs?.contract;
    }
 
+   /** See {@link PackageOfVersion.storedContract}. */
+   private storedContract?: VersionContract;
+
+   /** The input contract as its host knows it, which no edit of a connection changes. */
+   public getStoredContract(): VersionContract | undefined {
+      return this.storedContract ?? this.getInputContract();
+   }
+
+   /** Where `input`, of {@link getStoredContract}, is read now. */
+   public placesOfInput(input: InputContract): string[] {
+      const now = this.getInputContract();
+      return this.storedContract && now
+         ? placesNow(input, now)
+         : [input.handle];
+   }
+
+   private verdictsMoved?: {
+      of: ReadonlyMap<string, InputVerdict>;
+      now: ReadonlyMap<string, InputVerdict>;
+   };
+
+   /**
+    * {@link inputVerdicts}, which are by the names of the contract in the store, by the
+    * tables that those are read at now: a host's refusal goes with the name.
+    */
+   private verdictsNow(): ReadonlyMap<string, InputVerdict> | undefined {
+      const of = this.inputVerdicts;
+      if (!of || !this.storedContract) return of;
+      if (this.verdictsMoved?.of !== of) {
+         const now = new Map(of);
+         for (const input of this.storedContract.inputs) {
+            const { connectionName, handle } = input;
+            const verdict = of.get(inputKey(connectionName, handle));
+            if (verdict?.verdict !== "refused") continue;
+            for (const place of this.placesOfInput(input)) {
+               now.set(inputKey(connectionName, place), verdict);
+            }
+         }
+         this.verdictsMoved = { of, now };
+      }
+      return this.verdictsMoved.now;
+   }
+
+   /** The rows of `permits` by the names of the contract in the store, each as it stands where it is read now. */
+   private rowsByStored(permits: VersionPermits, found: LoadFinding[]) {
+      const stored = this.getStoredContract()!;
+      const rows = inputRowsOf(stored);
+      return stored.inputs.map((input, i) => {
+         const row = rows[i]!;
+         const at = permits.withStanding(
+            this.placesOfInput(input).map((handle) => ({
+               ...row,
+               handle,
+               ...(row.relation !== undefined && { relation: handle }),
+            })),
+         );
+         const now = at.find(({ state }) => state === "broken") ?? at[0]!;
+         const virtualName = redactSecrets(row.handle, "operator");
+         return this.toldOfInput(
+            { ...now, handle: row.handle },
+            findingsOn(found, now).map((finding) => ({
+               ...finding,
+               detail: { ...finding.detail, virtualName },
+            })),
+         );
+      });
+   }
+
    /**
     * What a publish and its dry run answer about the version's inputs
     * (docs/inputs.md, §2 and §3): `inferredContracts` and `inputs`. Empty
@@ -2910,15 +2983,13 @@ export class Package implements LoadGatedPackage {
       if (permits) {
          const found = this.findingsOfChecks(permits);
          return {
-            ...this.contractAnswer(contract),
-            inputs: permits
-               .withStanding(inputRowsOf(contract))
-               .map((row) => shownInputRow(this.toldOfInput(row, found))),
+            ...this.contractAnswer(this.getStoredContract()!),
+            inputs: this.rowsByStored(permits, found).map(shownInputRow),
          };
       }
       const checked = this.inputsChecked;
       return {
-         ...this.contractAnswer(contract),
+         ...this.contractAnswer(this.getStoredContract()!),
          inputs: inputRowsOf(contract).map((row) => {
             const verdict = this.inputVerdicts?.get(
                inputKey(row.connectionName, row.handle),
@@ -3455,7 +3526,7 @@ export class Package implements LoadGatedPackage {
    /** Each input that refuses the sources reading it, by its key. */
    private refusedInputs(): ReadonlyMap<string, InputVerdict> {
       const refused = new Map(
-         [...(this.inputVerdicts ?? [])].filter(
+         [...(this.verdictsNow() ?? [])].filter(
             ([, { verdict }]) => verdict === "refused",
          ),
       );
@@ -3516,7 +3587,7 @@ export class Package implements LoadGatedPackage {
                  Object.entries(reaches).flatMap(([name, keys]) => {
                     const key = keys.find((one) => {
                        // A host's refusal is of every reader (`refusedByHost`).
-                       const byHost = this.inputVerdicts?.get(one)?.verdict;
+                       const byHost = this.verdictsNow()?.get(one)?.verdict;
                        if (byHost === "refused") return true;
                        const read = this.columnsReadIn(modelPath, name, one);
                        return verdicts
@@ -3602,7 +3673,12 @@ export class Package implements LoadGatedPackage {
    public usePermits(
       parts: Pick<
          VersionPermitsParts,
-         "checks" | "version" | "loadedAt" | "judgedBy" | "facts"
+         | "checks"
+         | "version"
+         | "loadedAt"
+         | "judgedBy"
+         | "compiledFor"
+         | "facts"
       >,
    ): void {
       this.permits = new VersionPermits({
@@ -3990,12 +4066,16 @@ export class Package implements LoadGatedPackage {
    ) => PlannedExtract["refusal"] | undefined {
       this.replanUndecided();
       const last = this.mz.plan.lastExtractPlan;
-      if (last) return (target) => withheldFrom(last, target);
+      if (last) {
+         return (target) =>
+            this.extractLedElsewhere(target) ?? withheldFrom(last, target);
+      }
       const byText = extractBinderOf(this.malloyConfig)?.planByText();
-      if (!byText) return () => undefined;
+      if (!byText) return (target) => this.extractLedElsewhere(target);
       const plan = this.mz.plan.joinedExtracts(byText);
       return (target) => {
-         const refusal = withheldFrom(plan, target);
+         const refusal =
+            this.extractLedElsewhere(target) ?? withheldFrom(plan, target);
          if (!refusal || decidedAgainst(refusal)) return refusal;
          return {
             code: "extract-origin-unreachable",
@@ -4003,6 +4083,35 @@ export class Package implements LoadGatedPackage {
             undecided: "read",
          };
       };
+   }
+
+   /**
+    * Why no reader is given the copy of the extract into `target`, where the connection
+    * leads a table name of its query to another table. The copy's address is of the
+    * project that the connection names now, so the one that is bound may be the copy of
+    * that other table, built by another version.
+    */
+   private extractLedElsewhere(
+      target: string,
+   ): PlannedExtract["refusal"] | undefined {
+      const fit = this.permits ?? this.fit;
+      const binder = extractBinderOf(this.malloyConfig);
+      if (!binder || !fit) return undefined;
+      const asked = binder.tablesAskedFor(target) ?? [undefined];
+      const stands = asked.flatMap((table) => fit.askedFor(table) ?? []);
+      if (stands.length === 0) return undefined;
+      return stands.every((each) => each === "outdated")
+         ? {
+              code: "extract-origin-unreachable",
+              message:
+                 "its version is being compiled for the table that its name leads to now",
+              undecided: "read",
+           }
+         : {
+              code: "load-table-resolves-elsewhere",
+              message:
+                 "a table name that its query uses leads to another table now",
+           };
    }
 
    /** See {@link MaterializationPackage.buildRefusal}. */
@@ -4061,12 +4170,13 @@ export class Package implements LoadGatedPackage {
          return new InputCheckPendingError(name, fits.unread);
       }
       const contract = this.inputs?.contract;
-      if (!contract || !this.inputVerdicts) return undefined;
+      const refusals = this.verdictsNow();
+      if (!contract || !refusals) return undefined;
       const refusal = refusalOf(
          root,
          contents,
          refusedToBuilds(
-            this.inputVerdicts,
+            refusals,
             new Set(
                this.inputReads
                   .filter((r) => r.extractTarget)

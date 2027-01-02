@@ -109,6 +109,8 @@ export const MODULE_PUBLIC = {
       "untyped_reads",
       "live_checks",
       "connection_fit",
+      "asked_names",
+      "contract_at_settings",
       "package_fit",
       "version_permits",
       "input_state",

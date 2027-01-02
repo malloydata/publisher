@@ -290,7 +290,8 @@ function listedAs(
  * The verdicts `record` sets on a version whose contract is `contract`, or a
  * 400: every handle it names must be one the contract holds, and a
  * `target` must be the relation the handle resolves to now (in this release
- * the handle itself, read as a table path), since a binding-target change
+ * the handle itself, read as a table path, or the table that its name is
+ * followed to), since a binding-target change
  * is not available yet. Handles the record does not name are left as they
  * are.
  */
@@ -298,6 +299,10 @@ export function recordVerdicts(
    record: BindingRecord,
    contract: VersionContract | undefined,
    at: Date,
+   /** Where the input is read now. */
+   placesOf: (input: InputContract) => readonly string[] = ({ handle }) => [
+      handle,
+   ],
 ): Map<string, InputVerdict> {
    if (!contract) {
       throw new BadRequestError(
@@ -334,11 +339,9 @@ export function recordVerdicts(
          );
       }
       if (h.target !== undefined) {
-         const current = input.kind === "table" ? handle : undefined;
-         if (
-            current === undefined ||
-            (h.target !== current && h.target !== shown(current))
-         ) {
+         const places = input.kind === "table" ? placesOf(input) : [];
+         const [current] = places;
+         if (!places.some((at) => h.target === at || h.target === shown(at))) {
             throw new BadRequestError(
                `A binding-target change (handle ${shown(handle)} on ${h.connectionName} to ${shown(h.target)}) is not available in this release: a handle stays bound to the relation it resolves to now${current !== undefined ? ` (${shown(current)})` : ""}, and only its refused flag changes.`,
             );

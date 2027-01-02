@@ -33,14 +33,16 @@ What it does not do:
 
 ## Interface
 
-**Public files:** `binding_check.ts`, `capture.ts`, `capture_requests.ts`, `capture_tries.ts`, `check_state.ts`,
-`connection_fit.ts`, `package_fit.ts`,
-`contract.ts`, `contract_config.ts`, `duckdb_contract_types.ts`,
-`duckdb_release_reads.ts`, `embedded_texts.ts`, `input_state.ts`, `kept_contract.ts`, `live_checks.ts`,
-`missing_inputs.ts`, `model_reads.ts`, `package_data.ts`, `permit.ts`, `permit_proof.ts`,
-`named_contract.ts`, `read_inputs.ts`, `release.ts`, `schema_reader.ts`, `schema_source.ts`, `uncached_schema_read.ts`,
-`input_type_changes.ts`,
-`untyped_reads.ts` and `version_permits.ts`.
+**Public files:** `asked_names.ts`, `binding_check.ts`, `capture.ts`,
+`capture_requests.ts`, `capture_tries.ts`, `check_state.ts`,
+`connection_fit.ts`, `contract.ts`, `contract_at_settings.ts`,
+`contract_config.ts`, `duckdb_contract_types.ts`, `duckdb_release_reads.ts`,
+`embedded_texts.ts`, `input_state.ts`, `input_type_changes.ts`,
+`kept_contract.ts`, `live_checks.ts`, `missing_inputs.ts`, `model_reads.ts`,
+`named_contract.ts`, `package_data.ts`, `package_fit.ts`, `permit.ts`,
+`permit_proof.ts`, `read_inputs.ts`, `release.ts`, `schema_reader.ts`,
+`schema_source.ts`, `uncached_schema_read.ts`, `untyped_reads.ts` and
+`version_permits.ts`.
 
 The other outside imports below are ratchet entries in
 `MODULE_PUBLIC_ALLOWLIST`.

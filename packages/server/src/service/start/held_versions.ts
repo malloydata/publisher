@@ -76,6 +76,7 @@ import {
    type WhyRefused,
 } from "../compile/saves/version_to_serve";
 import type { PackageOfVersion } from "../package/package";
+import { inputKey } from "../model/ir/column_reads";
 import { isForNow, type MissingInput } from "../inputs/capture";
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
 import { unreadableSecretOf } from "../connections/unreadable_secret";
@@ -218,11 +219,16 @@ export class HeldVersions implements VersionHolder {
 
    /** Holds `version`, in place of what was held of it. Its contract is held already. */
    hold(version: StartedVersion): void {
+      const key = keyOf(nameOf(version));
+      const before = this.#entries.get(key);
+      noteMoves(before?.version, version);
+      const again = before?.again && longer(before.again.wait);
       const tries = new CaptureTries();
       if (version.state === "loaded") tries.ended(version.missing);
       const wait = lacksManifest(version) ? this.#soon : 1;
-      this.#entries.set(keyOf(nameOf(version)), {
+      this.#entries.set(key, {
          version: { ...version, loadedAt: new Date() },
+         again,
          tries,
          wait,
          waitsFor: wait,
@@ -293,8 +299,10 @@ export class HeldVersions implements VersionHolder {
          await unlessAborted(this.#deleting, signal);
          let holdContract = () => {};
          let contract: VersionContract | undefined;
+         let stored: VersionContract | undefined;
          const hold: HeldChecks["hold"] = (...of) => {
             contract = of[1];
+            stored = of[2]?.stored;
             // It is held to none, so nothing checks what it reads.
             if (unversioned) return;
             holdContract = () => this.given.checks().hold(...of);
@@ -403,6 +411,7 @@ export class HeldVersions implements VersionHolder {
                ...this.#shown({ ...version, loadedAt: new Date() }),
                // The store may not have it yet.
                contract: async () => contract,
+               storedContract: stored && (async () => stored),
                asIfBuilt: built,
             },
             commit,
@@ -440,6 +449,7 @@ export class HeldVersions implements VersionHolder {
                await this.rebind(nameOf(held), {
                   onlyIfMoved: !wasEdited(environmentName),
                });
+               this.#compileOutdated([key], wasEdited(environmentName));
                return this.get(nameOf(held))?.state === "loaded";
             },
             drop: end,
@@ -594,6 +604,8 @@ export class HeldVersions implements VersionHolder {
                   version: row,
                   loadedAt: () => loadedAt,
                   judgedBy: () => this.#judgedBy(name, held),
+                  compiledFor: (held.record as VersionRecord).current.compiled
+                     ?.version,
                },
             }),
          incompatibleFound: () => {
@@ -617,7 +629,15 @@ export class HeldVersions implements VersionHolder {
                   isUnversioned(row) && !asLoaded
                      ? this.#capturedForRun(environment, held, signal)
                      : this.#heldForRun(environment, held, copies, signal),
-               { maker, signal },
+               {
+                  maker,
+                  signal,
+                  // One without a version is planned from its folder as it is now.
+                  ...(!isUnversioned(row) && {
+                     isOutdated: (file) =>
+                        checks?.isOutdated(row, file) ?? false,
+                  }),
+               },
             );
          },
          overBuilt: async (tables) => {
@@ -656,11 +676,11 @@ export class HeldVersions implements VersionHolder {
       const version = toRun(
          await this.#toMakeAgain(environment, row, compiled),
       );
-      const { key, part, contract } = version;
+      const { key, part, contract, moved } = version;
       // One without a version comes here for a simulated build, of what it answers from.
       if (isUnversioned(row)) return { version, file, leftOut: [] };
       const lacks =
-         key === undefined ||
+         (key === undefined && !moved?.isWhole) ||
          (part?.missing ?? []).length > 0 ||
          file.files.some(({ state }) => state === "refused");
       if (!lacks) return { version, file, leftOut: failedIn(file) };
@@ -669,7 +689,14 @@ export class HeldVersions implements VersionHolder {
          environment,
          row,
          contract(),
-         { directory, pool, checks: this.given.checks(), signal, copies },
+         {
+            directory,
+            pool,
+            checks: this.given.checks(),
+            signal,
+            copies,
+            readAt: file.readAt,
+         },
       );
       const leftOut = leftOutOfRun(captured);
       const { packageName } = row;
@@ -786,6 +813,9 @@ export class HeldVersions implements VersionHolder {
       for (const version of late) unbind(version);
       for (const version of found.started) this.hold(version);
       await Promise.all(late.map((version) => this.rebind(nameOf(version))));
+      this.#compileOutdated(
+         found.started.map((version) => keyOf(nameOf(version))),
+      );
       return found;
    }
 
@@ -843,6 +873,14 @@ export class HeldVersions implements VersionHolder {
       if (this.#stopped.signal.aborted) return;
       // What ran may have bound a table where the connection led before.
       unbindOver(edited.connections, held);
+      // What a bind of these would bind is of where their names led before.
+      const outdated = held.filter((entry) => this.#isOutdated(entry));
+      held = held.filter((entry) => !outdated.includes(entry));
+      for (const { version } of outdated) unbind(version);
+      this.#compileOutdated(
+         outdated.map(({ version }) => keyOf(nameOf(version))),
+         true,
+      );
       const errors = await this.#bindAgain(held, {});
       for (const [i, entry] of held.entries()) {
          const error = errors[i];
@@ -850,6 +888,34 @@ export class HeldVersions implements VersionHolder {
          entry.stale ??= failedAgain(entry, error);
          entry.waitsFor = entry.wait = this.#soon;
       }
+   }
+
+   /** Whether a name in it is read at another table by now. */
+   #isOutdated({ version }: Entry): boolean {
+      return (
+         version.state === "loaded" &&
+         !isUnversioned(version.row) &&
+         this.given.checks().checks?.isOutdated(version.row) === true
+      );
+   }
+
+   /**
+    * Has each version of `keys` compiled again whose names are read at other tables by
+    * now. One that was loaded for that just now waits its turn in {@link bindEvery},
+    * unless `isEdited`: the connections were edited since.
+    */
+   #compileOutdated(keys: readonly string[], isEdited = false): void {
+      const tasks = keys.flatMap((key) => {
+         const entry = this.#entries.get(key);
+         if (!entry || !this.#isOutdated(entry) || entry.again?.isRunning) {
+            return [];
+         }
+         if (entry.again && !isEdited) return [];
+         entry.again = { wait: this.#soon, waitsFor: this.#soon };
+         return [() => this.#loadAgain(entry)];
+      });
+      if (tasks.length === 0 || this.#stopped.signal.aborted) return;
+      void trackBackgroundWork(() => runBounded(tasks, BINDS_AT_ONCE));
    }
 
    /** Has every version that is loaded answer, and be listed as one that does. */
@@ -1006,8 +1072,19 @@ export class HeldVersions implements VersionHolder {
          if (this.#isHeld(name, record)) await prepared.hold(found.row);
          else prepared.drop();
       } catch (error) {
-         // Each query would make it again.
-         this.#anew.set(record, asError(error));
+         const held = this.#entries.get(keyOf(name));
+         if (held && this.#isHeld(name, record) && this.#isOutdated(held)) {
+            // Its files are there: it is its names that it was to be compiled for.
+            this.#anew.delete(record);
+            if (error instanceof NotMadeError && error.isRefused) {
+               this.given.checks().checks?.noteNotCompiled(held.version.row);
+            }
+            // What reads no such name answers from its tables meanwhile.
+            void this.#bindAgain([held], {});
+         } else {
+            // Each query would make it again.
+            this.#anew.set(record, asError(error));
+         }
          throw error;
       }
    }
@@ -1016,10 +1093,12 @@ export class HeldVersions implements VersionHolder {
       if (version.state !== "loaded" || isUnversioned(version.row))
          return false;
       const anew = this.#anew.get(version.record);
+      if (anew instanceof LoadedAnewError) return false;
       // A version that is refused stays so.
       const isRefused = anew instanceof NotMadeError && anew.isRefused;
       return (
-         anew !== undefined && !isRefused && !(anew instanceof LoadedAnewError)
+         (anew !== undefined && !isRefused) ||
+         this.given.checks().checks?.isOutdated(version.row) === true
       );
    }
 
@@ -1040,8 +1119,7 @@ export class HeldVersions implements VersionHolder {
          });
       } finally {
          again.isRunning = false;
-         again.wait = Math.min(again.wait * 2, LONGEST_WAIT);
-         again.waitsFor = again.wait;
+         Object.assign(again, longer(again.wait));
       }
    }
 
@@ -1089,16 +1167,19 @@ export class HeldVersions implements VersionHolder {
       const { environmentName, row, loadedAt } = version;
       const entry = this.#entries.get(keyOf(nameOf(version)));
       const unread = lackedCuration(version);
+      const moved = version.state === "loaded" ? version.moved : undefined;
+      const stored = async () => {
+         const environment = this.given.environment(environmentName);
+         return environment && heldContractOf(environment, row);
+      };
       return {
          environmentName,
          row,
          loadedAt,
          ...(entry?.version === version &&
             entry.stale && { stale: entry.stale }),
-         contract: async () => {
-            const environment = this.given.environment(environmentName);
-            return environment && heldContractOf(environment, row);
-         },
+         contract: moved ? async () => moved.contract : stored,
+         ...(moved && { storedContract: stored }),
          missing: version.state === "loaded" ? version.missing : [],
          ...(version.state === "loaded" && {
             unopened: [
@@ -1649,6 +1730,7 @@ export class HeldVersions implements VersionHolder {
                return;
             }
             holdContract();
+            noteMoves(entry.version, found);
             entry.version = { ...found, loadedAt: new Date() };
          })
          .catch((error: unknown) => {
@@ -1662,6 +1744,7 @@ export class HeldVersions implements VersionHolder {
             if (this.#isAway(entry.version)) entry.tries.foundAway();
             entry.running = undefined;
             entry.cancel = undefined;
+            if (this.#holds(entry)) this.#compileOutdated([keyOf(name)]);
          });
       entry.running = running;
       // After it: a request that has the version's lock may be waiting for it.
@@ -1699,6 +1782,8 @@ export class HeldVersions implements VersionHolder {
    ): Promise<StartedVersion | "as it is" | undefined> {
       const { environmentName } = environment;
       const { directory, pool } = this.given;
+      const { checks } = this.given.checks();
+      const notCompiledAt = checks?.editsOf(row.environmentId);
       const found = await versionAtStart(environment, directory, row);
       let part: StartedVersion | undefined;
       if ("state" in found) {
@@ -1707,6 +1792,28 @@ export class HeldVersions implements VersionHolder {
          }
       } else if (found.key !== undefined || !before || !needsCapture(before)) {
          const loaded = await this.#load(found, { ...given, signal });
+         const isRefused =
+            loaded.state === "lacks_input" ||
+            (loaded.state === "failed" && loaded.isRefused);
+         if (found.moved?.isWhole && isRefused) {
+            logger.warn("A version cannot follow its connection", {
+               ...nameOf({ environmentName, row }),
+               ...(loaded.state === "lacks_input"
+                  ? { missing: loaded.missing }
+                  : { reason: loaded.reason }),
+            });
+            // As it was published, so that what reads no such name answers.
+            const asStored = await versionAtStart(environment, directory, row, {
+               follows: false,
+            });
+            if ("state" in asStored) return loaded;
+            return this.#load(asStored, {
+               ...given,
+               signal,
+               hold: (version, contract, more) =>
+                  given.hold(version, contract, { ...more, notCompiledAt }),
+            });
+         }
          if (!needsCapture(loaded)) return loaded;
          if (loaded.state === "loaded") part = loaded;
       }
@@ -1830,6 +1937,43 @@ const standingOf = ({
    uncaptured,
 }: Extract<VersionState, { state: "loaded" }>): JudgedBy["contract"] =>
    isNamed ? "named" : uncaptured ? "none" : "captured";
+
+/** Logs each name that the version reads at another table than before. */
+function noteMoves(
+   before: VersionState | undefined,
+   now: StartedVersion,
+): void {
+   if (now.state !== "loaded" || isUnversioned(now.row)) return;
+   const placesOf = (version: VersionState) =>
+      (version.state === "loaded" &&
+         version.record.current.compiled?.version.readAt) ||
+      [];
+   const were = new Map(
+      placesOf(before ?? { state: "no_contract" }).map(
+         ({ connection, asked, held }) => [inputKey(connection, asked), held],
+      ),
+   );
+   const inputs =
+      before?.state === "loaded"
+         ? placesOf(now).flatMap(({ connection, asked, held: to }) => {
+              const from = were.get(inputKey(connection, asked));
+              return from === undefined || from === to
+                 ? []
+                 : [{ connection, asked, from, to }];
+           })
+         : (now.moved?.names ?? []);
+   if (inputs.length === 0) return;
+   logger.info("A version follows its connection to other tables", {
+      ...nameOf(now),
+      inputs,
+   });
+}
+
+/** The next turn of one that is loaded again and was to wait `wait` rounds. */
+const longer = (wait: number): Entry["again"] => {
+   const next = Math.min(wait * 2, LONGEST_WAIT);
+   return { wait: next, waitsFor: next };
+};
 
 const NOT_CAPTURED =
    "What its models read could not be read now. The server's log says why.";

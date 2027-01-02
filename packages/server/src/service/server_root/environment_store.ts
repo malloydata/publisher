@@ -83,7 +83,9 @@ import {
 import {
    type EnvironmentRecord as DbEnvironment,
    type ResourceRepository,
+   type TableMoves,
 } from "../../storage/DatabaseInterface";
+import { requestedTableMoves } from "../core/table_moves";
 import {
    isRemoteCatalogFailure,
    StorageConfig,
@@ -845,6 +847,14 @@ interface EnvironmentHooks {
       | null;
 }
 
+/** What an environment's row takes when it is written. */
+interface NewEnvironmentRow {
+   /** The id a new row takes (an existing row keeps its own). */
+   newRowId?: string;
+   /** Absent: a row that is there keeps its own, which the environment then takes. */
+   tableMoves?: TableMoves;
+}
+
 /** The hooks the store fires itself rather than handing to an Environment. */
 type StoreLevelHook = "packageDeleted" | "environmentDeleted";
 type EnvironmentLevelHook = Exclude<keyof EnvironmentHooks, StoreLevelHook>;
@@ -1429,6 +1439,7 @@ export class EnvironmentStore
                   : {}),
                // Only asserted when the file declares `syncs`; absent, the stored ones stay.
                syncs: environment.syncs,
+               tableMoves: environment.tableMoves ?? "refuse",
                packages: asVersions ? [] : environment.packages,
             },
             true,
@@ -1838,6 +1849,7 @@ export class EnvironmentStore
                      connections: environmentConfig.connections,
                      storageDestinations: environmentConfig.storageDestinations,
                      syncs: environmentConfig.syncs,
+                     tableMoves: environmentConfig.tableMoves ?? "refuse",
                      packages: environmentConfig.packages,
                   },
                   true,
@@ -1903,6 +1915,17 @@ export class EnvironmentStore
             })),
             destinations,
          );
+         // The file says it for an environment that it names, so that taking the
+         // key out of the file turns it off.
+         const tableMoves = environmentConfig
+            ? (requestedTableMoves(environmentConfig.tableMoves) ?? "refuse")
+            : dbEnvironment.tableMoves;
+         environmentInstance.metadata.tableMoves = tableMoves;
+         if (tableMoves !== dbEnvironment.tableMoves) {
+            await repository.updateEnvironment(dbEnvironment.id, {
+               tableMoves,
+            });
+         }
          // A fallback, not the set of record: see
          // markStorageDestinationsUnknown.
          if (!destinationsRead) {
@@ -3072,7 +3095,11 @@ export class EnvironmentStore
          throw new Error("Environment name is required but not found");
       }
       const repository = this.storageManager.getRepository();
-      const dbEnvironment = row ?? (await this.bindEnvironmentRow(environment));
+      const dbEnvironment =
+         row ??
+         (await this.bindEnvironmentRow(environment, {
+            tableMoves: environment.tableMoves(),
+         }));
 
       let listsFailed: unknown;
       try {
@@ -3159,13 +3186,12 @@ export class EnvironmentStore
     */
    private async bindEnvironmentRow(
       environment: Environment,
-      /** The id a new row takes (an existing row keeps its own). */
-      newRowId?: string,
+      of: NewEnvironmentRow,
    ): Promise<{ id: string }> {
       const dbEnvironment = await this.addEnvironmentMetadata(
          environment,
          this.storageManager.getRepository(),
-         newRowId,
+         of,
       );
       await this.bindVersionRegistry(
          environment,
@@ -3209,7 +3235,7 @@ export class EnvironmentStore
    private async addEnvironmentMetadata(
       environment: Environment,
       repository: ReturnType<typeof this.storageManager.getRepository>,
-      newRowId?: string,
+      { newRowId, tableMoves }: NewEnvironmentRow,
    ): Promise<{ id: string; name: string; created: boolean }> {
       const environmentName = environment.metadata?.name;
       if (!environmentName) {
@@ -3240,6 +3266,13 @@ export class EnvironmentStore
                description: environmentDescription,
             });
          }
+         const moves = tableMoves ?? existingEnvironment.tableMoves;
+         if (moves !== existingEnvironment.tableMoves) {
+            await repository.updateEnvironment(existingEnvironment.id, {
+               tableMoves: moves,
+            });
+         }
+         environment.metadata.tableMoves = moves;
          dbEnvironment = {
             id: existingEnvironment.id,
             name: environmentName,
@@ -3248,8 +3281,10 @@ export class EnvironmentStore
       } else {
          const created = await repository.createEnvironment({
             ...environmentData,
+            ...(tableMoves && { tableMoves }),
             ...(newRowId !== undefined ? { id: newRowId } : {}),
          });
+         environment.metadata.tableMoves = created.tableMoves;
          dbEnvironment = { id: created.id, name: created.name, created: true };
       }
 
@@ -3928,6 +3963,7 @@ export class EnvironmentStore
                     }
                   : {}),
                syncs: environmentConfig?.syncs,
+               tableMoves: environmentConfig?.tableMoves,
             },
             false,
             // The config's list (empty for an environment created over the
@@ -4058,6 +4094,7 @@ export class EnvironmentStore
          environmentKeyOf(environmentName),
       );
       // Before any disk work: a bad sync refuses the whole request.
+      const tableMoves = requestedTableMoves(environment.tableMoves);
       const planned = await this.planSyncs(environmentName, environment);
       environment = planned.environment;
       const syncPlan = planned.plan;
@@ -4247,7 +4284,10 @@ export class EnvironmentStore
               )?.id ?? crypto.randomUUID())
             : undefined;
          if (staged) await writeCreateRecord(staged, rowId!);
-         row = await this.bindEnvironmentRow(newEnvironment, rowId);
+         row = await this.bindEnvironmentRow(newEnvironment, {
+            newRowId: rowId,
+            tableMoves,
+         });
       } catch (error) {
          // Never served: release its connections and DuckDB handle.
          await newEnvironment.closeAllConnections().catch((closeError) =>
@@ -4329,6 +4369,7 @@ export class EnvironmentStore
          throw new FrozenConfigError();
       }
       validateEnvironmentAzureUrls(environment);
+      requestedTableMoves(environment.tableMoves);
       validateEnvironmentConnectionSqlFields(environment, { request: true });
       for (const _package of environment.packages || []) {
          assertSafePackageName(_package.name);
@@ -4510,6 +4551,7 @@ export class EnvironmentStore
                ...(change.readme !== undefined
                   ? { description: change.readme }
                   : {}),
+               ...(change.tableMoves ? { tableMoves: change.tableMoves } : {}),
                ...(change.connections
                   ? { connections: namedSettingsOf(change.connections) }
                   : {}),
