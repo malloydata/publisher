@@ -14,6 +14,17 @@ SPDX-License-Identifier: MIT
 
 If you skip 0.32, read the [0.32 guide](../../upgrading-to-0.32.md) first.
 
+**In this order:**
+
+1. On 0.32.x, run the [checks](#4-check-before-you-upgrade). Correct the models and each `publisher.json` that they
+   find, and publish them as new versions: a version that is published never changes.
+2. Raise the time that your platform allows for a start. The first start on 0.33.0 compiles every version that is not
+   archived, before the server is ready.
+3. Upgrade, and wait until `GET /health/readiness` answers 200.
+4. Build each `#(extract)` that reads another extract, in every version that you still serve. Its readers answer 409
+   until it is built.
+5. Read `loadErrors` and `inputFindings` on `GET /api/v0/status`. They name what no longer loads, and what is refused.
+
 The release notes on the [GitHub Release](https://github.com/malloydata/publisher/releases) carry
 the full note for each change. A row marked "(additive)" is not a breaking change.
 
@@ -36,6 +47,8 @@ the full note for each change. A row marked "(additive)" is not a breaking chang
 <!-- entries: operators -->
 
 ### Rolling back
+
+Go back to the newest 0.32.x release. Each 0.32.x opens the store that 0.33.0 used, if the store is in the server root. With `store.directory` set, move the store back first, as below. What else changes:
 
 <!-- rollback -->
 

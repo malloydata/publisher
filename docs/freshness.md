@@ -106,9 +106,10 @@ Three rules hold from 0.33.0:
   named query (`import { q } from "b.malloy"`), or a source that reaches the stored one through a join
   written in place (`join_one: j is s extend { … }`) or through a query in another file
   (`source: rows is s -> { … }`, extended in the file that is imported). Two queries get that 409
-  although stored tables could answer them, with the same cure: one whose own text writes a join over
-  an extension that the file imports by name, in a file without the stored source that it extends;
-  and one on `compose(s, t)`, in a file that reads only the table of `s`.
+  although stored tables could answer them, with the same cure: one whose own text writes a join in
+  place over an extension that the file imports by name (`join_one: j is x extend { … }`), in a file
+  without the stored source that it extends, where that one is itself made from another source with
+  `refuse`; and one on `compose(s, t)`, in a file that reads only the table of `s`.
 
   Two limits. A query that a good table cannot answer still runs live, as before and in any file: for
   example, one on a source that the query's own text declares (`source: mine is s extend { … }`, then `run: mine`),
