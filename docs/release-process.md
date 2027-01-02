@@ -1448,8 +1448,10 @@ or a watcher exists. When a step's inputs exist, the step starts.
 
 **Finished work starts the work it unblocks, and nobody has to ask for it**
 ([decision of 2027-01-01](process-decisions/accepted/2027-01-01-unblocked-work-starts-without-being-asked.md)).
-Each time something finishes (a build, a review, a merge, a test run, an answer from the maintainer), and
-before reporting it, the coordinator:
+The moments to do it are: something finishes (a build, a review, a merge, a test run, an answer from the maintainer);
+a release's final commit is set (the one its gates run on); a long wait begins, such as the full tests or a publish; and an agent has nothing left
+to do. At each of them, and before reporting, the coordinator goes through everything that waits, not only what the last
+report names, and:
 
 1. reads what depends on it: the "Depends on" cells of every open plan, the ledger's `dependsOn`, and the
    open follow-up issues;
@@ -1460,6 +1462,14 @@ before reporting it, the coordinator:
 3. names in its report what it started, and what each thing that could not start waits for. A public report or
    comment never names private security work, or says that something waits for it; that goes to the maintainer
    privately.
+
+**A wait holds one step, not the whole piece of work.** "After the release" is no reason by itself. Name the step that is
+held (the push, the merge, the publish, a decision) and what it waits for (in public, never private security work), and do now every step before it that its own rules
+and the limits below allow. What depends on the held step waits with it. So, once a release's final commit is set and while
+it is still being tested, a next patch that [the rules](#4-patch-releases) allow is prepared on that commit locally, tested
+and reviewed; its branch is still cut from `main` after the landing, and its reviews cover the new head. The next minor's
+brief is written, and once it has [the maintainer's go](#the-brief-and-the-simplification-review), its plan, and the drafts of
+its guide and pull request texts.
 
 A dependency is met when the code it needs has passed its independent review, and its security review on a
 [security path](#security-paths), merged or not: the next row is then built on that reviewed head. This includes the next

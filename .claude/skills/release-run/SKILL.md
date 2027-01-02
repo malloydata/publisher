@@ -51,7 +51,10 @@ Sonnet. Anything that needs code or design judgement goes to that tier, never to
    still needs an approval from the maintainer waits for it: an API, annotation, access or security-path row, a
    breaking change, or a design choice on the asked list. The plan merged on the maintainer's review is that approval for what the plan
    describes; the go on the brief is not. Merging still follows the merge rules. The rule
-   and its limits: [Throughput](../../../docs/release-process.md#throughput-keep-work-moving).
+   and its limits: [Throughput](../../../docs/release-process.md#throughput-keep-work-moving). Do the same, over everything
+   that waits, when the release's final commit is set and whenever a long wait begins: a wait holds one step (a push, a
+   merge, a publish, a decision) and what depends on it. Do now the work before it that needs no further approval and fits the
+   machine's limits; a merge or a publish keeps its own rules.
 7. **Stop or continue.** Continue with the next ready step. Stop when none is ready, when every lane
    is blocked, or at a cap. Before you stop, post the question digest if one is due, and name what each
    step that is not running waits for. Never name private security work in a public comment, or say that something
