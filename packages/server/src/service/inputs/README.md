@@ -140,6 +140,8 @@ The other outside imports below are ratchet entries in
 - [`judge.ts`](./judge.ts): `judge`, a pure function: an input's contract, the
   last observation of its table and its connection's settings in; bound,
   waiting or broken out. Called by `checker.ts` and `input_state.ts`.
+- [`kept_verdicts.ts`](./kept_verdicts.ts): the last verdict on each input, under
+  all that it was worked out from, so that a poll compares no columns again.
 - [`observations.ts`](./observations.ts): `InputObservations`, what checks found of
   each input, read from memory and kept over a restart. Read and written by
   `checker.ts`; `start/live_checks.ts` opens it.

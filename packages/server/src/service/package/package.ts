@@ -744,6 +744,8 @@ export function buildPackageSandbox(packagePath: string): DuckDBConnection {
    });
 }
 
+const isError = ({ severity }: LoadFinding): boolean => severity === "error";
+
 /** Whether `handle` is how a read of a table bound in `snapshot` names it. */
 const isBoundIn = (
    { bindings, entries }: Pick<Snapshot, "bindings" | "entries">,
@@ -3042,12 +3044,13 @@ export class Package implements LoadGatedPackage {
       ];
       const { permits } = this;
       if (permits) {
+         const ofChecks = this.findingsOfChecks(permits);
          return [
             // What the load said of an input holds until the checks say it.
             ...this.inputFindings.filter((f) => !isToldByChecks(f)),
-            ...this.findingsOfChecks(permits),
+            ...ofChecks,
             ...this.typeConflictFindings(permits.loadedAt),
-            ...this.nothingServedFinding(),
+            ...this.nothingServedFinding(ofChecks),
             ...bound,
          ];
       }
@@ -3136,17 +3139,18 @@ export class Package implements LoadGatedPackage {
     * `load-nothing-servable` of a held version, found when its last input was
     * refused, or its last model file.
     */
-   private nothingServedFinding(): LoadFinding[] {
+   private nothingServedFinding(
+      ofChecks: readonly LoadFinding[] = [],
+   ): LoadFinding[] {
       if (!this.held) return [];
       const found = [
-         ...Array.from(this.refusedInputs().values(), ({ at }) => at),
+         ...Array.from(this.refusedInputs(ofChecks).values(), ({ at }) => at),
          ...Array.from(
             this.refusedFiles.values(),
             ({ detectedAt }) => detectedAt,
          ),
       ].sort();
       if (found.length === 0 || !this.servesNothing()) return [];
-      const ofChecks = this.permits ? this.findingsOfChecks(this.permits) : [];
       return [
          finishFinding(
             nothingServable(),
@@ -3457,8 +3461,13 @@ export class Package implements LoadGatedPackage {
       return this.refusedInputs().size;
    }
 
-   /** Each input that refuses the sources reading it, by its key. */
-   private refusedInputs(): ReadonlyMap<string, InputVerdict> {
+   /**
+    * Each input that refuses the sources reading it, by its key. `ofChecks` are
+    * {@link findingsOfChecks} of now, where the caller has them already.
+    */
+   private refusedInputs(
+      ofChecks?: readonly LoadFinding[],
+   ): ReadonlyMap<string, InputVerdict> {
       const refused = new Map(
          [...(this.inputVerdicts ?? [])].filter(
             ([, { verdict }]) => verdict === "refused",
@@ -3466,7 +3475,10 @@ export class Package implements LoadGatedPackage {
       );
       const { permits } = this;
       const contract = this.getInputContract();
-      if (!permits?.hasBroken() || !contract) return refused;
+      if (!permits || !contract) return refused;
+      // Only an input with an error of its own is refused, so without one none is.
+      const isSound = ofChecks ? !ofChecks.some(isError) : !permits.hasBroken();
+      if (isSound) return refused;
       const broken = permits
          .withStanding(contract.inputs)
          .filter(
@@ -3475,8 +3487,8 @@ export class Package implements LoadGatedPackage {
                !refused.has(inputKey(connectionName, handle)),
          );
       if (broken.length === 0) return refused;
-      const errors = this.findingsOfChecks(permits).filter(
-         ({ severity }) => severity === "error",
+      const errors = (ofChecks ?? this.findingsOfChecks(permits)).filter(
+         isError,
       );
       for (const { connectionName, handle } of broken) {
          const findings = findingsOn(errors, { connectionName, handle });

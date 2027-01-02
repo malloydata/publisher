@@ -24,6 +24,7 @@ import {
    duckDBCallsInFlight,
    isDuckDBConnectionClosed,
 } from "../duckdb/duckdb_hard_close";
+import * as judging from "../inputs/judge";
 import { VersionPermits } from "../inputs/version_permits";
 import type { StartingEnvironment } from "../environment/environment";
 import { withModel } from "../package/load_package";
@@ -401,6 +402,46 @@ it("lists a column that is gone on /status, and names no table or source there",
    expect(server.environment.degradedForStatus()).toMatchObject([
       { package: "pkg", versionId: NAME.versionId, refusedInputs: 1 },
    ]);
+}, 60_000);
+
+it("compares no input's columns on a poll of /status, however many a version reads, until a check finds a change", async () => {
+   const { environment, warehouse } = server;
+   const tables = Array.from({ length: 12 }, (_, i) => `many_${i}`);
+   for (const table of tables) {
+      await warehouse.runSQL(`CREATE TABLE ${table} AS SELECT * FROM orders`);
+   }
+   await server.publish({
+      "orders.malloy": tables
+         .map((table) => `source: ${table} is warehouse.table('${table}')`)
+         .join("\n"),
+   });
+   const poll = () => ({
+      findings: environment.inputFindingsForStatus(),
+      degraded: environment.degradedForStatus(),
+      refused: environment.refusedInputCount(),
+   });
+   poll();
+   const judge = spyOn(judging, "judge");
+   const states = spyOn(VersionPermits.prototype, "findings");
+   try {
+      expect(poll()).toEqual({ findings: [], degraded: [], refused: 0 });
+      expect(judge).not.toHaveBeenCalled();
+      // One read of the version for its findings; the others only ask if one broke.
+      expect(states).toHaveBeenCalledTimes(1);
+
+      await warehouse.runSQL("ALTER TABLE many_3 RENAME region TO area");
+      await environment.checkVersionInputs("pkg", NAME.versionId);
+      judge.mockClear();
+      expect(poll()).toMatchObject({
+         findings: [{ findings: [{ code: "load-type-field-missing" }, {}] }],
+         degraded: [{ refused: [{ source: "many_3" }], refusedInputs: 1 }],
+         refused: 1,
+      });
+      expect(judge).not.toHaveBeenCalled();
+   } finally {
+      judge.mockRestore();
+      states.mockRestore();
+   }
 }, 60_000);
 
 it("lists on /status the sources that a changed column refuses, and no other", async () => {

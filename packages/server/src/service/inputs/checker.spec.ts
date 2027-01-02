@@ -7,6 +7,7 @@ import { logger } from "../../logger";
 import { HeldClock, settled } from "../../test_helpers/check_clock";
 import { InputChecker } from "./checker";
 import { duckdbFields } from "./duckdb_contract_types";
+import * as judging from "./judge";
 import { InputObservations } from "./observations";
 import type { InputName, Reading } from "./read_inputs";
 
@@ -1180,5 +1181,69 @@ describe("compiles nothing", () => {
       facts.dialect = "postgres";
       expect(await states(A)).toEqual(["broken"]);
       for (const spy of restore) expect(spy).not.toHaveBeenCalled();
+   });
+});
+
+describe("how inputs stand, asked at every poll", () => {
+   const many = Array.from({ length: 20 }, (_, i) => input(`t${i}`));
+   const standing = (...inputs: Input[]) =>
+      checker.states("e", inputs).map(({ verdict }) => verdict.state);
+   let judge: ReturnType<typeof spyOn<typeof judging, "judge">>;
+   beforeEach(async () => {
+      await query(...many);
+      judge = spyOn(judging, "judge");
+   });
+   afterEach(() => judge.mockRestore());
+
+   it("compares no columns again while nothing changed", () => {
+      standing(...many);
+      judge.mockClear();
+      for (let poll = 0; poll < 3; poll++) {
+         expect(standing(...many)).toEqual(many.map(() => "bound"));
+      }
+      expect(judge).not.toHaveBeenCalled();
+   });
+
+   it("tells of a change at once: of a table, a setting, a release or a contract", async () => {
+      const [one, other] = many;
+      expect(standing(one, other)).toEqual(["bound", "bound"]);
+      holds.t0 = [{ name: "id", nativeType: "VARCHAR" }];
+      clock.ms += MINUTE;
+      await checker.check("e", [one, other], clock.now());
+      expect(standing(one, other)).toEqual(["broken", "bound"]);
+
+      facts = { ...facts!, identity: { value: "two", lasting: true } };
+      expect(standing(one, other)).toEqual(["broken", "waiting"]);
+      facts = { ...facts, dialect: "postgres" };
+      expect(checker.states("e", [other])[0].verdict).toMatchObject({
+         finding: { kind: "dialect_changed" },
+      });
+      facts = {
+         ...facts,
+         identity: { value: "one", lasting: true },
+         dialect: "duckdb",
+      };
+      expect(standing(one, other)).toEqual(["broken", "bound"]);
+      facts = undefined;
+      expect(standing(other)).toEqual(["broken"]);
+   });
+
+   it("judges a contract that two releases captured by each one's rules", () => {
+      const [one] = many;
+      const older = { ...one, capturedBy: { publisher: "0.25.0" } };
+      standing(one, older as Input);
+      judge.mockClear();
+      standing(one, older as Input, one);
+      expect(judge).not.toHaveBeenCalled();
+      standing({ ...one, capturedBy: undefined });
+      expect(judge).toHaveBeenCalledTimes(1);
+   });
+
+   it("keeps two environments apart that share a contract", async () => {
+      holds.t0 = [{ name: "id", nativeType: "VARCHAR" }];
+      await checker.beforeQuery("other", [many[0]], loaded, runsSqlOn);
+      const inOther = () => checker.states("other", [many[0]])[0].verdict.state;
+      expect([inOther(), ...standing(many[0])]).toEqual(["broken", "bound"]);
+      expect([inOther(), ...standing(many[0])]).toEqual(["broken", "bound"]);
    });
 });
