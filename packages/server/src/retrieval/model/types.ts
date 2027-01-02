@@ -249,6 +249,14 @@ export interface ResultEntity {
 export interface SourceContextJoin {
    name: string;
    relationship: Relationship;
+   /**
+    * The source the join points at, and the model file it is listed under:
+    * its `source_info.resource_id`. Both absent when the package does not
+    * list the target, when it is hidden from the caller (response.ts), and
+    * when it has no name (a table, SQL, or a source extended in the join).
+    */
+   target_source?: string;
+   target_model_path?: string;
    doc?: string;
 }
 

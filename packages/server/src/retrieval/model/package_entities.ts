@@ -34,6 +34,11 @@ import {
 import { logger } from "../../logger";
 import { entityRowKey, KEY_SEPARATOR } from "../index/embedding_index";
 import { compareText } from "../../compare_text";
+import {
+   joinTargetsOf,
+   type JoinTarget,
+   type ListedSource,
+} from "./join_targets";
 import type {
    Entity,
    JoinReach,
@@ -636,6 +641,30 @@ function joinTargetSource(
    return parseSourceID(join.sourceID ?? join.referenceID);
 }
 
+/** What {@link joinTargetsOf} reads of one listed source. */
+function listedSourceOf(
+   modelDef: ModelDef,
+   key: string,
+   name: string,
+   modelPath: string,
+): ListedSource {
+   const compiled = findSourceDef(modelDef, name) as CompiledJoin | undefined;
+   const joins = new Map<string, string>();
+   for (const field of (compiled?.fields ?? []) as CompiledJoin[]) {
+      const id = field.join === undefined ? undefined : field.sourceID;
+      const alias = activeName(field as { name?: string; as?: string });
+      if (id && alias) joins.set(alias, id);
+   }
+   return {
+      key,
+      name,
+      modelPath,
+      modelUrl: modelDef.modelID,
+      id: compiled?.sourceID,
+      joins,
+   };
+}
+
 /**
  * The package-relative path of the model file a URL names: the longest model
  * path the URL ends with, at a directory boundary. Undefined when the URL is
@@ -885,6 +914,7 @@ function collectFrom(
    let givensUnknown = false;
    const sourceLines = new Map<string, string[]>();
    const joinLines = new Map<Entity, string[]>();
+   const listedSources: ListedSource[] = [];
    let n = 0;
    // Each listed source's top-level field names, package-wide, and every
    // deny-all source, both before the walk: a join can name a source from a
@@ -930,6 +960,11 @@ function collectFrom(
          sourceLines.set(governanceKey, linesOf(sourceInfo.annotations));
          if (droppedSources.has(governanceKey)) {
             continue;
+         }
+         if (modelDef) {
+            listedSources.push(
+               listedSourceOf(modelDef, governanceKey, sourceName, modelPath),
+            );
          }
          const declared = declaredTexts.get(sourceName)?.[0];
          const provenance = readFieldProvenance(modelDef, sourceName, declared);
@@ -1252,6 +1287,7 @@ function collectFrom(
       droppedSources,
       givensUnknown,
       topology,
+      joinTargets: joinTargetsOf(listedSources),
       aliasedAway: new Set(
          deduped
             .filter((e) => !kept.has(e))
@@ -1314,6 +1350,11 @@ interface CollectedModel {
    droppedSources: Set<string>;
    /** Joins each source reaches, keyed by sourceContextKey. */
    topology: Map<string, JoinReach[]>;
+   /**
+    * The listed source each join points at (join_targets.ts). For the response
+    * only: an entity's `joinTarget` is what the stored index is made from.
+    */
+   joinTargets: Map<string, Map<string, JoinTarget>>;
    /**
     * Fields folded into another spelling of the same column (see
     * collapseAliases), as modelPath, source, kind and name joined on
@@ -1558,7 +1599,7 @@ export function oneLineSummary(doc: string): string | undefined {
 function buildSourceContext(
    collected: CollectedModel,
 ): Map<string, SourceContextEntry> {
-   const { entities, governance } = collected;
+   const { entities, governance, joinTargets } = collected;
    const context = new Map<string, SourceContextEntry>();
    for (const e of entities) {
       if (e.kind !== "source") continue;
@@ -1582,13 +1623,19 @@ function buildSourceContext(
    for (const e of entities) {
       if (e.kind !== "join" || !e.relationship) continue;
       // Defensive: every join reaches us through its source.
-      const parent = e.source
-         ? context.get(sourceContextKey(e.modelPath, e.source))
-         : undefined;
+      const key = sourceContextKey(e.modelPath, e.source ?? "");
+      const parent = e.source ? context.get(key) : undefined;
       if (!parent) continue;
+      const target = joinTargets.get(key)?.get(e.name);
       parent.joins.push({
          name: e.name,
          relationship: e.relationship,
+         ...(target
+            ? {
+                 target_source: target.source,
+                 target_model_path: target.modelPath,
+              }
+            : {}),
          ...(e.doc ? { doc: truncateDoc(e.doc, JOIN_DOC_MAX_CHARS) } : {}),
       });
    }

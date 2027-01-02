@@ -38,6 +38,8 @@
               {
                 "name": "customer",
                 "relationship": "one",
+                "target_source": "customers",
+                "target_model_path": "clusters.malloy",
                 "doc": "The customer who placed the order."
               }
             ]
@@ -194,6 +196,8 @@
               {
                 "name": "customer",
                 "relationship": "one",
+                "target_source": "customers",
+                "target_model_path": "clusters.malloy",
                 "doc": "The customer who placed the order."
               }
             ]
@@ -359,6 +363,8 @@
               {
                 "name": "customer",
                 "relationship": "one",
+                "target_source": "customers",
+                "target_model_path": "clusters.malloy",
                 "doc": "The customer who placed the order."
               }
             ]

@@ -35,6 +35,8 @@
                   {
                     "name": "city_row",
                     "relationship": "one",
+                    "target_source": "cities",
+                    "target_model_path": "clusters.malloy",
                     "doc": "The city the customer is billed in."
                   }
                 ]
@@ -77,6 +79,8 @@
                   {
                     "name": "state_row",
                     "relationship": "one",
+                    "target_source": "states",
+                    "target_model_path": "clusters.malloy",
                     "doc": "The state the city is in."
                   }
                 ]
@@ -101,6 +105,8 @@
                   {
                     "name": "customer",
                     "relationship": "one",
+                    "target_source": "customers",
+                    "target_model_path": "clusters.malloy",
                     "doc": "The customer who placed the order."
                   }
                 ]
@@ -143,6 +149,8 @@
                   {
                     "name": "customer",
                     "relationship": "one",
+                    "target_source": "customers",
+                    "target_model_path": "clusters.malloy",
                     "doc": "The customer who placed the order."
                   }
                 ]
@@ -167,6 +175,8 @@
                   {
                     "name": "customer",
                     "relationship": "one",
+                    "target_source": "customers",
+                    "target_model_path": "clusters.malloy",
                     "doc": "The customer who placed the order."
                   }
                 ]
@@ -408,6 +418,8 @@
                   {
                     "name": "customer",
                     "relationship": "one",
+                    "target_source": "customers",
+                    "target_model_path": "clusters.malloy",
                     "doc": "The customer who placed the order."
                   }
                 ]
@@ -542,6 +554,8 @@
                   {
                     "name": "customer",
                     "relationship": "one",
+                    "target_source": "customers",
+                    "target_model_path": "clusters.malloy",
                     "doc": "The customer who placed the order."
                   }
                 ]
@@ -712,6 +726,8 @@
                   {
                     "name": "customer",
                     "relationship": "one",
+                    "target_source": "customers",
+                    "target_model_path": "clusters.malloy",
                     "doc": "The customer who placed the order."
                   }
                 ]
@@ -846,6 +862,8 @@
                   {
                     "name": "city_row",
                     "relationship": "one",
+                    "target_source": "cities",
+                    "target_model_path": "clusters.malloy",
                     "doc": "The city the customer is billed in."
                   }
                 ]
@@ -888,6 +906,8 @@
                   {
                     "name": "state_row",
                     "relationship": "one",
+                    "target_source": "states",
+                    "target_model_path": "clusters.malloy",
                     "doc": "The state the city is in."
                   }
                 ]
