@@ -380,7 +380,7 @@ extract's query reads as that query does not give it live, the whole extract is 
 origin, as an extract over no stored table is:
 
 - a number of an `inline=` join that the table does not give back exactly (a `bigint`, a `numeric`
-  with decimals, a `real`, or a number of a domain,
+  with decimals or of more than 15 digits, a `real`, or a number of a domain,
   [docs/materialization.md](materialization.md)), in an output, an aggregate or a filter;
 - a stored field that reads a name which an extension declares again;
 - a sum or an average, once per row of a join, of a stored field that reads that join
