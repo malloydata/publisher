@@ -15,6 +15,10 @@ A PR's title sets how it releases. Write a conventional title (`fix(server): …
 
 Every agent runs on the model its kind of work names: Sonnet for mechanical work, Opus for code and code review, Fable for design review. The one table, and the rule that a review on a lower tier is rerun, is [Models in docs/release-process.md](docs/release-process.md#models).
 
+## Start the next work yourself
+
+When a piece of work finishes, the agent that coordinates the maintainer's work starts what it unblocks, without waiting to be asked. Read the dependencies (the "Depends on" cells of the release plans, the release ledger, the open follow-up issues), start everything in an agreed scope that is now ready, and report what you started and what the rest waits for. An agent working on one task for another agent does not start more work: it names what its task unblocks in its report. Merging, publishing and everything on [the asked list](docs/release-process.md#what-the-agent-decides-and-what-it-asks) still need what they needed before. The rule and its limits are in [Throughput](docs/release-process.md#throughput-keep-work-moving).
+
 ## CodeRabbit
 
 CodeRabbit comments on a PR into `main` when it has capacity, and what it says is advisory. It is not a review this repository waits for and not a merge condition: the independent review, and the maintainer's approval where one is required, are the gates ([decision of 2026-12-22](docs/process-decisions/decisions/2026-12-22-coderabbit-is-advisory-nobody-waits.md)).

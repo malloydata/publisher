@@ -29,7 +29,7 @@ Sonnet. Anything that needs code or design judgement goes to that tier, never to
 
 1. **Read the ledger.** Fetch `release-state/<minor>` and read `ledger.json` and `SUMMARY.md`.
    Read the plan's Decisions and Autonomy parts.
-2. **Pick a step.** Take the first step whose dependencies are `done` and whose status is `pending`,
+2. **Pick a step.** Take the first step whose dependencies are `done` (step 6 has the one exception) and whose status is `pending`,
    or `claimed` with an expired lease. A `blocked` step waits for its answer. A PR row's step
    (`pr-<order>`) is claimed only while
    `node scripts/release/plan-check.mjs docs/plans/<minor>-plan.md --row <order>` exits 0 (ready to
@@ -43,8 +43,19 @@ Sonnet. Anything that needs code or design judgement goes to that tier, never to
 5. **Record it.** Set `done`, `blocked` or `failed`. Record outputs (SHAs, run ids, tags, deploy ids)
    and evidence (links to CI runs, reviews, health readouts). Push it as
    [Every ledger write](#every-ledger-write) says.
-6. **Stop or continue.** Continue with the next ready step. Stop when none is ready, when every lane
-   is blocked, or at a cap. Before you stop, post the question digest if one is due.
+6. **Start what this step unblocked.** Before you report, find every step and plan row that depends on the one
+   you just finished, in this release and in the next one whose brief is approved. Start each that is now
+   ready, without being asked, through steps 2 and 3. Code that passed its review (and its security review on a
+   security path) is enough to build on, merged or not. The ledger refuses a claim on such a row, so leave it `pending`
+   and say on its tracking issue (the plan PR when it has none) who started it and on which head. A row that
+   still needs an approval from the maintainer waits for it: an API, annotation, access or security-path row, a
+   breaking change, or a design choice on the asked list. The plan merged on the maintainer's review is that approval for what the plan
+   describes; the go on the brief is not. Merging still follows the merge rules. The rule
+   and its limits: [Throughput](../../../docs/release-process.md#throughput-keep-work-moving).
+7. **Stop or continue.** Continue with the next ready step. Stop when none is ready, when every lane
+   is blocked, or at a cap. Before you stop, post the question digest if one is due, and name what each
+   step that is not running waits for. Never name private security work in a public comment, or say that something
+   waits for it: tell the maintainer privately.
 
 ## Every ledger write
 
