@@ -1,0 +1,330 @@
+{
+  "release": "0.32.6",
+  "previous": "0.32.5",
+  "plan": "This ledger (patch plan). Six fixes on release/0.32.6, landed by #3564; #3462, tests only, went into main before it and is in the tag too. Four of the changes are breaking, each narrow and approved by name on #3564. #3573 and #3574 were known and went to 0.32.7. Written after the release, from the pull requests, the runs, the GitHub release and the announcement: no ledger was kept while the patch was made, so no step here was claimed. The spent counts were not kept and read 0.",
+  "patchGates": "patch-gate.mjs v0.32.5 v0.32.6: PASS with notices, run again on the two tags on 2027-01-02.",
+  "caps": {
+    "fixes": 6
+  },
+  "spent": {
+    "linuxMinutes": 0,
+    "crossPlatformMinutes": 0,
+    "toolCalls": 0
+  },
+  "steps": [
+    {
+      "id": "cut",
+      "dependsOn": [
+        "0.32.5/release"
+      ],
+      "inputs": {
+        "branch": "release/0.32.6"
+      },
+      "doneCheck": "release/0.32.6 is cut from main at the landing of 0.32.5",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "branch": "release/0.32.6",
+        "commit": "1fa29bbedcd42eea89d42642d0799ba408b15c87"
+      },
+      "evidence": [
+        "release/0.32.6 was cut from main after the landing of 0.32.5"
+      ]
+    },
+    {
+      "id": "fix-access-terms",
+      "dependsOn": [
+        "cut"
+      ],
+      "inputs": {
+        "pr": 3564,
+        "title": "Under an access rule, stored tables answer only a query whose conditions compare unchanged columns of real tables"
+      },
+      "doneCheck": "a regression test; an independent review passed at the final head; patch changeset; on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3564,
+        "head": "7286f4b3c96216b6dbb17f2d0de844ba3d8036f2",
+        "mergeCommit": "306965eaecee34e6422dc80beae47d65c5d0198b"
+      },
+      "evidence": [
+        "red first: 7 tests fail with the check taken out (#3564)",
+        "independent review pass at the head (comment 8267074925 on #3564)"
+      ],
+      "regressionTest": "src/service/materialization/run/access_terms_over_time.spec.ts, and three specs in tests/component/r4",
+      "rolloutCheck": "query a stored source under an access rule whose condition computes a value, and see it answered live with the reason in its path"
+    },
+    {
+      "id": "fix-duckdb-collate",
+      "dependsOn": [
+        "cut"
+      ],
+      "inputs": {
+        "pr": 3564,
+        "title": "More queries over a DuckDB database that uses COLLATE read live data"
+      },
+      "doneCheck": "a regression test; an independent review passed at the final head; patch changeset; on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3564,
+        "head": "7286f4b3c96216b6dbb17f2d0de844ba3d8036f2",
+        "mergeCommit": "306965eaecee34e6422dc80beae47d65c5d0198b"
+      },
+      "evidence": [
+        "red first: 10 tests fail with the check taken out (#3564)",
+        "independent review pass at the head (comment 8267074925 on #3564)"
+      ],
+      "regressionTest": "tests/component/duckdb_recollated_source.component.spec.ts",
+      "rolloutCheck": "compare text over a stored table of a DuckDB database with a COLLATE, and see it answered live"
+    },
+    {
+      "id": "fix-databricks-ca",
+      "dependsOn": [
+        "cut"
+      ],
+      "inputs": {
+        "pr": 3564,
+        "title": "A Databricks connection needs NODE_EXTRA_CA_CERTS for a private certificate authority"
+      },
+      "doneCheck": "a regression test; an independent review passed at the final head; patch changeset; on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3564,
+        "head": "7286f4b3c96216b6dbb17f2d0de844ba3d8036f2",
+        "mergeCommit": "306965eaecee34e6422dc80beae47d65c5d0198b"
+      },
+      "evidence": [
+        "red first: 1 test fails with the check taken out (#3564)",
+        "independent review pass at the head (comment 8267074925 on #3564)"
+      ],
+      "regressionTest": "src/service/connections/databricks_driver.spec.ts",
+      "rolloutCheck": "connect to a real Databricks workspace; none was asked here"
+    },
+    {
+      "id": "fix-loopback-host",
+      "dependsOn": [
+        "cut"
+      ],
+      "inputs": {
+        "pr": 3564,
+        "title": "A listener bound to loopback answers only a loopback or IP-address Host"
+      },
+      "doneCheck": "a regression test; an independent review passed at the final head; patch changeset; on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3564,
+        "head": "7286f4b3c96216b6dbb17f2d0de844ba3d8036f2",
+        "mergeCommit": "306965eaecee34e6422dc80beae47d65c5d0198b"
+      },
+      "evidence": [
+        "red first: 47 tests fail with the check taken out (#3564)",
+        "independent review pass at the head (comment 8267074925 on #3564)"
+      ],
+      "regressionTest": "src/routes/loopback_host_guard.spec.ts",
+      "rolloutCheck": "send another Host to a listener on 127.0.0.1 and get 403 HOST_NOT_ALLOWED; health checks of the deployment still answer"
+    },
+    {
+      "id": "fix-committed-run",
+      "dependsOn": [
+        "cut"
+      ],
+      "inputs": {
+        "pr": 3564,
+        "title": "A build that reached its commit no longer drops its own tables"
+      },
+      "doneCheck": "a regression test; an independent review passed at the final head; patch changeset; on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3564,
+        "head": "7286f4b3c96216b6dbb17f2d0de844ba3d8036f2",
+        "mergeCommit": "306965eaecee34e6422dc80beae47d65c5d0198b"
+      },
+      "evidence": [
+        "red first: 3 tests fail with the check taken out (#3564)",
+        "independent review pass at the head (comment 8267074925 on #3564)"
+      ],
+      "regressionTest": "src/service/materialization/run/run_characterization.spec.ts",
+      "rolloutCheck": "stop a run after its commit, and see its tables still there"
+    },
+    {
+      "id": "fix-changed-dialect",
+      "dependsOn": [
+        "cut"
+      ],
+      "inputs": {
+        "pr": 3564,
+        "title": "A connection that became another kind of database is refused until the package is published or loaded again"
+      },
+      "doneCheck": "a regression test; an independent review passed at the final head; patch changeset; on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3564,
+        "head": "7286f4b3c96216b6dbb17f2d0de844ba3d8036f2",
+        "mergeCommit": "306965eaecee34e6422dc80beae47d65c5d0198b"
+      },
+      "evidence": [
+        "red first: 3 tests fail for a published version and 6 for a package with no version (#3564)",
+        "independent review pass at the head (comment 8267074925 on #3564)"
+      ],
+      "regressionTest": "tests/integration/inputs/changed_dialect_refusal.integration.spec.ts and src/service/start/held_changed_dialect.spec.ts",
+      "rolloutCheck": "change a connection to another kind of database under a published version, and get 409 SOURCE_REFUSED"
+    },
+    {
+      "id": "branch-green",
+      "dependsOn": [
+        "fix-access-terms",
+        "fix-duckdb-collate",
+        "fix-databricks-ca",
+        "fix-loopback-host",
+        "fix-committed-run",
+        "fix-changed-dialect"
+      ],
+      "inputs": {},
+      "doneCheck": "the GitHub build, the integration tests, Windows, the upgrade and the main-thread checks pass on the head that lands; no Mac holds it",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "commit": "7286f4b3c96216b6dbb17f2d0de844ba3d8036f2"
+      },
+      "evidence": [
+        "the full GitHub build, the Postgres suites, the Windows shards, the upgrade test and the main-thread check passed on the head; the conformance and crash-recovery specs passed on BigQuery and Snowflake in run 53037282752"
+      ]
+    },
+    {
+      "id": "landing",
+      "dependsOn": [
+        "branch-green"
+      ],
+      "inputs": {},
+      "doneCheck": "the review marker is at the head; the maintainer approved; on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3564,
+        "mergeCommit": "306965eaecee34e6422dc80beae47d65c5d0198b"
+      },
+      "evidence": [
+        "squash-merged 2026-12-31T22:34:32Z; the maintainer's approval is comment 8267075261 on #3564"
+      ]
+    },
+    {
+      "id": "gates-on-main",
+      "dependsOn": [
+        "landing"
+      ],
+      "inputs": {},
+      "doneCheck": "the Windows, upgrade and main-thread gates pass on the landing commit, or on the head with the same tree where the release started without the marks",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "commit": "306965eaecee34e6422dc80beae47d65c5d0198b"
+      },
+      "evidence": [
+        "No mark was made on the landing commit: the release started with skip_gates, and its GitHub release says so. The Windows shards, the upgrade test and the main-thread check passed in the push runs on the head 7286f4b3c9, as the approval and the announcement say. No release-gates run was found for this release, and the checks were not run again after the merge"
+      ]
+    },
+    {
+      "id": "announce",
+      "dependsOn": [
+        "gates-on-main"
+      ],
+      "inputs": {
+        "issue": 2227
+      },
+      "doneCheck": "a comment on #2227 names the commit",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": [
+        "announced on #2227 (comment 8267083996)"
+      ]
+    },
+    {
+      "id": "release",
+      "dependsOn": [
+        "announce"
+      ],
+      "inputs": {},
+      "doneCheck": "the maintainer's yes to publish; 0.32.6 on npm and Docker; hold-release set again",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "commit": "306965eaecee34e6422dc80beae47d65c5d0198b"
+      },
+      "evidence": [
+        "release run 53049331916 succeeded; tag v0.32.6 on 306965eaecee34e6422dc80beae47d65c5d0198b; GitHub release published 2026-12-31T22:43:02Z"
+      ]
+    },
+    {
+      "id": "confirm",
+      "dependsOn": [
+        "release"
+      ],
+      "inputs": {},
+      "doneCheck": "0.32.6 is on npm and Docker, the hold is back on, and the Mac results are written here",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": [
+        "npm @malloy-publisher/server and sdk at 0.32.6; Docker ms2data/malloy-publisher 0.32.6; hold-release back on #2227 at 2026-12-31T22:45:17Z",
+        "the Mac tests were not run on the head or on the landing commit"
+      ]
+    },
+    {
+      "id": "rollout-checks",
+      "dependsOn": [
+        "confirm"
+      ],
+      "inputs": {},
+      "doneCheck": "each fix's rollout check passed downstream",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": [
+        "No result is recorded in this repository. Whoever promotes the release downstream records it here."
+      ]
+    }
+  ],
+  "routedOut": [],
+  "namedExceptions": [],
+  "waivers": [
+    {
+      "rule": "the two-hour hold window after the announcement",
+      "why": "The maintainer's approval lifted the two-hour hold of #2227 early; the announcement says so",
+      "approvedBy": "kylenesbit",
+      "date": "2026-12-31"
+    },
+    {
+      "rule": "at most five user-visible fixes in a patch",
+      "why": "The sixth fix was approved by name (comment 8267075261 on #3564)",
+      "approvedBy": "kylenesbit",
+      "date": "2026-12-31"
+    },
+    {
+      "rule": "the gate marks on the landing commit before a release",
+      "why": "Approved without the Mac tests and without running the tests again after the merge (comment 8267075261 on #3564)",
+      "approvedBy": "kylenesbit",
+      "date": "2026-12-31"
+    }
+  ]
+}
