@@ -19,7 +19,18 @@ let root: string;
 beforeAll(() => {
    root = fs.mkdtempSync(path.join(os.tmpdir(), "listing-on-worker-"));
 });
-afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+afterAll(() => {
+   try {
+      // The link goes first, so that nothing is ever deleted through it.
+      const linked = path.join(root, "node_modules");
+      if (fs.lstatSync(linked, { throwIfNoEntry: false }))
+         fs.unlinkSync(linked);
+      fs.rmSync(root, { recursive: true, force: true });
+   } catch (error) {
+      // Windows can refuse to remove the folder: leave it.
+      if (process.platform !== "win32") throw error;
+   }
+});
 
 describe("listing a version on a load worker", () => {
    it("goes on with the next listing after one is stopped", async () => {
