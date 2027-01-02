@@ -5,9 +5,9 @@ SPDX-License-Identifier: MIT
 
 # Security hardening by construction
 
-> **Status: proposed, for 0.35.0 and 0.36.0. Not built.** Sections 7 (but for G1), 8 and 9 are 0.36.0's. G1 (section 7) and C3 (section 10) ship from `main` when ready, in 0.35.0 at the latest. [The 0.35.0 brief](../plans/0.35.0-brief.md) lists the rows. Nothing here
-> is decided until that brief is approved, and the 0.36.0 parts (those sections, and their lines in sections 12 to 14) are
-> decided by 0.36.0's own brief. Every new name is in [section 14](#14-names-to-approve) for the maintainer to
+> **Status: proposed, for 0.34.0 and 0.35.0. Not built.** Sections 7 (but for G1), 8 and 9 are 0.35.0's. G1 (section 7) and C3 (section 10) ship from `main` when ready, in 0.34.0 at the latest. [The 0.34.0 brief](../plans/0.34.0-brief.md) lists the rows. Nothing here
+> is decided until that brief is approved, and the 0.35.0 parts (those sections, and their lines in sections 12 to 14) are
+> decided by 0.35.0's own brief. Every new name is in [section 14](#14-names-to-approve) for the maintainer to
 > approve.
 
 Publisher is a microservice behind the gateway that authenticates its users
@@ -125,8 +125,8 @@ other text. So Publisher asks Malloy for the SQL and runs it itself. A spike sho
 
 - The executor compiles the query the governor passed with Malloy, builds a `CompiledStatement` from the prepared
   result, runs it through `Database`, and has Malloy wrap the rows in its `Result` (`Malloy.run` with the prepared
-  result and a connection, made in `service/sql/`, that runs that one statement once through `Database`). The executor is given the connection lookup. In 0.35.0 its input is what the governor returns today; G2, in
-  0.36.0, narrows it to a `GovernedQuery` ([section 7](#7-one-governed-query)).
+  result and a connection, made in `service/sql/`, that runs that one statement once through `Database`). The executor is given the connection lookup. In 0.34.0 its input is what the governor returns today; G2, in
+  0.35.0, narrows it to a `GovernedQuery` ([section 7](#7-one-governed-query)).
 - **A compiled statement is one statement.** The pinned Malloy (0.0.442) never calls the code that puts a statement
   before a query, in any dialect, so there is nothing to split off, and rule 1 of [admission](#on-duckdb) refuses a compiled text that holds more than one.
 - **One site runs a caller's compiled query:** `service/query/query_execution.ts`, which `sql_generation_sites.spec.ts`
@@ -138,8 +138,8 @@ other text. So Publisher asks Malloy for the SQL and runs it itself. A spike sho
 - **On DuckDB a `CompiledStatement` is parsed too,** as every statement on a locked instance is today. The parse holds
   it to the allowed kinds, the `malloy` part of the list with the functions its admitted author SQL uses, and the tables
   the query's model declares. Whether this parse needs a memory, or
-  can be dropped, is decided on measured figures ([section 6](#6-answers-and-state)), never assumed. In 0.35.0 `reached` is
-  filled from the load's record of the model's admitted author SQL; from 0.36.0 it comes from the `GovernedQuery`.
+  can be dropped, is decided on measured figures ([section 6](#6-answers-and-state)), never assumed. In 0.34.0 `reached` is
+  filled from the load's record of the model's admitted author SQL; from 0.35.0 it comes from the `GovernedQuery`.
 
 **What goes:** the four route copies, `installDuckDBStatementLockdown`, the dialect patch in
 `service/core/native_type_names.ts` (its check moves into the compile that makes a `CompiledStatement`),
@@ -230,11 +230,13 @@ it leaves to the credential.
 
 ### The 0.34.0 warning
 
-S4 breaks author SQL that uses a function or a form outside the list. 0.34.0 runs the new admission beside the old at
-load, refuses nothing, and warns for each statement S4 would refuse (`sql-not-allowed`), counted in
-`publisher_deprecated_usage_total`, with an entry in [the deprecation register](../deprecations.md). The first list is
-approved before that row, and the counts decide what it must still cover. The connection field `allowedFunctions` ships
-with the warning and is read only by it, so an operator can clear a warning by listing a function before the upgrade.
+S4 breaks author SQL that uses a function or a form outside the list, so it ships over two releases. 0.34.0 builds the
+new admission beside the old one and runs both at load: the old one decides, and the new one refuses nothing and warns
+for each statement it would refuse (`sql-not-allowed`), counted in `publisher_deprecated_usage_total`, with an entry in
+[the deprecation register](../deprecations.md). 0.35.0 starts to refuse. The first list is approved before the warning's
+row, and the counts decide what it must still cover. The connection field `allowedFunctions` ships with the warning, in
+0.34.0, and is read only by it there, so an operator can clear a warning by listing a function before the upgrade to
+0.35.0.
 
 ## 5. Publisher's own SQL
 
@@ -249,7 +251,7 @@ own`ATTACH ${lit(path)} AS ${ident(name)} (TYPE ${keyword(type)}, READ_ONLY)`;
 - Quoting is per dialect and lives in `service/core/quoting.ts`. The other helpers and the inline escapes move there or
   go.
 - A secret enters through `lit()` from a field marked as one, and the built statement is marked so that its text is
-  never logged. From 0.36.0 it enters as a `Secret` ([section 9](#9-connection-fields-and-secrets)).
+  never logged. From 0.35.0 it enters as a `Secret` ([section 9](#9-connection-fields-and-secrets)).
 
 `escapeSQL` is deleted when its last caller has moved.
 
@@ -298,8 +300,8 @@ _unknown_, and unknown answers live, or refuses under `freshness.fallback="refus
 one record type.
 
 **A table built before its facts were recorded keeps today's rules until its next build.** An entry with no facts at all
-is judged by the checks of 0.35.x, so an upgrade moves no query to the warehouse and refuses no source. Those checks are
-deleted in a release after 0.36.0, which 0.36.0's brief names; a table without facts is unknown from then on.
+is judged by the checks of 0.34.x, so an upgrade moves no query to the warehouse and refuses no source. Those checks are
+deleted in a release after 0.35.0, which 0.35.0's brief names; a table without facts is unknown from then on.
 
 - **A property of the build that no query can match is not a fact.** A source that reads the clock, or whose result
   depends on a session setting, is decided when the build is planned, as today.
@@ -307,7 +309,7 @@ deleted in a release after 0.36.0, which 0.36.0's brief names; a table without f
   the downstream consumer before the row ([consumer-contract.md](../consumer-contract.md)).
 - **The address does not move.** G5 makes the address by one function from one record type and changes no value: a spec
   pins the address of each kind of stored table before the move. A value that had to move would be a scheme bump under [hashing.md](hashing.md), which
-  0.36.0 does not make.
+  0.35.0 does not make.
 
 **Waits on Malloy:** an extension's base, a stage's zone and a parameter's resolution are read today from model text or by
 following the compiler. They move to the compiled model when Malloy records them (G6). Until then the text readers stay,
@@ -363,15 +365,15 @@ to it, and a lint rule refuses a new one.
   connection's run methods outside `service/sql/`; direct use of a database driver; `escapeSQL`; SQL keywords in template
   strings outside the builder. The row that ends a form lowers its count, and S7 asserts zero for the door. G1 and C3
   each add the count they end, with the spec if it does not exist yet (context values that grant a privilege;
-  hand-written path checks). C2 adds `redactSecrets` outside the listed exits in 0.36.0.
+  hand-written path checks). C2 adds `redactSecrets` outside the listed exits in 0.35.0.
 - **The function catalog spec,** part of S4. `duckdb_function_catalog.spec.ts` places every function of the shipped DuckDB and its extensions
   ([section 4](#4-admission)).
-- **Security paths.** `service/sql/`, with the builder, is added to `scripts/release/security-paths.mjs` in 0.35.0, and
-  `service/connections/fields.ts` in 0.36.0.
+- **Security paths.** `service/sql/`, with the builder, is added to `scripts/release/security-paths.mjs` in 0.34.0, and
+  `service/connections/fields.ts` in 0.35.0.
 
 ## 13. How it is built and rolled out
 
-- **Beside, then switch, then delete.** Each replacement (the door and admission in 0.35.0; the field schema and the governed query in 0.36.0) is
+- **Beside, then switch, then delete.** Each replacement (the door in 0.34.0; the admission of author SQL, beside the old one in 0.34.0 and switched in 0.35.0; the field schema and the governed query in 0.35.0) is
   built beside the code it replaces, in steps of at most about 5,000 changed lines. A step that turns it on is small and
   alone. A step that deletes the old code is another. The internal switch never ships.
 - **Both run in tests first.** While both exist, a spec runs the old check and the new on the same corpus (every SQL text
@@ -379,26 +381,31 @@ to it, and a lint rule refuses a new one.
   fails the spec, and a text the old one admits and the new one refuses is listed, since each is a breaking change to
   decide.
 - **Speed first.** The main-thread check and a short load test run on the first step with the door on, before review.
-- **Warn, then refuse.** 0.34.0 warns for what S4 will refuse.
-- **Rollback.** 0.35.0 rolls back to 0.34.x, with no store migration. 0.36.0 rolls back to 0.35.x: G4 adds facts to the
-  build record and the manifest entry, which 0.35.x ignores.
+- **Warn, then refuse.** 0.34.0 warns for the author SQL that S4 will refuse, and refuses none of it. 0.35.0 refuses it.
+- **Rollback.** 0.34.0 rolls back to 0.33.x. The hardening rows bring no store migration of their own. 0.34.0 also drops
+  the copies that 0.33.0 no longer uses (#2852), which a rollback to 0.33.x is designed to survive. 0.33.0's specs cover
+  a store without the old contract column and a run without the copies; the rollback itself, from a store that 0.34.0
+  wrote, is still to be tested. 0.33.x reads a run's fields from their own columns and a contract from `contract_file` alone. 0.35.0 rolls back to
+  0.34.x: a package whose author SQL 0.35.0 refuses loads there again, with the warning, and G4 adds facts to the build
+  record and the manifest entry, which 0.34.x ignores.
 
 ## 14. Names to approve
 
-None of these is approved. The Release column says when each is needed: `sql-not-allowed` and `allowedFunctions` before 0.34.0's plan, the
-0.35.0 names in that plan's API review, and `facts` with 0.36.0's brief.
+None of these is approved. The Release column says when each is needed: the 0.34.0 names in that release's
+API review, `sql-not-allowed` and `allowedFunctions` among them, and the 0.35.0 names with 0.35.0's brief. Where a name
+follows the refusal of author SQL, its release is open.
 
-| Name                               | Kind                                  | Meaning                                                                                                 | Release                     |
-| ---------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------- |
-| `allowedFunctions`                 | connection field (DuckDB)             | function names this connection allows beyond the server's list                                          | 0.34.0, read by the warning |
-| `rawSql`                           | connection field                      | `"on"` (the default) or `"off"`: whether the raw SQL routes serve it                                    | 0.35.0                      |
-| `sql-not-allowed`                  | load error and warning code           | a statement uses a function or a form that is not allowed                                               | 0.34.0, as the warning      |
-| `SQL_NOT_ADMITTED`                 | error reason, 400                     | raw SQL that admission refused                                                                          | 0.35.0                      |
-| `WORK_BUDGET_EXCEEDED`             | error reason, 400                     | the request's checks cost more than its budget                                                          | 0.35.0                      |
-| `request.workBudget.*`             | settings                              | the budget's three limits; `packageLoad.workBudget.*` for a load                                        | 0.35.0                      |
-| `allowedHosts`, `mcp.allowedHosts` | settings                              | names the main API and MCP answer to, beside loopback names and IP addresses; `"*"` turns the check off | 0.35.0                      |
-| `allowedOrigins`                   | setting                               | origins the main API accepts, for a Console served from another origin                                  | 0.35.0                      |
-| `facts`                            | build record and manifest entry field | the facts of [section 8](#8-stored-answers)                                                             | 0.36.0                      |
+| Name                               | Kind                                  | Meaning                                                                                                 | Release                                         |
+| ---------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `allowedFunctions`                 | connection field (DuckDB)             | function names this connection allows beyond the server's list                                          | 0.34.0, read by the warning                     |
+| `rawSql`                           | connection field                      | `"on"` (the default) or `"off"`: whether the raw SQL routes serve it                                    | 0.34.0                                          |
+| `sql-not-allowed`                  | load error and warning code           | a statement uses a function or a form that is not allowed                                               | 0.34.0 as the warning, 0.35.0 as the load error |
+| `SQL_NOT_ADMITTED`                 | error reason, 400                     | raw SQL that admission refused                                                                          | open: 0.34.0 or 0.35.0                          |
+| `WORK_BUDGET_EXCEEDED`             | error reason, 400                     | the request's checks cost more than its budget                                                          | open: 0.34.0 or 0.35.0                          |
+| `request.workBudget.*`             | settings                              | the budget's three limits; `packageLoad.workBudget.*` for a load                                        | open: 0.34.0 or 0.35.0                          |
+| `allowedHosts`, `mcp.allowedHosts` | settings                              | names the main API and MCP answer to, beside loopback names and IP addresses; `"*"` turns the check off | 0.34.0                                          |
+| `allowedOrigins`                   | setting                               | origins the main API accepts, for a Console served from another origin                                  | 0.34.0                                          |
+| `facts`                            | build record and manifest entry field | the facts of [section 8](#8-stored-answers)                                                             | 0.35.0                                          |
 
 The 503 of a check that could not tell keeps today's status and message; whether it gains a reason value is for the
 plan's API review.

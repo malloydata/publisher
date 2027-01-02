@@ -460,7 +460,9 @@ export async function collectCheckReport(
       const environment = store.peekEnvironment(name);
       if (!environment) continue;
       packages += environment.getServingPackageCount();
-      for (const pkg of await environment.listPackages()) {
+      for (const pkg of await environment.listPackages({
+         accessRuleWarnings: true,
+      })) {
          if ((pkg.warnings ?? []).length === 0) continue;
          const packageDir =
             pkg.name === undefined

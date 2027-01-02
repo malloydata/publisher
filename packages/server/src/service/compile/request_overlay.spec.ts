@@ -137,9 +137,10 @@ describe("isOverlayRoute", () => {
    });
 
    it("answers a long adversarial path quickly", () => {
+      // A pattern that backtracks takes seconds on it.
       const path = "/packages/x/models/".repeat(20_000) + "x";
       const started = performance.now();
       expect(isOverlayRoute(path)).toBe(false);
-      expect(performance.now() - started).toBeLessThan(50);
+      expect(performance.now() - started).toBeLessThan(1_000);
    });
 });

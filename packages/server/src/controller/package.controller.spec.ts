@@ -82,6 +82,7 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
          formatInvalidExplores: () => invalidMsg,
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
       };
       const unloadPackage = sinon.stub().resolves(undefined);
       const deletePackage = sinon.stub().resolves(undefined);
@@ -90,6 +91,8 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
          assertPackageSpelling: async () => {},
          assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
+         metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+            pkg.getPackageMetadata(),
          addPackage,
          unloadPackage,
          deletePackage,
@@ -128,6 +131,7 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
          formatInvalidExplores: () => invalidMsg,
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
       };
       const versions = versionsPublishing(mockPackage);
       const unloadPackage = sinon.stub().resolves(undefined);
@@ -172,6 +176,7 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
       };
       const addPackage = sinon.stub().resolves(mockPackage);
       const getEnvironment = sinon.stub().resolves({
@@ -179,6 +184,8 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
          assertPackageSpelling: async () => {},
          assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
+         metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+            pkg.getPackageMetadata(),
       });
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
@@ -217,6 +224,7 @@ describe("PackageController.addPackage persistence policy validation", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => cronMsg,
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
       };
       const unloadPackage = sinon.stub().resolves(undefined);
       const addPackage = addPackageChecking(mockPackage);
@@ -224,6 +232,8 @@ describe("PackageController.addPackage persistence policy validation", () => {
          assertPackageSpelling: async () => {},
          assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
+         metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+            pkg.getPackageMetadata(),
          addPackage,
          unloadPackage,
       };
@@ -254,6 +264,7 @@ describe("PackageController.addPackage persistence policy validation", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => cronMsg,
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
       };
       const environment = {
          assertPackageSpelling: async () => {},
@@ -300,6 +311,7 @@ describe("PackageController.addPackage incremental policy validation", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => cronMsg,
          formatLoadGateText: () => incrementalMsg,
+         annotationNearMissWarnings: () => [],
       };
       const unloadPackage = sinon.stub().resolves(undefined);
       const addPackage = addPackageChecking(mockPackage);
@@ -309,6 +321,8 @@ describe("PackageController.addPackage incremental policy validation", () => {
          assertPackageSpelling: async () => {},
          assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
+         metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+            pkg.getPackageMetadata(),
       });
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
@@ -337,6 +351,7 @@ describe("PackageController.addPackage incremental policy validation", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
       };
       const addPackage = sinon.stub().resolves(mockPackage);
       const getEnvironment = sinon.stub().resolves({
@@ -344,6 +359,8 @@ describe("PackageController.addPackage incremental policy validation", () => {
          assertPackageSpelling: async () => {},
          assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
+         metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+            pkg.getPackageMetadata(),
       });
       const environmentStore = fakeOf<PackageAdmin>({
          publisherConfigIsFrozen: false,
@@ -389,6 +406,8 @@ describe("PackageController.getPackage without the inline fields", () => {
          assertPackageSpelling: async () => {},
          assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
+         metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+            pkg.getPackageMetadata(),
          getPackage,
          describePackageStatus: () => ({ serving: true, loading: false }),
       };
@@ -449,6 +468,8 @@ describe("PackageController.updatePackage reinstall decision", () => {
          assertPackageSpelling: async () => {},
          assertNoPackageCaseConflict: async () => {},
          getVersionService: () => null,
+         metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+            pkg.getPackageMetadata(),
          ...environment,
       });
       const environmentStore = fakeOf<PackageAdmin>({
@@ -935,6 +956,8 @@ describe("PackageController.reloadPackage", () => {
             assertPackageSpelling: async () => {},
             assertNoPackageCaseConflict: async () => {},
             getVersionService: () => null,
+            metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+               pkg.getPackageMetadata(),
             packageDeletionCount: () => 3,
             getPackage,
             installPackage,
@@ -978,6 +1001,7 @@ describe("PackageController.addPackage manifestLocation", () => {
       formatInvalidExplores: () => "",
       formatInvalidPersistencePolicy: () => "",
       formatLoadGateText: () => "",
+      annotationNearMissWarnings: () => [],
       getInputFindings: () => [],
    };
 
@@ -988,6 +1012,8 @@ describe("PackageController.addPackage manifestLocation", () => {
             assertPackageSpelling: async () => {},
             assertNoPackageCaseConflict: async () => {},
             getVersionService: () => null,
+            metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+               pkg.getPackageMetadata(),
             ...environment,
          }),
       });
@@ -1171,6 +1197,7 @@ describe("PackageController.addPackage from a location", () => {
       formatInvalidExplores: () => "",
       formatInvalidPersistencePolicy: () => "",
       formatLoadGateText: () => "",
+      annotationNearMissWarnings: () => [],
       getInputFindings: () => [],
    };
 
@@ -1550,13 +1577,16 @@ describe("PackageController.dryRunPackage", () => {
       };
       /** A staged copy whose findings the record's verdicts decide. */
       const staged = () => {
-         let findings: { severity: string; code: string }[] = [];
+         let findings: { severity: string; code: string; message: string }[] =
+            [];
          return {
             ...loadedPackage,
             getInputContract: () => contract,
+            getStoredContract: () => contract,
             formatInvalidExplores: () => "",
             formatInvalidPersistencePolicy: () => "",
             formatLoadGateText: () => "",
+            annotationNearMissWarnings: () => [],
             getInputFindings: () => findings,
             // Refusing the one source it serves: nothing servable.
             applyRecordedVerdicts: (
@@ -1566,7 +1596,11 @@ describe("PackageController.dryRunPackage", () => {
                   [...verdicts.values()].some((v) => v.verdict === "refused")
                ) {
                   findings = [
-                     { severity: "error", code: "load-nothing-servable" },
+                     {
+                        severity: "error",
+                        code: "load-nothing-servable",
+                        message: "No source of the package can be served.",
+                     },
                   ];
                }
                return true;
@@ -1640,6 +1674,7 @@ describe("PackageController.dryRunPackage", () => {
             formatInvalidExplores: () => "",
             formatInvalidPersistencePolicy: () => "",
             formatLoadGateText: () => "",
+            annotationNearMissWarnings: () => [],
             getInputFindings: () => [],
             applyRecordedVerdicts: () => {
                applied += 1;
@@ -1810,6 +1845,7 @@ describe("PackageController.dryRunPackage", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
          getInputFindings: () => [
             {
                id: "f",
@@ -1836,6 +1872,7 @@ describe("PackageController.dryRunPackage", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
          getInputFindings: () => [
             {
                id: "f",
@@ -1890,6 +1927,7 @@ describe("PackageController.dryRunPackage", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
          getInputFindings: () => [
             {
                id: "f",

@@ -103,7 +103,7 @@ export interface FcjSettings {
    valueCap: number;
    /**
     * On by default. With `values` on, the stored values are also embedded at
-    * index time (`value_embeddings`), and search ranks dimensions by the
+    * index time, and search ranks dimensions by the
     * meaning of a value target's text as a fourth list, beside the spelling
     * match. A gated source's values are embedded only when it is keyed by
     * the givens `retrieval.dimensionValues.givens` lists
@@ -192,6 +192,11 @@ export function fcjSettingsOf(
 
 function fail(message: string): never {
    throw new PackageManifestError(message);
+}
+
+/** As {@link fail}, for what the disk holds now and not what publisher.json says. */
+function failOnFile(message: string): never {
+   throw new PackageManifestError(message, 424, "file");
 }
 
 function describe(value: unknown): string {
@@ -474,7 +479,7 @@ async function readPromptFile(
          realFile = await confinedPackagePath(packageRoot, pathToFileURL(file));
       } catch (error) {
          if (!(error instanceof ImportOutsidePackageError)) throw error;
-         return fail(
+         return failOnFile(
             `Invalid publisher.json ${at}: ${describe(rel)} resolves outside the package directory through a link. ` +
                `Fix: copy the file into the package.`,
          );
@@ -482,13 +487,13 @@ async function readPromptFile(
       text = await fs.promises.readFile(realFile, "utf8");
    } catch (error) {
       if (error instanceof PackageManifestError) throw error;
-      return fail(
+      return failOnFile(
          `Invalid publisher.json ${at}: cannot read ${describe(rel)} (${callerVisibleText((error as Error).message, packageRoot)}). ` +
             `Fix: create the file inside the package or remove the key.`,
       );
    }
    if (text.trim() === "") {
-      fail(
+      failOnFile(
          `Invalid publisher.json ${at}: ${describe(rel)} is empty. ` +
             `Fix: write the prompt, or remove the key to use the built-in one.`,
       );

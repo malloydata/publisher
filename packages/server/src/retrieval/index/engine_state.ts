@@ -3,33 +3,28 @@
 
 /**
  * When the fcj index of a package is built, and what a request sees meanwhile.
+ * No request starts a build, and none waits for one: a search that finds the
+ * build running answers `retrieval: "indexing"`.
  *
- * One build per Package instance, queued at load (wired to the
- * package-loaded hook) and, failing that, by the first request. A request
- * that finds the build running answers `retrieval: "indexing"` and never
- * waits on it. A failed build is retried
- * by a request that arrives after PROVIDER_FAILURE_COOLDOWN_MS, or at once
- * when a credential file changed since that build started. A reload is a
- * new Package, so it gets a new build; the content caches make that cheap.
+ * - **A load** makes the index from stored rows before its package serves
+ *   ({@link indexFromStored}), so a restart, or a version whose texts are all
+ *   stored, answers at once. Only when a row is missing is a build queued,
+ *   once the package serves. One index per Package instance; a reload is a
+ *   new Package, and the content keys make its index cheap.
+ * - **A bind** of new data queues one ({@link refreshValuesAfterBind}).
+ * - **Once a minute** {@link checkIndexes} queues what came due: a build that
+ *   failed, after PROVIDER_FAILURE_COOLDOWN_MS or as soon as a credential
+ *   file changed; a key that arrived; an embedding address that moved; and
+ *   values that are due or were refused. Values are read only for a package
+ *   that was searched since its last build, so a server that nobody asks
+ *   keeps no warehouse awake.
  *
- * A build whose value reads were refused for a reason that clears on its own
- * (the query cap, a timeout; see ValueBuildReport.failed) is ready but
- * missing those values. It keeps serving, and a request that arrives after
- * PROVIDER_FAILURE_COOLDOWN_MS rebuilds it in the background, so the values
- * are not left out until the next reload. At most one such rebuild runs per
- * cool-down, and only while requests arrive.
- *
- * A build made while a credential file held no key (no embedding key: no
- * vectors; no LLM key, at the start or at any index-time LLM call: missing
- * questions, doc parts or summaries) records what it lacked on its ready
- * state. Every request that kicks the build, and every index-status read,
- * checks whether that key is in the file now, and if it is, builds again
- * while the index keeps serving ({@link keyArrived}). The check reads the
- * file each time rather than waiting to be told of a change, so a key that
- * arrives while a build runs is still seen once it lands. A key the provider
- * refuses (401, 403) is a provider failure, not a missing key: the build
- * fails, as it does for any other provider error, and a replaced key is
- * built with at the next request ({@link credentialsNow}).
+ * An index that is built again keeps serving until the new one lands. One
+ * built while a credential file held no key (no embedding key: no vectors;
+ * no LLM key, at the start or at any index-time LLM call: missing questions,
+ * doc parts or summaries) records what it lacked. A key the provider refuses
+ * (401, 403) is a provider failure, not a missing key: the build fails, as
+ * it does for any other provider error.
  */
 
 import { credentialDigest, noCredentialIn } from "../llm/credential_file";
@@ -39,7 +34,7 @@ import type {
    EmbeddingModel,
    JsonChatRequest,
 } from "../llm/types";
-import { deleteEngineRows } from "./catalog_store";
+import { deletePackageRows } from "./purge";
 import {
    embeddingConfigured,
    embeddingCredential,
@@ -57,7 +52,7 @@ import { logger } from "../../logger";
 import { PROVIDER_FAILURE_COOLDOWN_MS } from "../shared";
 import type { RetrievalRegistry } from "../registry";
 import { SyncRequestBudget } from "../llm/llm_calls";
-import { getPackageIndex } from "../model/package_entities";
+import { packageIndexOf } from "../model/package_entities";
 import {
    currentSummaryHashes,
    resolveSourceSummarySettings,
@@ -68,13 +63,37 @@ import type { CredentialLack, FcjState } from "./fcj_state";
 import { buildFcjIndex, type FcjIndex } from "./index_build";
 import type { VectorProgress } from "./vectors";
 import { indexValueFetcherFor } from "./values_index";
+import { NotStoredError, type StoredOnly } from "./stored_only";
 import { valueRefreshOf } from "./value_refresh";
 
+/**
+ * The state a search and a status read answer from. A ready index whose
+ * vectors were made at another address than a call goes to now is as good as
+ * none: ranked with them, a search text embedded at the new address would give
+ * a wrong order with no sign of it. It reads as being built until the rebuild
+ * that {@link checkIndexes} starts has landed, or as failed while a failed one
+ * waits.
+ */
 export function fcjStateOf(
    registry: RetrievalRegistry,
    pkg: Package,
 ): FcjState | undefined {
-   return registry.engineStates.get(pkg);
+   const state = registry.engineStates.get(pkg);
+   if (state?.status !== "ready" || !madeElsewhere(state)) return state;
+   if (state.rebuildError === undefined) {
+      return {
+         status: "building",
+         ...(state.rebuildProgress ? { progress: state.rebuildProgress } : {}),
+      };
+   }
+   return {
+      status: "error",
+      message: state.rebuildError,
+      failedAt:
+         (state.rebuildAt ?? Date.now()) -
+         valueRetryDelayMs(state.rebuildFailures ?? 1),
+      failedWith: state.failedWith ?? "",
+   };
 }
 
 /** The chat model the index-time steps use, or null when the LLM is off. */
@@ -89,12 +108,8 @@ function fcjChat(registry: RetrievalRegistry): ChatModel | null {
    }
 }
 
-/**
- * Queue a build of `pkg`'s index unless one is running, done, or failed
- * inside the cool-down under the credentials in force now. Never throws; the
- * outcome lands in the state.
- */
-export function kickFcjBuild(args: {
+/** What a build is of and works with. */
+export interface IndexArgs {
    /** Holds the build state, the sync queue and what the build reads with. */
    registry: RetrievalRegistry;
    environmentStore: PackageLookup & Partial<EnvironmentPeek>;
@@ -103,13 +118,136 @@ export function kickFcjBuild(args: {
    environmentName: string;
    packageName: string;
    pkg: Package;
-}): void {
+}
+
+/**
+ * Make the index of a package that is about to serve from stored rows alone,
+ * for {@link startIndex} to put in force. It sends nothing and reads no
+ * database. When a row is missing it makes none, and the package's build is
+ * queued once it serves. Never throws.
+ */
+export async function indexFromStored(args: IndexArgs): Promise<void> {
+   const { registry, pkg } = args;
+   if (registry.loadedIndexes.has(pkg) || registry.engineStates.has(pkg)) {
+      return;
+   }
+   const storedOnly: StoredOnly = { deletes: [] };
+   let lastSyncedAt: number | undefined;
+   // From before the values are looked up, so that no bind is missed.
+   const bound = { anew: false };
+   const unwatch = pkg.materialization?.()?.onBoundDataChanged(() => {
+      bound.anew = true;
+   });
+   try {
+      const { index, lacked, incomplete } = await buildFor(
+         args,
+         (_progress, lastWrittenAt) => {
+            lastSyncedAt = lastWrittenAt;
+         },
+         undefined,
+         {},
+         storedOnly,
+      );
+      registry.loadedIndexes.set(pkg, {
+         index,
+         lacked,
+         incomplete,
+         ...(lastSyncedAt !== undefined ? { lastSyncedAt } : {}),
+         bound,
+         unwatch,
+         deletes: storedOnly.deletes,
+      });
+   } catch (error) {
+      unwatch?.();
+      if (error instanceof NotStoredError) return;
+      logger.warn(
+         "[get_context fcj] The search index could not be made from what is stored; it is built once the package serves",
+         {
+            environmentName: args.environmentName,
+            packageName: args.packageName,
+            error: error instanceof Error ? error.message : String(error),
+         },
+      );
+   }
+}
+
+/**
+ * A package serves: put the index its load made in force, and queue what it
+ * still wants, or queue its first build.
+ */
+export function startIndex(args: IndexArgs): void {
+   const { registry, environmentName, packageName, pkg } = args;
+   registry.servedPackages.set(`${environmentName}\u0000${packageName}`, {
+      environmentName,
+      packageName,
+      pkg: new WeakRef(pkg),
+   });
+   const loaded = registry.loadedIndexes.get(pkg);
+   registry.loadedIndexes.delete(pkg);
+   // A package tells of a bind when it is next read: now, for one that came
+   // since the index was made.
+   pkg.materialization?.();
+   loaded?.unwatch?.();
+   if (!loaded || registry.engineStates.has(pkg)) {
+      kickFcjBuild(args);
+      return;
+   }
+   const state = readyState(
+      loaded.index,
+      environmentName,
+      packageName,
+      0,
+      loaded.lastSyncedAt,
+      loaded.lacked,
+   );
+   registry.engineStates.set(pkg, state);
+   if (state.status !== "ready") return;
+   if (
+      loaded.incomplete ||
+      loaded.bound.anew ||
+      // Values that came due while the server was down are read again
+      // whether or not anybody searches.
+      rebuildDue(registry, state, true)
+   ) {
+      rebuildBehind(args, state);
+      return;
+   }
+   void registry.embeddingSyncQueue.enqueue(async () => {
+      // Another copy's rows are its own to judge.
+      if (!stillServed(args)) return;
+      for (const run of loaded.deletes) await run();
+   });
+}
+
+/** Queue what came due for each package that serves. Run once a minute. */
+export function checkIndexes(
+   args: Pick<IndexArgs, "registry" | "environmentStore" | "catalog">,
+): void {
+   const { servedPackages } = args.registry;
+   for (const [key, { environmentName, packageName, pkg: ref }] of [
+      ...servedPackages,
+   ]) {
+      const pkg = ref.deref();
+      const of = pkg && { ...args, environmentName, packageName, pkg };
+      if (of && stillServed(of)) kickFcjBuild(of);
+      else servedPackages.delete(key);
+   }
+}
+
+/**
+ * Queue a build of `pkg`'s index unless one is running, done, or failed
+ * inside the cool-down under the credentials in force now. Never throws; the
+ * outcome lands in the state.
+ */
+export function kickFcjBuild(args: IndexArgs): void {
    const { registry, environmentName, packageName, pkg } = args;
    const states = registry.engineStates;
    const state = states.get(pkg);
    if (state?.status === "building") return;
    if (state?.status === "ready") {
-      if (rebuildDue(registry, state)) rebuildBehind(args, state);
+      if (rebuildDue(registry, state, registry.searched.has(pkg))) {
+         rebuildBehind(args, state);
+      }
       return;
    }
    if (
@@ -119,6 +257,7 @@ export function kickFcjBuild(args: {
    ) {
       return;
    }
+   registry.searched.delete(pkg);
    const building: FcjState = { status: "building", startedAt: Date.now() };
    states.set(pkg, building);
    void registry.embeddingSyncQueue.enqueue(async () => {
@@ -197,7 +336,7 @@ export function kickFcjBuild(args: {
  * the data bound by then.
  */
 export function refreshValuesAfterBind(
-   args: Parameters<typeof kickFcjBuild>[0],
+   args: IndexArgs,
    /** Whether the bind reached any of these indexed dimensions. */
    reaches: (
       fields: { modelPath: string; sourceName: string; fieldName: string }[],
@@ -249,7 +388,7 @@ export function refreshValuesAfterBind(
  * the real store always can, so an unloaded, deleted or replaced package
  * answers false.
  */
-export function stillServed(args: {
+function stillServed(args: {
    environmentStore: PackageLookup & Partial<EnvironmentPeek>;
    environmentName: string;
    packageName: string;
@@ -300,15 +439,15 @@ async function nameStillServed(
  * its build reuses every one whose input is unchanged.
  */
 async function droppedDuringBuild(
-   args: Parameters<typeof kickFcjBuild>[0],
+   args: IndexArgs,
    states: WeakMap<Package, FcjState>,
 ): Promise<boolean> {
    if (stillServed(args)) return false;
    states.delete(args.pkg);
    if (await nameStillServed(args)) return true;
    try {
-      await deleteEngineRows(
-         args.catalog.getDuckDbConnection(),
+      await deletePackageRows(
+         args.catalog,
          args.environmentName,
          args.packageName,
       );
@@ -397,7 +536,7 @@ function readyState(
  * asked once a request.
  */
 function rebuildBehind(
-   args: Parameters<typeof kickFcjBuild>[0],
+   args: IndexArgs,
    state: Extract<FcjState, { status: "ready" }>,
 ): void {
    const { registry, environmentName, packageName, pkg } = args;
@@ -409,6 +548,7 @@ function rebuildBehind(
    delete rebuilding.rebuildAt;
    delete rebuilding.rebound;
    states.set(pkg, rebuilding);
+   registry.searched.delete(pkg);
    void registry.embeddingSyncQueue.enqueue(async () => {
       if (!stillServed(args)) {
          states.delete(pkg);
@@ -521,14 +661,7 @@ interface LlmSpend {
 }
 
 async function buildFor(
-   args: {
-      registry: RetrievalRegistry;
-      environmentStore: PackageLookup & Partial<EnvironmentPeek>;
-      catalog: CatalogDatabase;
-      environmentName: string;
-      packageName: string;
-      pkg: Package;
-   },
+   args: IndexArgs,
    onVectorProgress?: (
       progress: VectorProgress,
       lastWrittenAt?: number,
@@ -537,16 +670,22 @@ async function buildFor(
    lackedNow?: CredentialLack,
    /** The budget an earlier attempt of the same build already drew on. */
    spend: LlmSpend = {},
-): Promise<{ index: FcjIndex; lacked: CredentialLack }> {
+   storedOnly?: StoredOnly,
+): Promise<{
+   index: FcjIndex;
+   lacked: CredentialLack;
+   /** With `storedOnly`: text of the chat model's is not stored. */
+   incomplete: boolean;
+}> {
    const { registry, environmentStore, environmentName, packageName, pkg } =
       args;
-   const pkgIndex = await getPackageIndex(
+   const pkgIndex = await packageIndexOf(
       registry.packageIndexes,
-      environmentStore,
-      environmentName,
+      pkg,
       packageName,
    );
    const db = args.catalog.getDuckDbConnection();
+   const derived = args.catalog.getDerivedStore();
    const retrieval = pkg.getRetrievalSettings?.();
    const settings = fcjSettingsOf(retrieval);
    // A credential file with no key now: build without what it serves, and
@@ -578,12 +717,13 @@ async function buildFor(
    const chat = baseChat ? noticingNoKey(baseChat, noticeNoKey) : null;
    // One retrieval.llm.maxCallsPerSync for the whole build, every attempt
    // of it: summaries, doc parts and questions all draw on it.
-   const budget = lacked.llm
-      ? new SyncRequestBudget(0)
-      : (spend.budget ??= new SyncRequestBudget(
-           llmSettings?.maxCallsPerSync ?? 0,
-        ));
-   const shouldStop = () => !stillServed(args);
+   const budget =
+      lacked.llm || storedOnly
+         ? new SyncRequestBudget(0)
+         : (spend.budget ??= new SyncRequestBudget(
+              llmSettings?.maxCallsPerSync ?? 0,
+           ));
+   const shouldStop = () => !storedOnly && !stillServed(args);
    const fetcher =
       registry.valueFetcherOverride ?? indexValueFetcherFor(registry);
 
@@ -599,10 +739,10 @@ async function buildFor(
       | Awaited<ReturnType<typeof loadSourceSummaries>>
       | undefined;
    // With no LLM key now, the stored summaries are read and none is written.
-   if (summarySettings && !lacked.llm) {
+   if (summarySettings && !lacked.llm && !storedOnly) {
       try {
          await resolveSourceSummaries({
-            db,
+            derived,
             environmentName,
             packageName,
             entities: pkgIndex.directEntities,
@@ -621,21 +761,25 @@ async function buildFor(
          );
       }
    }
+   let summariesMissing = false;
    if (summarySettings) {
+      const wanted = currentSummaryHashes(
+         pkgIndex.directEntities,
+         summarySettings,
+         registry.summaryHashes,
+      );
       storedSummaries = await loadSourceSummaries(
-         db,
+         derived,
          environmentName,
          packageName,
-         currentSummaryHashes(
-            pkgIndex.directEntities,
-            summarySettings,
-            registry.summaryHashes,
-         ),
+         wanted,
       );
+      summariesMissing = storedSummaries.size < wanted.size;
    }
    const index = await buildFcjIndex({
       pkgIndex,
       db,
+      derived,
       provider,
       environmentName,
       packageName,
@@ -682,6 +826,7 @@ async function buildFor(
       budget,
       // A package removed mid-build stops reading values and embedding.
       shouldStop,
+      ...(storedOnly ? { storedOnly } : {}),
       ...(onVectorProgress ? { onVectorProgress } : {}),
    });
    return {
@@ -690,6 +835,7 @@ async function buildFor(
          embedding: lacked.embedding || embeddingKeyLost,
          llm: lacked.llm || llmKeyLost,
       },
+      incomplete: !lacked.llm && (summariesMissing || budget.refused),
    };
 }
 
@@ -708,6 +854,13 @@ function noticingNoEmbeddingKey(
    return {
       provider: provider.provider,
       model: provider.model,
+      get address() {
+         try {
+            return provider.address;
+         } catch (error) {
+            throw noticed(error);
+         }
+      },
       dimensions: provider.dimensions,
       maxBatch: provider.maxBatch,
       minSimilarity: provider.minSimilarity,
@@ -780,18 +933,6 @@ export function credentialsNow(registry: RetrievalRegistry): string {
       .join(":");
 }
 
-/**
- * Whether a key `state`'s index was built without is in its credential file
- * now. Reads the file (a stat, and a parse only when it changed), and only
- * when the index lacked something.
- */
-export function keyArrived(
-   registry: RetrievalRegistry,
-   state: Extract<FcjState, { status: "ready" }>,
-): boolean {
-   return arrivedSince(state.lacked, () => credentialLack(registry));
-}
-
 /** Whether a key `lacked` names is in its file now. Reads `now` only when needed. */
 function arrivedSince(
    lacked: CredentialLack | undefined,
@@ -810,8 +951,8 @@ function arrivedSince(
  * built without has arrived. A key that arrives does not wait out a
  * cool-down for unread values. The cool-down after a failed rebuild holds
  * while the credentials are the ones that rebuild started with, so a provider
- * that keeps failing is not asked once a request; once they change, the
- * rebuild is due.
+ * that keeps failing is not asked once a minute; once they change, the
+ * rebuild is due. Refused values wait for `readsValues`, as due ones do.
  *
  * An index with vectors is never rebuilt while the embedding file holds no
  * key: that build would have none, and answer lexically once the key is back
@@ -820,24 +961,49 @@ function arrivedSince(
 function rebuildDue(
    registry: RetrievalRegistry,
    state: Extract<FcjState, { status: "ready" }>,
+   /** Whether values may be read again now. */
+   readsValues: boolean,
 ): boolean {
    if (state.rebuilding) return false;
    let now: CredentialLack | undefined;
    const current = () => (now ??= credentialLack(registry));
    const cooledDown =
-      (state.rebuildAt !== undefined && Date.now() >= state.rebuildAt) ||
+      (state.rebuildAt !== undefined &&
+         Date.now() >= state.rebuildAt &&
+         (readsValues || state.rebuildError !== undefined)) ||
       // A live-source dimension's values came due (value_refresh.ts); a
       // failed rebuild's cool-down still ahead waits first.
-      (state.valuesDueAt !== undefined &&
+      (readsValues &&
+         state.valuesDueAt !== undefined &&
          Date.now() >= state.valuesDueAt &&
          (state.rebuildAt === undefined || Date.now() >= state.rebuildAt));
    const credentialChanged =
       state.rebuildError === undefined
          ? arrivedSince(state.lacked, current)
          : state.failedWith !== credentialsNow(registry);
-   if (!cooledDown && !credentialChanged) return false;
+   if (!cooledDown && !credentialChanged && !addressMoved(state)) return false;
    if (state.index.vectors.size > 0 && current().embedding) return false;
    return true;
+}
+
+/**
+ * Whether a ready index is due because its vectors were made at another
+ * address than the one a call would go to now. A failed rebuild waits for its
+ * cool-down, or for the next change.
+ */
+function addressMoved(state: Extract<FcjState, { status: "ready" }>): boolean {
+   return state.rebuildError === undefined && madeElsewhere(state);
+}
+
+function madeElsewhere(state: Extract<FcjState, { status: "ready" }>): boolean {
+   const { provider, address } = state.index;
+   if (!provider || !address) return false;
+   try {
+      return provider.address !== address;
+   } catch {
+      // No credential to call with now.
+      return false;
+   }
 }
 
 /**
@@ -849,7 +1015,7 @@ export function fcjVectorProgressOf(
    registry: RetrievalRegistry,
    pkg: Package,
 ): VectorProgress {
-   const state = registry.engineStates.get(pkg);
+   const state = fcjStateOf(registry, pkg);
    if (state?.status === "building" && state.progress) return state.progress;
    if (state?.status !== "ready") {
       return {
@@ -876,7 +1042,7 @@ export function fcjLastSyncedAtOf(
    registry: RetrievalRegistry,
    pkg: Package,
 ): string | undefined {
-   const state = registry.engineStates.get(pkg);
+   const state = fcjStateOf(registry, pkg);
    const at =
       state?.status === "building" || state?.status === "ready"
          ? state.lastSyncedAt
@@ -889,13 +1055,15 @@ export function fcjStatusOf(
    registry: RetrievalRegistry,
    pkg: Package,
 ): Record<string, unknown> {
-   const state = registry.engineStates.get(pkg);
+   const state = fcjStateOf(registry, pkg);
    if (!state) return { engine: "fcj", status: "indexing" };
    if (state.status === "building") {
       return {
          engine: "fcj",
          status: "indexing",
-         startedAt: new Date(state.startedAt).toISOString(),
+         ...(state.startedAt !== undefined
+            ? { startedAt: new Date(state.startedAt).toISOString() }
+            : {}),
       };
    }
    if (state.status === "error") {

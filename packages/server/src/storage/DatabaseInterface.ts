@@ -5,10 +5,11 @@ import type {
    BuildManifestResult,
    MaterializationStatus,
 } from "../service/materialization/domain/types";
+import type { ServingReader } from "../service/materialization/domain/serving_line";
 import type { CatalogQueries } from "./catalog_driver";
 import type { RevisionedWrite } from "./revision";
 import type { ConnectionRecord } from "./records/connection";
-import type { EnvironmentRecord } from "./records/environment";
+import type { EnvironmentRecord, TableMoves } from "./records/environment";
 import type {
    LastCompile,
    PackageListRecord,
@@ -26,7 +27,7 @@ import type {
 // The stored records live in storage/records/; re-exported for the store's
 // callers.
 export type { ConnectionRecord } from "./records/connection";
-export type { EnvironmentRecord } from "./records/environment";
+export type { EnvironmentRecord, TableMoves } from "./records/environment";
 export type {
    LastCompile,
    PackageListRecord,
@@ -94,6 +95,14 @@ export interface KeptVersionContract
    named: boolean;
 }
 
+/** `to`: the new inputs hash, or, for a contract whole in part, the new requests, which hold it. */
+export interface InputsHashChange {
+   from:
+      | Pick<KeptVersionContract, "hash" | "inputsHash">
+      | { requests: string };
+   to: string;
+}
+
 /** A contract file that a version's host named. */
 export interface NamedVersionContract {
    /** The file's exact text. */
@@ -156,14 +165,6 @@ export interface VersionContractStore {
          contract: string;
       },
    ): Promise<void>;
-   setVersionContractLocation(
-      environmentId: string,
-      packageName: string,
-      versionId: string,
-      location: string | null,
-      /** The version's content hash the location is for; null for any. */
-      contentHash: string | null,
-   ): Promise<void>;
    deleteVersionContract(
       environmentId: string,
       packageName: string,
@@ -207,6 +208,17 @@ export interface VersionContractStore {
       contract: WholeVersionContract,
       over?: string,
    ): Promise<KeptVersionContract | null>;
+   /**
+    * Set the inputs hash of the contract that the version has, and nothing else. False,
+    * and nothing written, unless it has `contentHash` and what `from` says was read.
+    */
+   replaceInputsHash?(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+      contentHash: string,
+      change: InputsHashChange,
+   ): Promise<boolean>;
    /** What a version's last capture asked for, JSON; null when none is kept for its content. */
    getCaptureRequests?(
       environmentId: string,
@@ -322,8 +334,8 @@ export interface ResourceRepository
    createEnvironment(
       environment: Omit<
          EnvironmentRecord,
-         "id" | "createdAt" | "updatedAt" | "revision"
-      > & { id?: string },
+         "id" | "createdAt" | "updatedAt" | "revision" | "tableMoves"
+      > & { id?: string; tableMoves?: TableMoves },
    ): Promise<EnvironmentRecord>;
    /** With `expectedRevision`, REVISION_CONFLICT unless the row is at it, writing nothing. */
    updateEnvironment(
@@ -686,6 +698,21 @@ export interface ResourceRepository
          "version" | "includeUnversioned"
       >,
    ): Promise<Materialization[]>;
+   /**
+    * The one run whose manifest says what `reader` serves (`readsRun`, the
+    * newest to commit), and whether a run of the slot, or of the version that
+    * `reader` owns, is active: one statement, which reads one manifest however
+    * long the history is. Null when there is no such run. Undefined when the
+    * history is to be read instead: it is in memory already, or the run's
+    * manifest has no entries, so that an older run decides.
+    */
+   newestServingRun?(
+      environmentId: string,
+      packageName: string,
+      reader: ServingReader,
+   ): Promise<
+      { run: Materialization; isAnyActive: boolean } | null | undefined
+   >;
    /** Every run of an environment, across its packages, newest first. */
    listEnvironmentMaterializations(
       environmentId: string,
@@ -813,6 +840,7 @@ export interface NamedSettings {
 /** What one environment request changed; an absent field was not carried. */
 export interface EnvironmentChange {
    description?: string;
+   tableMoves?: TableMoves;
    connections?: readonly NamedSettings[];
    storageDestinations?: readonly NamedSettings[];
    /** The syncs `updateSyncs` takes: the environment's whole list, decided from what the transaction reads. */

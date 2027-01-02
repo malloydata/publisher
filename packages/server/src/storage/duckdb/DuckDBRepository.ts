@@ -190,20 +190,6 @@ export function createDuckDBRepository(
          captured,
       ) =>
          contracts.putCaptured(environmentId, packageName, versionId, captured),
-      setVersionContractLocation: (
-         environmentId,
-         packageName,
-         versionId,
-         location,
-         contentHash,
-      ) =>
-         contracts.setLocation(
-            environmentId,
-            packageName,
-            versionId,
-            location,
-            contentHash,
-         ),
       deleteVersionContract: (environmentId, packageName, versionId) =>
          contracts.delete(environmentId, packageName, versionId),
       getWholeVersionContract: (environmentId, packageName, versionId) =>
@@ -221,6 +207,18 @@ export function createDuckDBRepository(
             contentHash,
             contract,
             over,
+         ),
+      replaceInputsHash: (
+         environmentId,
+         packageName,
+         versionId,
+         contentHash,
+         change,
+      ) =>
+         contracts.replaceInputsHash(
+            [environmentId, packageName, versionId],
+            contentHash,
+            change,
          ),
       getContractMark: (environmentId, packageName, versionId) =>
          contracts.getMark(environmentId, packageName, versionId),
@@ -351,6 +349,14 @@ export function createDuckDBRepository(
             () => materializations.list(environmentId, packageName),
             options,
          ),
+      newestServingRun: async (environmentId, packageName, reader) =>
+         history.isKept(environmentId, packageName)
+            ? undefined
+            : materializations.newestServingRun(
+                 environmentId,
+                 packageName,
+                 reader,
+              ),
       listEnvironmentMaterializations: (environmentId) =>
          materializations.listByEnvironment(environmentId),
       getLatestScheduledFireAt: (environmentId, packageName, version) =>

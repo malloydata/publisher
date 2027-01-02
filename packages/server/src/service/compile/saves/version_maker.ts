@@ -4,15 +4,15 @@
 /**
  * Makes the saves of versions and the file of each, several at once: as many as
  * the load workers' pool runs, `packageLoad.workers` before the server is ready
- * and one from then on. A start asks for what its disk lacks, and a publish for
- * its own version. One instance serves the whole server.
+ * and at most `packageLoad.jobsAfterReady` of them from then on. A start asks for
+ * what its disk lacks, and a publish for its own version. One instance serves the whole server.
  *
  * A start asks for its versions in the `background`. Those of one package are made
  * one after the other: they share most of their files, so the later one finds the
  * saves of the earlier one, and no two workers compile the same text. More
  * workers do not help a package with many versions. A version that somebody waits
  * for has no such turn, and waits for a worker only. At worst a text is
- * compiled twice, before the server is ready; after it one job runs at a time.
+ * compiled twice: before the server is ready, or after it by jobs that run at once.
  */
 
 import type {
@@ -28,6 +28,7 @@ import {
    reportPlanMade,
    type WrittenModel,
 } from "../../materialization";
+import type { VersionContract } from "../../inputs/contract";
 import { isSaved } from "./copy_reports";
 import type { Read, ReadInputs } from "./given_schemas";
 import type { WrittenJob, WrittenSave } from "./written_saves";
@@ -44,16 +45,26 @@ export interface VersionToMake
       Pick<MakeSavesJob, "packageName" | "background" | "signal"> {
    environmentName: string;
    job: SavesJob;
+   /** What `job` is given its inputs from. */
+   contract?: VersionContract;
    /** Reads the inputs that the job lacks. Absent: they are refused. */
    read?: Read<ReadInputs>;
    /** Works out `VersionFile.listing` from its saves. One that throws fails this version alone. */
-   list?(saves: WholeSaves): Promise<object>;
+   list?(
+      saves: WholeSaves,
+      at: Pick<MakeSavesJob, "background" | "signal">,
+   ): Promise<object>;
 }
 
 /** What came of a version. */
-type MadeVersion =
+export type MadeVersion =
    /** `key`: of its file. `inputsHash`: for its row, where a start finds it again. */
-   | { key: string; inputsHash: string; saves: WholeSaves }
+   | {
+        key: string;
+        inputsHash: string;
+        file: VersionFile;
+        saves: WholeSaves;
+     }
    /**
     * It has no file, so the next start makes it again, from the saves that are
     * there. `why` has the system's `code` when the disk refused, and names the
@@ -163,6 +174,7 @@ export class VersionMaker {
       job,
       read = readsNothing,
       contentHash,
+      contract,
       list,
    }: VersionToMake): Promise<MadeVersion> {
       let saves: WholeSaves | undefined;
@@ -181,13 +193,15 @@ export class VersionMaker {
          // One with an `unsaved` file is not kept: no version file is written.
          const listing = saves.made.some(({ state }) => state === "unsaved")
             ? undefined
-            : await list?.(saves);
+            : await list?.(saves, { background, signal });
          const written = await writeVersionFile(
             new VersionFiles(job.directory),
             {
                ...saves,
                contentHash,
+               contract,
                listing,
+               job,
             },
          );
          return written === undefined

@@ -77,6 +77,15 @@ const RAW = `duckdb.sql("""
   ) AS t(cat, sub, amt, mark)
 """)`;
 
+/** The same rows in a data file: a rule over SQL is not answered from a table. */
+const RAW_FILE = `cat,sub,amt,mark
+a,x,1.5,${RAW_MARK}
+a,y,2.0,${RAW_MARK}
+b,x,4.25,${RAW_MARK}
+b,x,,${RAW_MARK}
+c,z,-3.0,${RAW_MARK}
+`;
+
 /** The model, its rollup at `grain`, each declaration with its extra keys. */
 function modelOf(
    grain = "cat",
@@ -145,7 +154,7 @@ describe("a database rollup over a database #(materialize) base", () => {
       await __setPackageLoadPoolForTests(null);
       writePackageFiles(
          path.join(envPath, PKG),
-         { "m.malloy": model },
+         { "m.malloy": model, "raw.csv": RAW_FILE },
          { manifest: { name: PKG, description: "fixture" } },
       );
       // A storage destination the host's references may name (the
@@ -670,7 +679,7 @@ source: clipped is raw extend {
 
    const GATED = `##! experimental { persistence givens }
 given: CAT :: string
-source: raw is ${RAW}
+source: raw is duckdb.table('raw.csv')
 
 #(access_filter) cat = $CAT
 #(materialize) name="orders_mat"
@@ -696,7 +705,7 @@ source: orders is raw extend {
       expect(rollup.upstreamReuse).toBe("reused");
       const create = createdBy(rollup.physicalTableName);
       expect(create).toContain(`"${base.physicalTableName}"`);
-      expect(create).not.toContain(RAW_MARK);
+      expect(create).not.toContain("raw.csv");
       expect(await rowsOf(`SELECT * FROM ${rollup.physicalTableName}`)).toEqual(
          await rowsOf(await plannedSQL(rollup)),
       );

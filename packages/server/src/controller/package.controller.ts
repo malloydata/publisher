@@ -225,7 +225,9 @@ function versionedPublishValidator(
    placement: boolean,
 ): (pkg: Package) => string | undefined {
    return (pkg) => {
-      const rejected = formatPublishRejections(pkg);
+      const rejected = formatPublishRejections(pkg, {
+         accepted: loadsAccepted(strict, placement),
+      });
       if (rejected) return rejected;
       const findings = pkg.getInputFindings();
       if (
@@ -354,7 +356,7 @@ export class PackageController {
             },
          );
          loaded = _package;
-         metadata = _package.getPackageMetadata();
+         metadata = environment.metadataForRead(_package);
          // A published version also carries the package's current `latest`.
          if (metadata.versionId) {
             metadata = await environment.describePackage(_package);
@@ -722,7 +724,7 @@ export class PackageController {
             { update: { location }, reload: true, deletionsWhenRead },
          );
          return {
-            metadata: reinstalled.getPackageMetadata(),
+            metadata: environment.metadataForRead(reinstalled),
             operational: reinstalled.getOperationalFields(),
             mode: "reinstalled",
             ...reloadedSummary(reinstalled),
@@ -736,7 +738,7 @@ export class PackageController {
          { refreshSchemas: true },
       );
       return {
-         metadata: _package.getPackageMetadata(),
+         metadata: environment.metadataForRead(_package),
          operational: _package.getOperationalFields(),
          mode: "recompiled",
          ...reloadedSummary(_package),
@@ -820,8 +822,9 @@ export class PackageController {
                      loaded.applyRecordedVerdicts(
                         recordVerdicts(
                            bindingRecord,
-                           loaded.getInputContract(),
+                           loaded.getStoredContract(),
                            at,
+                           (input) => loaded.placesOfInput(input),
                         ),
                         at,
                      );
@@ -854,7 +857,8 @@ export class PackageController {
                      serveVerdicts,
                   );
                   return {
-                     ...pkg.getPackageMetadata(),
+                     // A dry run answers its author.
+                     ...pkg.getPackageMetadata({ accessRuleWarnings: true }),
                      location: redactLocation(bodyLocation, {
                         recorded: true,
                      }),

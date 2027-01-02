@@ -292,6 +292,12 @@ export function sealSecretRow(
       : { ciphertext: json, keyId: null };
 }
 
+/**
+ * What a text calls a `secrets` row. Never its `ref`, which holds the id of
+ * the entry: whoever logs the error names the row in a field of its own.
+ */
+const STORED_ROW = "a stored entry";
+
 /** A stored `secrets` row's JSON text. */
 export function openSecretRow(
    row: { ref: string; ciphertext: string; key_id: string | null },
@@ -306,13 +312,8 @@ export function openSecretRow(
       envelopeKeyId(row.ciphertext) === undefined
    ) {
       throw new SecretKeyError(
-         `The secret ${row.ref} is a damaged envelope and cannot be read with ${KEY_SETTING}`,
+         `The secret of ${STORED_ROW} is a damaged envelope and cannot be read with ${KEY_SETTING}`,
       );
    }
-   return open(
-      row.ciphertext,
-      ring,
-      secretRowBinding(row.ref),
-      `secret ${row.ref}`,
-   );
+   return open(row.ciphertext, ring, secretRowBinding(row.ref), STORED_ROW);
 }

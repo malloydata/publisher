@@ -79,6 +79,7 @@ import { nativeSchemaNotices } from "./serve/native_schema_notices";
 import type { BoundVersion } from "./bind_version";
 import {
    type AskedStrings,
+   connectionsAsked,
    type StringAnswer,
    stringCapabilitiesFrom,
    stringQuestions,
@@ -96,6 +97,8 @@ import type {
 } from "./domain/freshness_facts";
 import { tableFreshnessStatus } from "./freshness_status";
 import { getMaterializationSchedulerConfig } from "../../config";
+import { recordedRealColumns } from "./domain/column_contract";
+import { accessWarnings, extractRuleWarnings } from "./access_warnings";
 import * as warnings from "./package_warnings";
 import type { IncrementalCheckState } from "./package_warnings";
 import type { IncrementalCheckFinding } from "./domain/incremental";
@@ -115,6 +118,7 @@ import {
 } from "./serve_verdicts";
 import { SourceMap } from "./text/source_map";
 import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
+import { REFUSE_THROUGH_FILES_CODE } from "./plan/refuse_through_files";
 import { servedFreshnessIndex } from "./run/freshness_stamp";
 import { scheduledVersions, scopeOf } from "./run/schedule_eligibility";
 import type { KeptTable } from "./domain/types";
@@ -427,6 +431,8 @@ export class PackageMaterialization {
          ? Object.freeze({ ...bound.snapshot, models: written })
          : this.binding.servedSnapshot();
       const rollups = rollupAddressesOf(bound?.plan?.plan ?? null);
+      // No list (no stored plan of the version): its queries answer live.
+      const gateGivens = this.version?.stored?.gateGivens ?? null;
       policy.setServingResolvers({
          snapshot: () => snapshot,
          preaggregateEntityIds: () => rollups,
@@ -434,6 +440,7 @@ export class PackageMaterialization {
          reportIncompatible: (handles) => this.binding.onIncompatible(handles),
          versionId: () => this.owner.versionId(),
          inputContract: () => this.owner.inputContract?.(),
+         givensOfGates: () => gateGivens,
       });
    }
 
@@ -718,13 +725,19 @@ export class PackageMaterialization {
     * Call `listener` after each bind that commits new data, with the content
     * addresses whose bound table, generation or `dataAsOf` it changed: what
     * an `#(index)` dimension's values may have changed with. Returns the
-    * unsubscribe.
+    * unsubscribe; the package's release ({@link dispose}) does it too.
     */
    onBoundDataChanged(
       listener: (changed: ReadonlySet<string>) => void,
    ): () => void {
       this.boundDataListeners.add(listener);
       return () => this.boundDataListeners.delete(listener);
+   }
+
+   /** The package is released: nothing of its bindings runs or is told after it. */
+   dispose(): void {
+      this.binding.dispose();
+      this.boundDataListeners.clear();
    }
 
    /**
@@ -1340,13 +1353,22 @@ export class PackageMaterialization {
     * (`nearMisses`, Package.annotationNearMissWarnings) right after the
     * annotation findings, where they always rode.
     */
-   warnings(nearMisses: readonly ApiPackageWarning[]): ApiPackageWarning[] {
+   warnings(
+      nearMisses: readonly ApiPackageWarning[],
+      /**
+       * Those of the access rules (access_warnings.ts) are for the package's
+       * author and its operator: left out unless asked for, or given alone.
+       */
+      accessRules: "left-out" | "included" | "alone" = "left-out",
+   ): ApiPackageWarning[] {
+      if (accessRules === "alone") return this.accessWarnings();
       return [
          ...this.dataInliningWarnings(),
          ...this.nativeSchemaWarnings(),
          ...this.binding.databaseTableUnreadWarnings(),
          ...this.servedCopyWarnings(),
          ...this.gateJoinFreshnessWarnings(),
+         ...(accessRules === "included" ? this.accessWarnings() : []),
          ...this.repeatedJoinOneKeyWarnings(),
          ...this.lateRowWarnings(),
          ...this.simulationManifestWarnings(),
@@ -1552,6 +1574,31 @@ export class PackageMaterialization {
       );
    }
 
+   /** See access_warnings.ts. */
+   private accessWarnings(): ApiPackageWarning[] {
+      const { stored, bound, strings } = this.version ?? {};
+      if (!stored || stored.access.length === 0) return [];
+      const refused = this.refusedNow();
+      const connections = strings && connectionsAsked(strings);
+      const { contracts, entries = {} } = bound?.snapshot ?? {};
+      const realTablesOf = (name: string) => connections?.get(name)?.realTables;
+      const ofExtracts = extractRuleWarnings(
+         stored.access,
+         this.extractPlanSoFar(),
+         realTablesOf,
+      );
+      const ofTables = accessWarnings(stored.access, {
+         isPlanned: (id) => id in stored.plan.tables && !refused.has(id),
+         isBound: (id) => {
+            const planned = bound?.plan?.plan?.sources?.[id];
+            return (planned?.sourceEntityId ?? "") in entries;
+         },
+         realTablesOf,
+         built: recordedRealColumns(contracts?.values() ?? []),
+      });
+      return [...ofTables, ...ofExtracts];
+   }
+
    /** Memo for {@link gateJoinFreshnessWarnings}, by the plan it judged. */
    private gateJoinFreshnessMemo:
       | { plan: unknown; eligibility: unknown; warnings: ApiPackageWarning[] }
@@ -1561,14 +1608,16 @@ export class PackageMaterialization {
     * `gate-field-through-join-no-freshness`: a database table over a gated
     * source, read past its gate, whose gate field reads through a join the
     * table bakes in, with no freshness window falling back to live
-    * (`plan/gate_join_freshness.ts`). Memoized per plan: the status poll
-    * reads it.
+    * (`plan/gate_join_freshness.ts`). Of a version, with what its file says of
+    * `freshness-refuse-through-files` (`plan/refuse_through_files.ts`). Memoized per
+    * plan: the status poll reads it.
     */
    private gateJoinFreshnessWarnings(): ApiPackageWarning[] {
       if (this.version) {
          const refused = this.refusedNow();
          return (this.version.stored?.warnings ?? []).filter(
-            ({ model = "", subject = "" }) =>
+            ({ code, model = "", subject = "" }) =>
+               code === REFUSE_THROUGH_FILES_CODE ||
                !refused.has(mkSourceID(subject, model)),
          );
       }

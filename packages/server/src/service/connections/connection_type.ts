@@ -24,10 +24,18 @@ import {
    type Connection,
 } from "@malloydata/malloy";
 import { assertTestSeam } from "../../test_seam";
+import { TablePath } from "../core/quoting";
 import {
    CONNECTION_TYPE_DIALECTS,
    type DialectedConnectionType,
 } from "./types/types";
+
+/**
+ * The connection every package gets of its own: an in-memory DuckDB sandbox,
+ * so nothing built in it survives a restart. The name is reserved: a
+ * destination or environment connection may not take it.
+ */
+export const PACKAGE_SANDBOX_CONNECTION = "duckdb";
 
 const recorded = new WeakMap<object, string>();
 /** The remote connection type of each `publisher` proxy ({@link remoteConnectionTypeOf}). */
@@ -314,13 +322,7 @@ export function underBigQueryProject(
    path: string,
 ): string | undefined {
    const dialect = getDialect("standardsql");
-   const decoded = decodeDottedTablePath(path, {
-      quoteChar: "`",
-      escapeStyle: "backslash",
-      bareIdentRegex: dialect.tablePathBareIdentRegex,
-      dialectName: "BigQuery",
-   });
-   if (!decoded.ok || decoded.segments.length !== 2) return undefined;
+   if (bigQuerySegments(path)?.length !== 2) return undefined;
    // No project holds a backtick, and none can be quoted with one in it.
    if (project.includes("`")) return undefined;
    const bare = dialect.tablePathBareIdentRegex.exec(project);
@@ -329,6 +331,42 @@ export function underBigQueryProject(
          ? project
          : dialect.sqlQuoteIdentifier(project);
    return `${written}.${path}`;
+}
+
+function bigQuerySegments(path: string): string[] | undefined {
+   const decoded = decodeDottedTablePath(path, {
+      quoteChar: "`",
+      escapeStyle: "backslash",
+      bareIdentRegex: getDialect("standardsql").tablePathBareIdentRegex,
+      dialectName: "BigQuery",
+   });
+   return decoded.ok ? decoded.segments.map(({ value }) => value) : undefined;
+}
+
+/** Whether `full` is the table that `path`, a dataset and a table, names in some project. */
+export function isInSomeBigQueryProject(full: string, path: string): boolean {
+   const [dataset, table, ...more] = bigQuerySegments(path) ?? [];
+   const [, ...rest] = bigQuerySegments(full) ?? [];
+   return (
+      table !== undefined &&
+      more.length === 0 &&
+      rest.length === 2 &&
+      rest[0] === dataset &&
+      rest[1] === table
+   );
+}
+
+/**
+ * Where a DuckLake connection reads `path`: in its own catalog, which it attaches under
+ * its own name, unless the path names a catalog.
+ */
+export function inOwnCatalog(connectionName: string, path: string): string {
+   const parts = TablePath.parts(path, "duckdb");
+   return parts === undefined ||
+      parts.length > 2 ||
+      (parts.length === 2 && parts[0] === connectionName)
+      ? path
+      : `${connectionName}.${path}`;
 }
 
 const isName = (value: unknown): value is string =>
@@ -531,6 +569,27 @@ export function recordExtractBoundConnection<T extends object>(
    identities.set(bound, of);
    boundScopes.set(bound, scope);
    return bound;
+}
+
+/** What a package's extract-bound connection reads of the session its statements run on. */
+export interface ReadsOwnSession {
+   /**
+    * That DuckDB session's `default_collation`, empty when it sets none:
+    * Publisher's own read, which the model's scope does not judge. Rejects
+    * when the session cannot be read.
+    */
+   sessionCollation(): Promise<string>;
+}
+
+/**
+ * {@link ReadsOwnSession.sessionCollation} of `connection`. Rejects for a
+ * connection that is not extract-bound, and for one that has no such read.
+ */
+export function boundSessionCollation(connection: object): Promise<string> {
+   const { sessionCollation } = connection as Partial<ReadsOwnSession>;
+   return isExtractBound(connection) && typeof sessionCollation === "function"
+      ? sessionCollation.call(connection)
+      : Promise.reject(new Error("no read of an extract-bound session"));
 }
 
 /**

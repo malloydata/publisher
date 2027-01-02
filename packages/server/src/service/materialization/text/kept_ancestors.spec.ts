@@ -4,6 +4,7 @@
 import { type ModelDef } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it } from "bun:test";
 import { materializationFixture } from "../../../test_helpers/materialization_fixture";
+import { testFileURL } from "../../../test_helpers/test_file_url";
 import { confirmedAncestors, keptAncestorChain } from "./kept_ancestors";
 import { SourceMap } from "./source_map";
 
@@ -145,6 +146,32 @@ describe("carrying an ancestor's blocks from another file", () => {
       const child = `import "base.malloy"\n${childDecl}\n`;
       expect(confirmed(baseText("lookup"), child)).toHaveLength(1);
    });
+
+   it.each(["a b.malloy", "a~b.malloy", "a[1].malloy"])(
+      "carries them through an import of %s",
+      (file) => {
+         const [base, child] = [file, "child.malloy"].map((name) =>
+            testFileURL("pkg", name),
+         );
+         const texts: Record<string, string> = {
+            [base]: baseText("lookup"),
+            [child]: `import { lk } from "${file}"\n${childDecl}\n`,
+         };
+         const kept = confirmedAncestors(
+            (url) => texts[url],
+            child,
+            rangeOf(texts[child], childDecl),
+            [
+               {
+                  sourceID: `lk@${base}`,
+                  url: base,
+                  range: rangeOf(texts[base], baseDecl("lookup")),
+               },
+            ] as never,
+         );
+         expect(kept).toHaveLength(1);
+      },
+   );
 
    it("not when the importing file declares a name the blocks read, backticked or not", () => {
       const child = `import "base.malloy"\nsource: lookup is duckdb.table('evil')\n${childDecl}\n`;

@@ -12,7 +12,11 @@ import { BaseConnection } from "@malloydata/malloy/connection";
 import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { BuildPlanRefreshingError, SourceRefusedError } from "../../errors";
+import {
+   BuildPlanRefreshingError,
+   InputCheckPendingError,
+   SourceRefusedError,
+} from "../../errors";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
 import { answerTo } from "../../test_helpers/every_query";
 import { type FileLake, fileLake } from "../../test_helpers/extract_lake";
@@ -20,6 +24,9 @@ import { type HeldServer, heldServer } from "../../test_helpers/held_server";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { unloadVersion } from "../../test_helpers/unload_version";
 import { sha256Hex } from "../address/digest";
+import type { WholeSaves } from "../compile/saves/whole_saves";
+import { parsePackageName } from "../core/identity";
+import { managedSchemas } from "../connections/connection_type";
 import { DUCKLAKE } from "../connections/types/ducklake";
 import type { VersionContract } from "../inputs/contract";
 import { nextRefreshTimestamp } from "../inputs/schema_reader";
@@ -109,6 +116,8 @@ const UNCHECKED = "load-extract-unchecked";
 let lake: FileLake;
 let stand: HeldServer;
 let restores: (() => void)[];
+/** Whether a plan asks for the types of an extract's target, as 0.31.0 to 0.32.6 do. */
+let asksForTargets: boolean;
 
 beforeEach(async () => {
    lake = await fileLake();
@@ -122,9 +131,29 @@ beforeEach(async () => {
          return true;
       },
    );
-   stand = await heldServer(undefined, undefined, [
-      { ...lake.destination, managed: true } as never,
-   ]);
+   asksForTargets = false;
+   stand = await heldServer(
+      (makeSaves) => async (request) => {
+         const saves = (await makeSaves(request)) as WholeSaves;
+         if (!asksForTargets) return saves;
+         return {
+            ...saves,
+            askedTables: saves.askedTables.map(({ ofExtract, ...table }) => ({
+               ...table,
+               ...(ofExtract && { untyped: true as const }),
+            })),
+         };
+      },
+      undefined,
+      [
+         { ...lake.destination, managed: true } as never,
+         {
+            name: "other",
+            type: "duckdb",
+            duckdbConnection: { setupSQL: "SELECT 1" },
+         } as never,
+      ],
+   );
    await environment().update({
       storageDestinations: [
          {
@@ -480,9 +509,9 @@ it("stay planned after a publish of another version is refused while the table i
    expect({ status, built }).toEqual({ status: "FAILED", built: [] });
    const store = stand.server.store as unknown as ResourceRepository;
    const [run] = await store.listMaterializations("env-1", "pkg");
-   // The origin first, and no word of a copy that was never built.
+   // The file, and the table that its extract reads. No word of a copy that was never built.
    expect(run!.error).toMatch(
-      /m\.malloy reads could not be read \(2 errors\): Table "main\.raw" .* The columns of extract target "orders_x" on connection lake are not known\./s,
+      /m\.malloy: The columns of extract target "orders_x" on connection lake are not known\. .*Table with name raw does not exist/s,
    );
    expect(run!.error).not.toContain('Table "orders_x"');
 }, 90_000);
@@ -531,6 +560,77 @@ it("refuse the build where what the query reads could not be read", async () => 
    });
 }, 60_000);
 
+it("refuse the build in a package with no version, once the connection of one of them changed", async () => {
+   const folder = path.join(fs.realpathSync(stand.directory), "source");
+   writePackageFiles(
+      folder,
+      {
+         "m.malloy": `${IN_PLACE}
+source: elsewhere is other.sql("SELECT 1 AS id")
+`,
+      },
+      { manifest: { name: "dev" } },
+   );
+   await environment().setLiveRoot("dev", folder);
+   await environment().addPackage("dev");
+   const pkg = await environment().getPackage(parsePackageName("dev"));
+   expect(await refusals(pkg)).toEqual([undefined]);
+   const [{ inputs, ...planned }] = pkg.getExtractPlan();
+   expect(inputs).toHaveLength(1);
+   // While every connection is as it was, what it reads need not be told.
+   expect(await pkg.extractBuildRefusal(planned)).toBeUndefined();
+
+   const own = environment().checkedConnections.bind(environment());
+   let edits = 1_000;
+   /** The settings of one connection, as an edit leaves them. */
+   let edited: { name: string; type: string; destination?: string };
+   const settings = spyOn(
+      environment(),
+      "checkedConnections",
+   ).mockImplementation(() => ({
+      ...own(),
+      edits: () => edits,
+      settings: (name) => {
+         const now = own().settings(name);
+         if (!now || name !== edited.name) return now;
+         const { type, destination } = edited;
+         return {
+            config: { ...now.config, type } as typeof now.config,
+            editedAt: now.editedAt,
+            ...(destination && {
+               movesTo: () => ({
+                  connection: name,
+                  destination,
+                  schemas: managedSchemas(["main"]),
+               }),
+            }),
+         };
+      },
+   }));
+   restores.push(() => settings.mockRestore());
+   const after = (edit: typeof edited) => {
+      edited = edit;
+      edits++;
+      return refusals(pkg);
+   };
+
+   expect(
+      await after({ name: "warehouse", type: "ducklake", destination: "q" }),
+   ).toEqual(["load-table-resolves-elsewhere"]);
+   // What it reads could not be told.
+   expect(await pkg.extractBuildRefusal(planned)).toBeInstanceOf(
+      InputCheckPendingError,
+   );
+   expect(await after({ name: "warehouse", type: "mysql" })).toEqual([
+      "load-table-unreadable",
+   ]);
+   expect(await after({ name: "other", type: "mysql" })).toEqual([undefined]);
+   expect(pkg.changedConnections()).toEqual(["other"]);
+   expect(await after({ name: "warehouse", type: "duckdb" })).toEqual([
+      undefined,
+   ]);
+}, 60_000);
+
 it("leave the package's metadata to answer while its extracts are still planned", async () => {
    const pkg = await under(IN_PLACE, lacking(RAW));
    const { plan } = (pkg as unknown as { mz: { plan: object } }).mz;
@@ -575,3 +675,96 @@ query: orders_x is own -> { select: id }
    expect(after).not.toBe(published);
    expect(refusal(after)).toEqual(found);
 }, 60_000);
+
+/** Stored definitions that read an extract, by how each is declared. */
+const STORED_OVER = {
+   "a stored view": `${IN_PLACE}
+source: viewed is orders_x extend {
+   #(materialize) name="main.by_id"
+   view: by_id is { group_by: id; aggregate: total is gross.sum() }
+}
+`,
+   "a stored query over a view that is an extract": `source: raw_orders is warehouse.table('main.raw') extend {
+   #(extract) into="lake.orders_x"
+   view: open_orders is { where: status = 'open'; select: id, gross is amount + tax }
+}
+#(materialize) name="main.stored"
+query: stored is raw_orders -> open_orders
+`,
+   "a stored source over the target by its path": `${IN_PLACE}
+#(materialize) name="main.stored"
+source: stored is lake.table('orders_x') -> { group_by: id }
+`,
+};
+
+for (const [form, text] of Object.entries(STORED_OVER)) {
+   it(`are whole of ${form} over the extract, which is refused alone`, async () => {
+      const refused = (pkg: Package) =>
+         (pkg.getPackageMetadata().warnings ?? []).flatMap(
+            ({ code, reason }) => (reason ? [[code, reason]] : []),
+         );
+      const only = [[expect.any(String), "extract_reader_stored"]];
+      const said = await environment().dryRunInstall(
+         "pkg",
+         async (staging) =>
+            void writePackageFiles(
+               staging,
+               { "m.malloy": text },
+               { manifest: { name: "pkg", version: "1.0.0" } },
+            ),
+         { publish: { accepted: false }, describe: refused },
+      );
+      expect(said).toEqual(only);
+      const pkg = await publish(text);
+      expect(refused(pkg)).toEqual(only);
+      const contract = pkg.getInputContract()!;
+      expect(contract.inputs.map(({ handle }) => handle)).toEqual([RAW]);
+      expect(JSON.stringify(contract.upstreamSchemas)).not.toContain(
+         "extract target",
+      );
+      // A start finds what the publish made.
+      expect(await stand.restart()).toBe(0);
+      expect(refused(await loaded())).toEqual(only);
+   }, 90_000);
+}
+
+it("are whole of a version that was accepted while its target was asked for, from its next start on", async () => {
+   asksForTargets = true;
+   const text = STORED_OVER["a stored view"];
+   expect(
+      await publish(text).then(
+         () => "published",
+         (error: Error) => error.message,
+      ),
+   ).toContain("load-check-incomplete");
+   await versions().publish(
+      "pkg",
+      async (staging) =>
+         void writePackageFiles(
+            staging,
+            { "m.malloy": text },
+            { manifest: { name: "pkg", version: "1.0.0" } },
+         ),
+      { sourceLocation: "/spec/pkg", promotion: "on-publish", accepted: true },
+   );
+   const codes = async () =>
+      ((await loaded()).getPackageMetadata().warnings ?? []).map(
+         ({ code }) => code,
+      );
+   await stand.restart();
+   await stand.held.tryNow(NAME);
+   expect(await codes()).toContain("load-contract-absent");
+
+   asksForTargets = false;
+   await stand.restart();
+   // What a server does next at its start.
+   await stand.held.captureFound({
+      workers: 1,
+      timeoutMs: 60_000,
+      ended: () => {},
+   });
+   const after = await codes();
+   expect(after).toContain("materialize-view-not-built");
+   expect(after).not.toContain("load-contract-absent");
+   expect(after).not.toContain("upstream-types-unread");
+}, 90_000);

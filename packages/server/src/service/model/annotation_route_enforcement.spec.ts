@@ -136,6 +136,7 @@ describe("##(filters), deprecated", () => {
          "deprecated-agent-hidden",
          "deprecated-filter",
          "deprecated-filters",
+         "freshness-key-unknown",
          "ingest-retired",
          "preaggregate-retired",
          "text-retired",
@@ -441,6 +442,76 @@ ${RAW} extend {
   #(pipeline) dlt="shop.orders"
   dimension: c is a
 }
+`),
+      ).toEqual([]);
+   });
+});
+
+describe("#(freshness), which no release reads", () => {
+   it.each(["#(Freshness)", "# (freshness)", "#( freshness )"])(
+      "fails as %s too",
+      async (spelling) => {
+         expect(await findings(`${spelling} max="1d"\n${RAW}\n`)).toEqual([
+            expect.objectContaining({
+               code: "freshness-key-unknown",
+               severity: "error",
+               message: expect.stringContaining(
+                  "Publisher has no `#(freshness)` annotation",
+               ),
+            }),
+         ]);
+      },
+   );
+
+   it("only warns on #freshness, a tag with its space left out", async () => {
+      const out = await findings(`#freshness\n${RAW}\n`);
+      expect(out.map((f) => [f.code, f.severity])).toEqual([
+         ["annotation-malformed-route", "warn"],
+      ]);
+   });
+
+   it("fails on each declaration and in a stage, and says what to write", async () => {
+      const out = await findings(`##(freshness) window="1h"
+#(freshness)
+${RAW} extend {
+  #(freshness)max="1d"
+  dimension: c is a
+  #(freshness) max="1d"
+  view: v is {
+    #(freshness) max="1d"
+    group_by: a
+  }
+}
+#(freshness) max="1d"
+query: q is raw -> { group_by: a }
+`);
+      expect(out).toHaveLength(6);
+      for (const finding of out) {
+         expect(finding).toMatchObject({
+            code: "freshness-key-unknown",
+            severity: "error",
+            rewrite: expect.stringContaining("`#(materialize)`"),
+         });
+         expect(finding.message).toMatch(
+            /is not read: Publisher has no `##?\(freshness\)` annotation$/,
+         );
+      }
+   });
+
+   it("leaves today's settings alone, and a bare tag of that name", async () => {
+      expect(
+         await findings(`## freshness.window="1h"
+#(materialize) freshness.window="1h" freshness.max="2d" freshness.fallback="refuse"
+source: stored is duckdb.sql("SELECT 1 AS a") extend {
+  #(rollup) freshness.window="1h"
+  measure: n is count()
+  #(index) freshness.window="1h"
+  dimension: c is a
+  # freshness
+  dimension: d is a
+}
+#(extract) into="lake.main.t" freshness.window="1h" freshness.max="2d"
+source: kept is duckdb.sql("SELECT 1 AS a")
 `),
       ).toEqual([]);
    });

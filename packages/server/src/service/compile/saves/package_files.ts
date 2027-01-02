@@ -44,6 +44,8 @@ interface PackageFile {
    unbound?: true;
    /** Its text is the one written for it. */
    rewritten?: true;
+   /** Its author's text, where `text` is not that. */
+   own?: string;
 }
 
 /** Whether a file can have the name: none can with a host, an encoded slash or a bad escape in it. */
@@ -128,6 +130,12 @@ export class PackageFiles {
 
    readonly textOf = async (path: string): Promise<string | undefined> =>
       (await this.file(path))?.text;
+
+   /** The text of the file at `path` as its author wrote it. */
+   async authorTextOf(path: string): Promise<string | undefined> {
+      const file = await this.file(path);
+      return file?.own ?? file?.text;
+   }
 
    /** Whether there is no text at `path` because it leads out of the package. */
    readonly leadsOut = async (path: string): Promise<boolean> =>
@@ -235,7 +243,10 @@ export class PackageFiles {
       }
       const rewrite = scanned ? this.rewrites.get(path) : undefined;
       const text = rewrite ?? own;
-      const rewritten = rewrite !== undefined && ({ rewritten: true } as const);
+      const rewritten = rewrite !== undefined && {
+         rewritten: true as const,
+         own,
+      };
       // A notebook names no styles of its own.
       if (path.endsWith(NOTEBOOK_FILE_SUFFIX)) {
          return { text, styles: {}, styleFiles: [], ...rewritten };

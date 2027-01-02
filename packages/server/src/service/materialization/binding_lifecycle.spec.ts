@@ -182,7 +182,10 @@ describe("a package that is not a saved version, whose plan left a source out", 
       });
       const pinned = pin(b.snapshot(), new Date());
       expect(
-         storedTablesReached(pinned, new Set([sourceID]), new Map()),
+         storedTablesReached(pinned, new Set([sourceID]), {
+            leftOut: new Map(),
+            notFound: new Set(),
+         }),
       ).toMatchObject([
          { sourceName: "orders", state: "absent", ownRefusal: null },
       ]);

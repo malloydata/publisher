@@ -16,6 +16,8 @@
 # report that did not run.
 # Exit 3, gaps to close before the landing or items flagged for the
 # maintainer, passes.
+# A branch the pattern below matches that is no release line
+# (release/<x.y> or release/<x.y.z>) has no landing: the report says so and passes.
 #
 # Advisory: no ruleset requires it, and the branch watcher and
 # merge-when-green.mjs leave its check out (branch-watch.mjs IGNORED). One

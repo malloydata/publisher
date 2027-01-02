@@ -632,6 +632,7 @@ export class RunLifecycle {
                      ...(failed?.refusedSources
                         ? { refusedSources: failed.refusedSources }
                         : {}),
+                     ...failed?.omitted,
                   };
                   // A background throw answers no request, so log it (with the
                   // stack's frames) or it is invisible in the server's output,

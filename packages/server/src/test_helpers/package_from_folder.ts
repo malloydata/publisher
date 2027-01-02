@@ -7,7 +7,6 @@
  */
 
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
 import { parsePackageName } from "../service/core/identity";
 import { Environment } from "../service/environment/environment";
@@ -22,6 +21,7 @@ import {
 import type { components } from "../api";
 import type { Package } from "../service/package/package";
 import type { Version } from "../storage/DatabaseInterface";
+import { folderForRun } from "./folders_for_run";
 import { checkInputs, holderForSpecs } from "./holder_for_specs";
 import { heldModel } from "./spec_environment";
 import { listPackageTree } from "../utils";
@@ -62,22 +62,26 @@ export async function servedFromFolder({
    pkg: Package;
    reload: () => Promise<Package>;
 }> {
-   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "package-from-"));
-   process.once("exit", () =>
-      fs.rmSync(folder, { recursive: true, force: true }),
-   );
+   const folder = folderForRun("package-from-");
    // The load says it, when the folder is not there.
    const files = await modelFilesIn(packagePath).catch(() => []);
    const malloyConfig = toMalloyConfig(connections);
+   const named =
+      configured?.connections ??
+      (await connectionsNamedIn(packagePath, files, malloyConfig));
    const environment = new Environment(
       environmentName,
       folder,
       {
          malloyConfig,
+         // A type of no connection, as `standardsql` is, tells no dialect: its opening does.
+         dialectNow: (name: string) =>
+            configured
+               ? undefined
+               : named.find((connection) => connection.name === name)?.type,
          releaseConnections: async () => {},
       } as never,
-      configured?.connections ??
-         (await connectionsNamedIn(packagePath, files, malloyConfig)),
+      named,
       configured?.destinations,
    );
    if (versionId !== undefined) {
@@ -174,12 +178,12 @@ async function heldVersion(
    return pkg;
 }
 
-/** The connections that the models read, as an environment's settings list them. */
+/** The connections that the models read, as an environment's settings list them, each with its dialect for a type. */
 async function connectionsNamedIn(
    packagePath: string,
    files: readonly string[],
    { connections }: ReturnType<typeof toMalloyConfig>,
-): Promise<never[]> {
+): Promise<ApiConnection[]> {
    const names = new Set(
       files.flatMap((file) =>
          [
@@ -197,7 +201,7 @@ async function connectionsNamedIn(
          .catch(() => undefined);
       if (connection) found.push({ name, type: connection.dialectName });
    }
-   return found as never[];
+   return found as ApiConnection[];
 }
 
 /** `pkg`, whose models are all in memory, so that a spec reads one with no load. */

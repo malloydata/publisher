@@ -63,7 +63,7 @@ const CANONICAL_ENCODERS: Record<string, Allowed> = {
    "service/governance/filter_binding_guard.ts": {
       count: 1,
       reason:
-         "scrubs a filter's IR for comparison, sorting only a record literal's argument names; not hashed",
+         "scrubs a filter's IR for comparison, its keys in one order; not hashed",
    },
    "service/materialization/plan/materialize_plan.ts": {
       count: 2,
@@ -87,8 +87,8 @@ const OWN_FRAMING: Record<string, Allowed> = {
       reason: "the stored embedding cache's key",
    },
    "retrieval/index/source_summaries.ts": {
-      count: 3,
-      reason: "stored summary cache keys, NUL- and line-framed",
+      count: 1,
+      reason: "a digest of a package's summary inputs, line-framed",
    },
    "retrieval/index/values_index.ts": {
       count: 1,
@@ -594,7 +594,7 @@ function scan(): Record<keyof Sites, Record<string, number>> {
  * Both only fall: a file listed anew lowers another.
  */
 const LISTED_FILES = 21;
-const LISTED_SITES = 31;
+const LISTED_SITES = 29;
 
 const RATCHETS: [keyof Sites, string, Record<string, Allowed>, string][] = [
    [

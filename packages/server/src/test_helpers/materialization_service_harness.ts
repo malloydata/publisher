@@ -117,6 +117,7 @@ export function createMocks(
       createdAt: new Date(),
       updatedAt: new Date(),
       revision: 1,
+      tableMoves: "refuse",
    });
    setPackage(environmentStore, { getBuildPlan: () => null });
 

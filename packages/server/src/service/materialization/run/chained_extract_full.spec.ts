@@ -20,7 +20,7 @@ import { autoMode, type PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
 import { autoExtractOrders } from "./extract_auto_orders";
-import type { ExtractBuildContext } from "./extract_build";
+import { extractBuilder, type ExtractBuildContext } from "./extract_build";
 
 const A = "orders__x0123456789abcdef";
 const B = "orders_copy__x0123456789abcdef";
@@ -241,6 +241,27 @@ describe("a chained incremental extract", () => {
       } finally {
          info.mockRestore();
       }
+   });
+
+   it("is built after its upstream by a host's run, whatever the order of the instructions", async () => {
+      const ctx = context(() => FIRST);
+      const reversed = [instruction(chained, 1), instruction(upstream, 1)];
+      const checked = checkExtractInstructions(reversed, [chained, upstream]);
+      expect(checked.problems).toEqual([]);
+      // The orders come as the instructions did; the builder places them.
+      expect(checked.extracts.map((o) => o.planned.address)).toEqual([B, A]);
+      expect(
+         extractBuilder(checked.extracts, ctx)
+            .nodes()
+            .map((n) => n.order.planned.address),
+      ).toEqual([A, B]);
+      const result = await buildExtracts(checked.extracts, ctx);
+      expect(result.failures).toEqual({});
+      // B read the generation of A that this run built: it names it, and has its rows.
+      expect(result.entries[B].extract?.upstreams).toMatchObject([
+         { kind: "extract", target: upstream.target, generation: 1 },
+      ]);
+      expect(await rowsOf(result.entries[B])).toEqual(["1:1.00", "2:2.00"]);
    });
 
    it("is ordered full by a standalone run, so it equals its upstream after a restatement and a late row", async () => {

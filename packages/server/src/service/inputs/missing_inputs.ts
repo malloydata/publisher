@@ -5,6 +5,7 @@ import {
    DatabaseBusyError,
    databaseBusyMarker,
    type MissingInputAnswer,
+   saysLoginRefused,
 } from "../../errors";
 import { redactSecrets } from "../../redaction";
 import type { FindingDraft } from "./binding_check";
@@ -84,7 +85,12 @@ export function missingInputsAnswer({
  * Throws, for the caller to try again, when one of `missing` was not read because
  * its database had no room or was not reached: nothing of the package is wrong then.
  */
-export function throwIfBusy(missing: readonly MissingInput[]): void {
+export function throwIfBusy(
+   missing: readonly Pick<
+      MissingInput,
+      "connectionName" | "detail" | "isForbidden"
+   >[],
+): void {
    const waits = missing.filter(
       ({ detail, isForbidden }) => !isForbidden && detail && isForNow(detail),
    );
@@ -128,10 +134,13 @@ const HOLDS_CREDENTIAL = {
    why: "A credential does not belong in a model. Change the model, and publish again.",
 };
 
-/** Why an input refuses a new publish: for its author, with credentials masked. */
+/**
+ * Why an input refuses a new publish: for its author, with credentials masked. With
+ * its `files`, it is for the answer to the publish alone.
+ */
 export function inputRefused(input: RefusedInput): FindingDraft {
    if (input.unnamed) return unnamedColumns(input);
-   const { connectionName, kind, asked, reason, detail } = input;
+   const { connectionName, kind, asked, reason, detail, files = [] } = input;
    const { code, said, why } = {
       ...REFUSED[reason],
       ...(input.isForbidden && {
@@ -141,18 +150,84 @@ export function inputRefused(input: RefusedInput): FindingDraft {
       ...(input.holdsCredential && HOLDS_CREDENTIAL),
    };
    const table = redactSecrets(asked, "operator");
+   const read =
+      files.length > 0
+         ? `, which ${files.join(", ")} ${files.length === 1 ? "reads" : "read"},`
+         : "";
    return {
       scope: "package",
       cause: "origin",
       code,
       severity: "error",
-      message: `${kind === "table" ? `Table ${JSON.stringify(table)}` : "An SQL text"} on connection ${connectionName} ${said}.`,
+      message: `${kind === "table" ? `Table ${JSON.stringify(table)}` : "An SQL text"} on connection ${connectionName}${read} ${said}.`,
       why: detail === undefined ? why : `${why} ${detail}`,
       detail: {
          connection: connectionName,
          ...(kind === "table" ? { table } : {}),
       },
    } as FindingDraft;
+}
+
+/** Whether the database rejected the connection's login when `input` was read. */
+const isLoginRefused = ({
+   kind,
+   asked,
+   detail,
+   isForbidden,
+   holdsCredential,
+}: RefusedInput): boolean =>
+   !isForbidden &&
+   !holdsCredential &&
+   detail !== undefined &&
+   saysLoginRefused(detail, kind === "table" ? asked : undefined);
+
+/** What to do once the connection's credentials are right, by what was refused. */
+const AFTER_LOGIN = {
+   publish: "publish again",
+   reload: "reload the package",
+   run: "run again",
+};
+
+/**
+ * Why each of `inputs` is refused: those of a new publish, those that a reload
+ * newly cannot read, or those of a file that a run goes without. A login that
+ * a database rejected is said once for its connection, in the place of the
+ * first input read through it, with what the database said of that one: the
+ * inputs are not what is wrong. An input of that connection that failed for
+ * another reason keeps its own finding.
+ */
+export function refusedFindings(
+   inputs: readonly RefusedInput[],
+   refused: keyof typeof AFTER_LOGIN = "publish",
+): FindingDraft[] {
+   const said = new Set<string>();
+   return inputs.flatMap((input) => {
+      if (!isLoginRefused(input)) return [inputRefused(input)];
+      const { connectionName: connection, reason, detail } = input;
+      if (said.has(connection)) return [];
+      said.add(connection);
+      const count = inputs.filter(
+         (other) =>
+            other.connectionName === connection && isLoginRefused(other),
+      ).length;
+      // Of `inputs` only: a reload and a run are given some of the package's.
+      const unread =
+         count === 1
+            ? "One input read through it was not read."
+            : `${count} inputs read through it were not read.`;
+      return [
+         {
+            scope: "package",
+            cause: "connection",
+            // That of the first input: no code is new.
+            code: REFUSED[reason].code,
+            severity: "error",
+            message: `Connection ${connection} could not sign in to its database, which rejected its login.`,
+            why: `${unread} Check the credentials of the connection, and ${AFTER_LOGIN[refused]}. The database said: ${detail}`,
+            detail: { connection },
+         } as FindingDraft,
+      ];
+   });
 }
 
 /** Why a connection that did not open refuses what reads it. */

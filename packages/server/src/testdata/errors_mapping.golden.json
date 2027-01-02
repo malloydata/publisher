@@ -3771,6 +3771,45 @@
       ]
     }
   },
+  "ExtractOriginChangedError": {
+    "class": "ExtractOriginChangedError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "buildInstructions name credible.x__ead66b000000, made for a database that a connection no longer leads to. Nothing was started. Read the build plan again and instruct the addresses it names.",
+        "reason": "EXTRACT_ORIGIN_CHANGED",
+        "retry": "none",
+        "scope": "copy"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "An unexpected internal error occurred during executeQuery.: buildInstructions name credible.x__ead66b000000, made for a database that a connection no longer leads to. Nothing was started. Read the build plan again and instruct the addresses it names.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "reason": "EXTRACT_ORIGIN_CHANGED",
+      "retry": "none",
+      "scope": "copy",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: buildInstructions name credible.x__ead66b000000, made for a database that a connection no longer leads to. Nothing was started. Read the build plan again and instruct the addresses it names.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "SchemaIncompatibleError": {
     "class": "SchemaIncompatibleError",
     "http": {

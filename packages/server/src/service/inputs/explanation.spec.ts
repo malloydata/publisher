@@ -81,6 +81,13 @@ const AMOUNT_TEXT = columns(ORDERS, {
 const told = async (text: string, ...broken: BrokenInput[]) =>
    callerFinding(broken, await sourceOf(text)).fields?.map((f) => f.name);
 
+const LED: Finding = {
+   kind: "resolves_elsewhere",
+   asked: "d.t",
+   held: "p.d.t",
+   now: "q.d.t",
+};
+
 describe("the caller's part of a broken input", () => {
    it("names the fields that read the column, with Malloy's types, and nothing of the database", async () => {
       const source = await sourceOf(
@@ -425,6 +432,7 @@ describe("the caller's part of a broken input", () => {
          { kind: "sql_refused" },
          { kind: "connection_removed" },
          { kind: "dialect_changed", expected: "duckdb", found: "postgres" },
+         LED,
       ];
       for (const finding of findings) {
          const found = callerFinding([{ input: ORDERS, finding }], unnamed);
@@ -439,6 +447,7 @@ describe("the caller's part of a broken input", () => {
       const findings: Finding[] = [
          { kind: "connection_removed" },
          { kind: "dialect_changed", expected: "duckdb", found: "postgres" },
+         LED,
       ];
       for (const finding of findings) {
          const found = callerFinding([{ input: ORDERS, finding }], source);
@@ -446,7 +455,9 @@ describe("the caller's part of a broken input", () => {
             cause: "connection",
             fixedBy: "operator",
          });
-         expect(JSON.stringify(found)).not.toMatch(/t_orders|"wh"|postgres/);
+         expect(JSON.stringify(found)).not.toMatch(
+            /t_orders|"wh"|postgres|p\.d|q\.d/,
+         );
       }
    });
 });
@@ -476,6 +487,21 @@ describe("the operator's part of a broken input", () => {
       expect(
          operatorFinding({ input: ORDERS, finding: dialect }, "s").why,
       ).toEndWith("The connection was duckdb and is postgres now.");
+   });
+
+   it("says where a name led and leads, or that it leads to no table", () => {
+      const said = operatorFinding({ input: ORDERS, finding: LED }, "s");
+      expect(said.code).toBe("load-table-resolves-elsewhere");
+      expect(said.message).toBe(
+         "A table name that source s uses leads to another table now.",
+      );
+      expect(said.why).toEndWith(
+         "On connection wh, d.t was read at p.d.t, and leads to q.d.t now.",
+      );
+      const nowhere = { ...LED, now: null };
+      expect(
+         operatorFinding({ input: ORDERS, finding: nowhere }, "s").why,
+      ).toEndWith("and leads to no table now.");
    });
 
    it("has Malloy's own code where a declared type names the column, and only there", () => {

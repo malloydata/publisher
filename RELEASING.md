@@ -213,7 +213,8 @@ lists the schemas that own a table or a view. See
   names several packages still appears once in the notes.
 - **The level is `patch`**, or `minor` for a breaking change. A feature is a `patch` too, although
   the Changesets tool calls `minor` a feature: the `Release` check refuses `minor` unless the title
-  carries `!`, and `major`, which would make 1.0.0.
+  carries `!`, and `major`, which would make 1.0.0. The narrow breaking fix that a maintainer ships
+  in a patch stays at `patch` ([below](#landing-a-breaking-change)).
 - **A breaking change must carry one.** The note is the migration step, and the `Release` check
   refuses a `!` title without a changeset.
 
@@ -534,8 +535,9 @@ A breaking change is a PR into the next minor's `release/<minor>` branch, never 
 which stays releasable as a patch. It has a `!` title and a changeset whose note is the migration
 step: what stops working, and what to do instead. The minor's notes list the break first.
 
-A maintainer may ship a narrow breaking fix in a **patch** when hosts need it promptly. Its
-changeset is still marked `[breaking]`, and the change gets a row, marked `(x.y.z)` with the patch's
+A maintainer may ship a narrow breaking fix in a **patch** when hosts need it promptly, and approves
+it by name. Its title has no `!` and its changeset's level is `patch`, because either one would make
+the release a minor. Its changeset is still marked `[breaking]`, and the change gets a row, marked `(x.y.z)` with the patch's
 version, in the upgrade guide of the minor it belongs to. 0.25.1 is the example: it shipped such
 fixes, each with a `(0.25.1)` section or row in `docs/upgrading-to-0.25.md`. Split anything in the PR that is not breaking, such as a fix or an additive field,
 into its own PR, so it ships as a patch and is not read as part of the break.

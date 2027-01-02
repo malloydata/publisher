@@ -9,12 +9,10 @@
  *
  * Most findings are a coded publish warning (`annotation-near-miss`), not a
  * refusal: a route that merely looks like one of ours may be another app's,
- * and the outcome rule warns on what it cannot be sure of. A near miss of a
- * route that governs classification carries a second code
- * (`annotation-access-near-miss`), and so does a word that only says what
- * class a field is (`#(pii)`, `accessWordAdvice`). Two kinds fail the load:
- * a near miss of a route that governs access, or a word that sounds like one
- * (`#(secures)`, `#(private)`: `annotation-access-near-miss`), and a near
+ * and the outcome rule warns on what it cannot be sure of. Two kinds fail the
+ * load: a near miss of a route that governs access or classification, or a
+ * word that sounds like one (`#(secures)`, `#(clasification)`, `#(private)`,
+ * `#(pii)`: `annotation-access-near-miss`, `accessWordAdvice`), and a near
  * miss of a materialization route or directive (`#(materialise)`,
  * `#(extrct)`, `#@ persits`: `materialization-near-miss`), as a
  * misspelled gate does. The gate spellings
@@ -65,7 +63,6 @@ import {
    accessWordAdvice,
    deprecatedRouteCode,
    editDistance,
-   everyLoadRefused,
    foldRouteName,
    governanceRouteOf,
    isAccessRoute,
@@ -74,8 +71,7 @@ import {
    marksAgentHidden,
    MATERIALIZATION_NEAR_MISS_CODE,
    MATERIALIZE_V2_ROUTES,
-   NEAR_MISS_ENFORCED_IN,
-   newPublishRefused,
+   NEW_PUBLISH_REFUSED,
    payloadOfNote,
    PUBLISHER_ROUTES,
    publisherRouteOf,
@@ -157,26 +153,11 @@ import { ruleInTextFindings } from "./rule_in_text";
 export const ANNOTATION_NEAR_MISS_CODE = "annotation-near-miss";
 
 /**
- * The code of a near miss an author may take for protection. A near miss of a
- * route that governs access, such a route where nothing reads it, or a word
- * that sounds like one fails the load, with this its `code`. The same of a
- * route that governs classification warns, with this second in `codes`,
- * after {@link ANNOTATION_NEAR_MISS_CODE}.
+ * The code of a near miss an author may take for protection, which fails the
+ * load: a near miss of a route that governs access or classification, such a
+ * route where nothing reads it, or a word that sounds like one.
  */
 export const ANNOTATION_ACCESS_NEAR_MISS_CODE = "annotation-access-near-miss";
-
-/** How an access near miss is reported: it fails the load. */
-const ACCESS_REFUSED = {
-   outcome: "malformed",
-   code: ANNOTATION_ACCESS_NEAR_MISS_CODE,
-} as const;
-
-/** How a classification near miss is reported: it warns, with both codes. */
-const CLASSIFICATION_WARNED = {
-   outcome: "unservable" as const,
-   code: ANNOTATION_NEAR_MISS_CODE,
-   codes: [ANNOTATION_NEAR_MISS_CODE, ANNOTATION_ACCESS_NEAR_MISS_CODE],
-};
 
 /**
  * The code of the load failure for a model whose annotation walk ran out of
@@ -221,6 +202,11 @@ function currentRoute(route: string): string {
       : route;
 }
 
+/** The routes no release read: another case is caught, a near miss is not. */
+const NEVER_READ_ROUTES: readonly string[] = Object.keys(
+   PUBLISHER_ROUTES,
+).filter((route) => PUBLISHER_ROUTES[route]?.neverReadCode !== undefined);
+
 /** Whether Publisher reads `route`. */
 function routeIsRead(route: string): boolean {
    return route in PUBLISHER_ROUTES;
@@ -261,9 +247,10 @@ function isSwapOf(a: string, b: string): boolean {
 /**
  * Routes whose near miss must be bracketed: `#column` is far likelier the
  * renderer's `# column { width=… }` tag with its space dropped than an
- * attempt at `#(column)`, so it stays a malformed-prefix warning.
+ * attempt at `#(column)`, so it stays a malformed-prefix warning. So does
+ * `#freshness`, since a bare `# freshness` is not judged.
  */
-const BRACKETED_ROUTES: ReadonlySet<string> = new Set(["column"]);
+const BRACKETED_ROUTES: ReadonlySet<string> = new Set(["column", "freshness"]);
 
 /**
  * The bare tag words the Malloy renderer reads as its own, which a bare `#`
@@ -275,11 +262,15 @@ const RENDERER_TAG_WORDS: ReadonlySet<string> = new Set(["column"]);
 /**
  * The words a bare `#` or `##` tag may not open with: each route Publisher
  * owns (reserved routes and aliases included), the renderer's own tag words
- * excepted. `# doc …` is a render tag nothing reads; `#(doc) …` is meant.
+ * excepted, and a route that no release read (`## freshness.window=` has its own
+ * warning). `# doc …` is a render tag nothing reads; `#(doc) …` is meant.
  */
 const BARE_ROUTE_WORDS: ReadonlySet<string> = new Set(
    Object.keys(PUBLISHER_ROUTES).filter(
-      (route) => /^[A-Za-z_]\w*$/.test(route) && !RENDERER_TAG_WORDS.has(route),
+      (route) =>
+         /^[A-Za-z_]\w*$/.test(route) &&
+         !RENDERER_TAG_WORDS.has(route) &&
+         PUBLISHER_ROUTES[route]?.neverReadCode === undefined,
    ),
 );
 
@@ -353,6 +344,14 @@ function misspelledOwnedRoute(name: string): Intended | undefined {
    if (/[/.:]/.test(name)) return undefined;
    const folded = foldRouteName(name);
    if (folded === "") return undefined;
+   const neverRead = NEVER_READ_ROUTES.find((r) => foldRouteName(r) === folded);
+   if (neverRead !== undefined) {
+      return {
+         spelling: `#(${neverRead})`,
+         route: neverRead,
+         retiredSpelling: true,
+      };
+   }
    let best: { route: string; distance: number } | undefined;
    for (const route of OWNED_ROUTES) {
       const target = foldRouteName(route);
@@ -704,10 +703,10 @@ function misspelledGovernanceRoute(text: string): string | undefined {
 
 /**
  * The finding for a note an author may take for protection and Publisher
- * does not read, which fails the load when it is about access and warns when
- * it is about classification: a word that sounds like an access rule (`#(private)`), a
- * near miss of a route that governs access or classification, or such a
- * route spelled right where it is not read and no other check refuses it.
+ * does not read, which fails the load: a word that sounds like an access rule
+ * or a class (`#(private)`, `#(pii)`), a near miss of a route that governs
+ * access or classification, or such a route spelled right where it is not read
+ * and no other check refuses it.
  * `unreadIn` says where a note on a `run:` is written, when nothing reads
  * any route there (`before a \`run:\` statement`).
  */
@@ -720,13 +719,11 @@ function accessNearMiss(
       route: string,
       message: string,
       rewrite: string,
-      refused = isAccessRoute(route),
    ): AnnotationFinding => ({
       route,
-      ...(refused ? ACCESS_REFUSED : CLASSIFICATION_WARNED),
-      message: refused
-         ? message
-         : `${message}; ${everyLoadRefused(NEAR_MISS_ENFORCED_IN)}`,
+      outcome: "malformed",
+      code: ANNOTATION_ACCESS_NEAR_MISS_CODE,
+      message,
       rewrite,
       ...(note.subject ? { subject: note.subject } : {}),
       ...(note.at ? { at: note.at } : {}),
@@ -743,13 +740,12 @@ function accessNearMiss(
    const gate = gateNearMissRoute(note.text);
    const loose = gate ?? looseGovernanceRoute(note.text);
    if (loose === undefined) {
-      const word = accessWordAdvice(note.text);
-      if (word !== undefined) {
+      const advice = accessWordAdvice(note.text);
+      if (advice !== undefined) {
          return finding(
             "",
             `\`${written}\` is not an annotation Publisher reads, so it protects nothing`,
-            word.advice,
-            word.refused,
+            advice,
          );
       }
    }
@@ -782,7 +778,7 @@ function accessNearMiss(
    if (gate !== undefined || loose === undefined) {
       return finding(route, notReadAs(written, `#(${route})`), spelled);
    }
-   // Read as the route, failing closed (`governanceRouteOf`): the warning
+   // Read as the route, failing closed (`governanceRouteOf`): the finding
    // asks for the spelling every reader agrees on.
    const glued = publisherRouteOf(note.text.trimStart()) === route;
    return finding(
@@ -1001,7 +997,10 @@ export function annotationNearMisses(
             route: intended.route,
             outcome: "malformed",
             code: deprecatedRouteCode(intended.route),
-            message: `\`${written}\` is \`${intended.spelling}\` in another case, which is retired`,
+            message:
+               PUBLISHER_ROUTES[intended.route]?.neverReadCode !== undefined
+                  ? `\`${written}\` is not read: Publisher has no \`${intended.spelling}\` annotation`
+                  : `\`${written}\` is \`${intended.spelling}\` in another case, which is retired`,
             rewrite:
                PUBLISHER_ROUTES[intended.route]?.replacedBy ?? "remove it",
             ...where,
@@ -1015,9 +1014,7 @@ export function annotationNearMisses(
       const materialization =
          MATERIALIZATION_ROUTES.has(intended.route) &&
          !MATERIALIZE_V2_ROUTES.has(routeOfNote(note.text.trimStart()) ?? "");
-      const later = materialization
-         ? ""
-         : `; ${newPublishRefused(NEAR_MISS_ENFORCED_IN)}`;
+      const later = materialization ? "" : `; ${NEW_PUBLISH_REFUSED}`;
       findings.push({
          route: intended.route,
          outcome: materialization ? "malformed" : "unservable",

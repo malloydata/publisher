@@ -226,7 +226,8 @@ export class VersionController {
                ),
             ),
       );
-      return environment.describePackage(loaded);
+      // A bind answers its host.
+      return environment.describePackage(loaded, { forAuthor: true });
    }
 
    async setLatest(

@@ -4,7 +4,12 @@
 import { describe, expect, it } from "bun:test";
 import * as path from "path";
 import { pathToFileURL } from "url";
-import { overlayKey, overlayKeyOfPath } from "./overlay_key";
+import {
+   fileKey,
+   overlayKey,
+   overlayKeyOfPath,
+   sameFileURL,
+} from "./overlay_key";
 
 describe("overlayKey", () => {
    const root = path.resolve("/tmp/pkg");
@@ -26,5 +31,28 @@ describe("overlayKey", () => {
       expect(overlayKey("https://example.com/m.malloy")).toBe(
          "https://example.com/m.malloy",
       );
+   });
+});
+
+describe("sameFileURL", () => {
+   it("matches each spelling of a file's URL, and no other file's", () => {
+      for (const name of [
+         "a b.malloy",
+         "é.malloy",
+         "a~b.malloy",
+         "a[1].malloy",
+      ]) {
+         const asked = pathToFileURL(path.resolve("/pkg", name)).href;
+         const decoded = decodeURI(asked);
+         for (const other of [decoded, new URL(decoded).href]) {
+            expect(sameFileURL(asked, other)).toBe(true);
+            expect(sameFileURL(asked, `${other}x`)).toBe(false);
+         }
+      }
+   });
+
+   it("compares what is no URL as text", () => {
+      expect(fileKey("a b")).toBe("a b");
+      expect(sameFileURL("a b", "a%20b")).toBe(false);
    });
 });

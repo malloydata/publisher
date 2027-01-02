@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A plan snapshot names the staged package as `<pkg>` in every fact, so two
- * runs (two stages, two machines) give the same snapshot and a plan-diff
- * row's digest is stable.
+ * A plan snapshot names the staged package as `<pkg>` in every fact, and none
+ * but the compiler key follows the stage's folder, so two runs (two stages,
+ * two machines) give the same snapshot and a plan-diff row's digest is stable.
  */
 
 import { afterAll, describe, expect, it } from "bun:test";
@@ -13,7 +13,7 @@ import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { COMPILE_ROOT, compileURL } from "../../service/core/compile_root";
-import { normalizer, planSnapshot } from "./plan_snapshot";
+import { normalizer, type PlanSnapshot, planSnapshot } from "./plan_snapshot";
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -62,9 +62,26 @@ describe.skipIf(process.platform === "win32")("the compile folder", () => {
    });
 });
 
+/**
+ * `snapshot` without the one fact that follows the stage: Malloy hashes the
+ * sandbox's working folder into it. A plan-diff plans both sides in one stage,
+ * so a compiler key that differs there is a real change, and is reported.
+ */
+function withoutCompilerKeys(snapshot: PlanSnapshot): PlanSnapshot {
+   return {
+      ...snapshot,
+      sources: Object.fromEntries(
+         Object.entries(snapshot.sources).map(([id, source]) => [
+            id,
+            { ...source, compilerKey: undefined },
+         ]),
+      ),
+   };
+}
+
 describe("planSnapshot", () => {
    it(
-      "names a chained build's upstream as <pkg>, whichever stage it is planned in",
+      "is the same whichever stage it is planned in, but for the compiler key",
       async () => {
          const pkg = tempDir("plan-snapshot-pkg-");
          fs.writeFileSync(
@@ -84,6 +101,8 @@ describe("planSnapshot", () => {
                "source: rollup is orders -> { group_by: region; aggregate: total is amount.sum() }",
                '#(materialize) name="ps_by_region"',
                "source: by_region is rollup -> { group_by: region; aggregate: t is total.sum() }",
+               "#(materialize)",
+               "source: by_id is orders -> { group_by: id }",
                "",
             ].join("\n"),
          );
@@ -102,11 +121,23 @@ describe("planSnapshot", () => {
          const dependsOn = first.sources["by_region@<pkg>/m.malloy"]?.dependsOn;
          // Not vacuous: the chained build reads its upstream.
          expect(dependsOn).toEqual(["rollup@<pkg>/m.malloy"]);
-         // An address hashes the staged path, so differs by stage (a plan-diff
-         // plans both sides at one stage); the upstream it names does not.
+         for (const source of Object.values(first.sources)) {
+            // The plan compiled again agrees with the load's.
+            expect(source.textAddress).toBe(source.sourceEntityId);
+            expect(source.compilerKey).toMatch(/^[0-9a-f]{64}$/);
+         }
          expect(
-            (await plan()).sources["by_region@<pkg>/m.malloy"]?.dependsOn,
-         ).toEqual(dependsOn);
+            Object.values(first.sources).map((s) => [s.name, s.tableName]),
+         ).toEqual(
+            expect.arrayContaining([
+               ["rollup", "ps_rollup"],
+               ["by_region", "ps_by_region"],
+               ["by_id", expect.stringMatching(/__by_id__p[0-9a-f]{8}$/)],
+            ]),
+         );
+         expect(withoutCompilerKeys(await plan())).toEqual(
+            withoutCompilerKeys(first),
+         );
       },
       { timeout: 120000 },
    );

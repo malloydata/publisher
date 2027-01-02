@@ -470,77 +470,33 @@ export const DEPRECATIONS = [
    },
    {
       id: "description-forms",
-      kind: "deprecation",
+      kind: "tombstone",
       surface: "annotation",
       oldForm:
          'a given\'s helper text written `#(description="…")`, `#(description) …` or `# description="…"`',
       replacement:
          "`#(doc)`, the one description of what it sits on, a given's helper text included",
-      stage: "warns",
+      stage: "refused",
       deprecatedIn: "0.30.0",
-      removeIn: "0.33.0",
-      waitsOn: {
-         party: "publisher",
-         note: "the refusal, which is not built: packages that still use the form are rewritten first",
-         slips: [
-            {
-               from: "0.31.0",
-               to: "0.32.0",
-               date: "2026-12-25",
-               reason:
-                  "the refusal is not in 0.31.0: it ships with the other annotation refusals",
-               approvedBy: "Kyle Nesbit",
-            },
-            {
-               from: "0.32.0",
-               to: "0.33.0",
-               date: "2026-12-29",
-               reason:
-                  "the refusal is not in 0.32.0: it ships with the other annotation refusals",
-               approvedBy: "Kyle Nesbit",
-            },
-         ],
-      },
+      removeIn: "1.0.0",
       uses: [],
       uncountedBecause:
-         "a package warning names each use (`description-deprecated`, counted on `publisher_annotation_findings_total`)",
+         "a new publish with it is refused; on a version published before, a package warning names each use (`description-deprecated`, counted on `publisher_annotation_findings_total`)",
       docs: "docs/givens.md",
    },
    {
       id: "markdown-off-model",
-      kind: "deprecation",
+      kind: "tombstone",
       surface: "annotation",
       oldForm: "`#(markdown)` on a source, a named query or a given",
       replacement:
          "`#(doc)`, the one description of what it sits on; report prose is a model-level `##|(markdown) name` block",
-      stage: "warns",
+      stage: "refused",
       deprecatedIn: "0.30.0",
-      removeIn: "0.33.0",
-      waitsOn: {
-         party: "publisher",
-         note: "the refusal, which is not built: packages that still use the form are rewritten first",
-         slips: [
-            {
-               from: "0.31.0",
-               to: "0.32.0",
-               date: "2026-12-25",
-               reason:
-                  "the refusal is not in 0.31.0: it ships with the other annotation refusals",
-               approvedBy: "Kyle Nesbit",
-            },
-            {
-               from: "0.32.0",
-               to: "0.33.0",
-               date: "2026-12-29",
-               reason:
-                  "the refusal is not in 0.32.0: it ships with the other annotation refusals",
-               approvedBy: "Kyle Nesbit",
-            },
-         ],
-      },
+      removeIn: "1.0.0",
       uses: [],
       uncountedBecause:
-         "a package warning names each use (`markdown-misplaced`, counted on `publisher_annotation_findings_total`)",
+         "a new publish with it is refused; on a version published before, a package warning names each use (`markdown-misplaced`, counted on `publisher_annotation_findings_total`)",
       docs: "docs/annotation-reference.md",
    },
    {

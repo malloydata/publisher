@@ -168,6 +168,7 @@ One row per file, grouped by what it serves.
 | `build_plan_compile.ts`                | package plan      | A run's plan from the version's file, and the plan compiled on the main thread, for a simulated build or an unfinished load             |
 | `settled_refusals.ts`                  | package plan      | What each refusal record says a query gets under the declared fallback                                                                  |
 | `stored_tables.ts`                     | package plan      | A version's plan over connections that are only a name and a dialect, for the version's own file                                        |
+| `access_reads.ts`                      | package plan      | What the access rules of a source that reaches a stored table or an extract compare, for the version's own file                         |
 | `string_reads.ts`                      | package plan      | What a database is asked about to learn how a source that reaches a stored table compares its strings, for the version's own file       |
 | `refusing_declarations.ts`             | package plan      | The sources declared never to be answered live, for a version whose stored tables cannot be planned                                     |
 | `plan_at_settings.ts`                  | package plan      | The plan of a version's stored tables under the connections of this moment, from its file and with no compile                           |
@@ -192,6 +193,7 @@ One row per file, grouped by what it serves.
 | `plan_layers.ts`                       | freshness         | Layered freshness and query metadata a plan entry resolves                                                                              |
 | `refused_freshness.ts`                 | freshness         | What a declaration refused before it was planned writes of its freshness                                                                |
 | `source_bases.ts`                      | package plan      | What each source is written over, one step up, for the sources whose chain reaches a stored one                                         |
+| `refuse_through_files.ts`              | freshness         | Warns of each source and query that a `refuse` declaration holds through a file which does not import it                                |
 | `gate_join_freshness.ts`               | freshness         | Warns when a gate reads through a join a table bakes in, with no freshness bound                                                        |
 | `incremental_declaration.ts`           | incremental       | The incremental keys of a declaration and the columns a delta writes                                                                    |
 | `incremental_policy.ts`                | incremental       | The gate and advisory findings for an incremental declaration                                                                           |

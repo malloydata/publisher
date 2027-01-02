@@ -25,6 +25,7 @@ import { contractFor } from "../../test_helpers/contract_fixture";
 import { malloyGivensToApi } from "../governance/given";
 import { Model } from "./model";
 import { installSettings } from "../../test_helpers/settings_env";
+import { recordModelCapabilities } from "../../test_helpers/string_capability";
 import { QueryPrivileges } from "../query/model_query_request";
 import { materializationFixture } from "../../test_helpers/materialization_fixture";
 
@@ -111,6 +112,7 @@ async function buildModel(): Promise<Model> {
       modelInfo: modelDefToModelInfo(modelDef),
    });
    model.setServedCopyContext(files.dir, connMap);
+   await recordModelCapabilities(model);
    // The table's contract, as its build records it: the gate's `org_id`
    // stored exact.
    model.setServeBindings(

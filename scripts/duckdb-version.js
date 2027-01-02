@@ -53,6 +53,14 @@ export function toReleaseVersion(raw) {
  * when there is no nested entry (engine already deduped to a single copy) do we
  * fall back to the plain top-level entry.
  *
+ * That single copy is what the root package.json "resolutions" for
+ * `@duckdb/node-api` and `@duckdb/node-bindings` produce. They hold DuckDB at
+ * one version on purpose (2.0.1-r.1 today, where `@malloydata/db-duckdb`
+ * itself asks for an older one), so the lock has no nested entry and this
+ * returns the held version. A Malloy upgrade (scripts/upgrade-malloy.sh)
+ * therefore does not move DuckDB. Remove the two resolutions and the nested
+ * entry comes back, and with it the connector's own version.
+ *
  * bun.lock is JSONC; match the spec strings directly rather than parsing it.
  */
 export function resolveDuckDBSpec(repoRoot = REPO_ROOT) {

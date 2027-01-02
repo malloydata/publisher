@@ -139,6 +139,34 @@ needs no `##! experimental.dialect.sqlserver` pragma. The connection is **read-o
 source serves live. The connector's README lists what the dialect does not translate yet (`nest:`,
 a boolean used as a condition, `all()`/`exclude()`, regular expressions before SQL Server 2025).
 
+## Databricks behind a private certificate authority (`type: "databricks"`)
+
+Publisher checks the certificate of every server a Databricks connection reaches: the workspace, the
+sign-in endpoint and the storage that result files download from. Only `NODE_TLS_REJECT_UNAUTHORIZED=0`
+under Bun changes that, for statements (below). If your network re-signs TLS, or
+the workspace is reached through a name with a private certificate, start Publisher with
+`NODE_EXTRA_CA_CERTS` naming a PEM file that holds that authority's certificate; Node and Bun both
+add it to the authorities they already trust. Without it the connection fails, and
+`POST /connections/test` returns the driver's message, such as `unable to verify the first
+certificate`.
+
+Do not use `NODE_TLS_REJECT_UNAUTHORIZED=0` in place of it. Under Node it changes nothing here. Under
+Bun (the Docker image, a clone) it turns the check off for statements only. Sign-in and result files
+are checked all the same, so where those servers present the private certificate too, a connection
+that signs in with OAuth fails, and so does a result large enough to come in files.
+
+The Docker image already sets `NODE_EXTRA_CA_CERTS` to its Amazon RDS bundle
+(`/etc/ssl/certs/rds-global-bundle.pem`), and the variable names one file. If you also connect to RDS,
+point it at a file holding both.
+
+## BigQuery default project
+
+`defaultProjectId` is the project of a table name that does not give one, such as
+`bigquery.table('dataset.table')`. Set it also where the credential would give the project. A
+published version is refused when a table name leads to another project than it was published with,
+and the server can tell that only from the settings
+([inputs.md](inputs.md#when-a-connection-no-longer-fits-a-version)).
+
 ## BigQuery service-account impersonation
 
 A BigQuery connection can run as a dedicated service account without holding any key

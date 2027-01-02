@@ -33,6 +33,7 @@ import {
    derivePackagePlan,
    observeUnscopedPlanDiagnostics,
 } from "../plan/build_plan";
+import { type RunFiles, runFilesOf } from "./left_out";
 import {
    recordEligibilityRefusals,
    recordOmissions,
@@ -93,6 +94,8 @@ export interface PackageToRun extends RunPlanPackage {
 interface CompiledRunPlan {
    runPlan: RunPlan;
    packagePlan: ReturnType<typeof derivePackagePlan>;
+   /** Absent where this thread compiled the plan. */
+   files?: RunFiles;
 }
 
 /** What a run builds of `pkg`, or, with `asLoaded`, a simulated build. */
@@ -182,7 +185,11 @@ export async function runPlanOf(
          diagnostics,
          () => planToBuild(pkg, from, signal),
       );
-      return { runPlan: runPlanIn(packagePlan, compiled), packagePlan };
+      return {
+         runPlan: runPlanIn(packagePlan, compiled),
+         packagePlan,
+         files: runFilesOf(from),
+      };
    } finally {
       reportPlanDiagnostics(diagnostics, packageName);
    }

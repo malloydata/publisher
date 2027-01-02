@@ -67,17 +67,15 @@ describe("the reload metric", () => {
 
    it("counts a reload whose client disconnected as cancelled", async () => {
       const disconnect = new AbortController();
-      const proto = Package.prototype as unknown as {
-         discoverReports: (...args: unknown[]) => Promise<unknown>;
-      };
-      const original = proto.discoverReports;
+      // A load worker lists the package; this thread asks it to.
+      const original = Package.listOnWorker;
       // The client goes once the reload is under way.
-      const spy = spyOn(proto, "discoverReports").mockImplementation(
-         async function (this: unknown, ...args: unknown[]) {
+      const spy = spyOn(Package, "listOnWorker").mockImplementation(
+         async function (...args: Parameters<typeof Package.listOnWorker>) {
             if (packageLoadSignal()) {
                disconnect.abort(new Error("client disconnected"));
             }
-            return original.apply(this, args);
+            return original.apply(Package, args);
          },
       );
       try {
@@ -135,14 +133,12 @@ describe("the reload metric", () => {
       );
       const disconnect = new AbortController();
       const gone = new Error("client disconnected");
-      const proto = Package.prototype as unknown as {
-         discoverReports: (...args: unknown[]) => Promise<unknown>;
-      };
-      const original = proto.discoverReports;
-      const spy = spyOn(proto, "discoverReports").mockImplementation(
-         async function (this: unknown, ...args: unknown[]) {
+      // A load worker lists the package; this thread asks it to.
+      const original = Package.listOnWorker;
+      const spy = spyOn(Package, "listOnWorker").mockImplementation(
+         async function (...args: Parameters<typeof Package.listOnWorker>) {
             if (packageLoadSignal()) disconnect.abort(gone);
-            return original.apply(this, args);
+            return original.apply(Package, args);
          },
       );
       let failure: unknown;
@@ -201,17 +197,15 @@ describe("a reload of a package not loaded yet", () => {
       expect(env.peekPackage("cold")).toBeUndefined();
       const disconnect = new AbortController();
       const gone = new Error("client disconnected");
-      const proto = Package.prototype as unknown as {
-         discoverReports: (...args: unknown[]) => Promise<unknown>;
-      };
-      const original = proto.discoverReports;
+      // A load worker lists the package; this thread asks it to.
+      const original = Package.listOnWorker;
       let calls = 0;
       // The client goes during the reload proper, after the first load.
-      const spy = spyOn(proto, "discoverReports").mockImplementation(
-         async function (this: unknown, ...args: unknown[]) {
+      const spy = spyOn(Package, "listOnWorker").mockImplementation(
+         async function (...args: Parameters<typeof Package.listOnWorker>) {
             calls += 1;
             if (calls === 2) disconnect.abort(gone);
-            return original.apply(this, args);
+            return original.apply(Package, args);
          },
       );
       let outcome: unknown;

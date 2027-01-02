@@ -48,6 +48,8 @@ interface Shape {
    text: string;
    /** Whether the table bakes the joined gate value in, so it goes stale. */
    stale: boolean;
+   /** Its gate computes its field, so no table answers it. */
+   live?: true;
 }
 
 const SHAPES: Shape[] = [
@@ -68,6 +70,7 @@ source: s is ${FLIGHTS}`,
    {
       label: "a gate dimension over one through an inlined join_one",
       stale: true,
+      live: true,
       text: `#(access_filter) loud in $REGIONS
 #(materialize) name="t_indirect" inline=["carriers"]
 source: s is ${FLIGHTS} extend { dimension: loud is lower(region) }`,
@@ -145,7 +148,7 @@ for (const shape of SHAPES) {
          await disposeScenarios();
       });
 
-      it(`is ${shape.stale ? "stale after the joined source changes, and judged baked" : "live's after the joined source changes, and not judged baked"}`, async () => {
+      it(`is ${shape.live ? "answered live, and judged baked" : shape.stale ? "stale after the joined source changes, and judged baked" : "live's after the joined source changes, and not judged baked"}`, async () => {
          expect(fx.bindings.map((b) => `${b.sourceName}:${b.tier}`)).toEqual([
             "s:database",
          ]);
@@ -154,7 +157,8 @@ for (const shape of SHAPES) {
             malloy: QUERY,
             givens: EAST,
          });
-         expect(before.servedVia).toBe("served_copy");
+         const via = shape.live ? undefined : "served_copy";
+         expect(before.servedVia).toBe(via);
          expect(before.live).toEqual([{ id: 1 }]);
          expect(before.served).toEqual([{ id: 1 }]);
 
@@ -164,9 +168,11 @@ for (const shape of SHAPES) {
             malloy: QUERY,
             givens: EAST,
          });
-         expect(after.servedVia).toBe("served_copy");
+         expect(after.servedVia).toBe(via);
          expect(after.live).toEqual([]);
-         expect(after.served).toEqual(shape.stale ? [{ id: 1 }] : []);
+         expect(after.served).toEqual(
+            shape.stale && !shape.live ? [{ id: 1 }] : [],
+         );
 
          const map = SourceMap.of(fx.model.getModelDef() as never);
          const node = map.nodes().find((n) => n.name === "s")!;

@@ -12,7 +12,10 @@ import type { PostgresConnection } from "@malloydata/db-postgres";
 import type { SQLSourceRequest } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as path from "path";
-import type { GivenInput } from "../service/compile/saves/given_schemas";
+import type {
+   GivenConnection,
+   GivenInput,
+} from "../service/compile/saves/given_schemas";
 import type { MissingInput } from "../service/compile/saves/model_keys";
 import {
    type VersionFile,
@@ -109,7 +112,7 @@ async function readInput(
       } as unknown as SQLSourceRequest,
       {},
    );
-   if (!structDef) throw new Error(error);
+   if (!structDef) return { ...input, schema: null, refused: error! };
    return { ...input, schema: structuredClone(structDef) };
 }
 
@@ -124,7 +127,10 @@ interface MadeVersion {
    database: Database;
 }
 
-/** The version of `files` in `folder`, its saves in `directory`. */
+/**
+ * The version of `files` in `folder`, its saves in `directory`. `others`: connections
+ * beside `database`, whose texts it answers too.
+ */
 export async function makeVersion(
    { folder, directory }: { folder: string; directory: string },
    files: Readonly<Record<string, string>>,
@@ -133,6 +139,7 @@ export async function makeVersion(
    materialization: NonNullable<
       Parameters<typeof makeWholeSaves>[0]["storedTables"]
    >["materialization"] = null,
+   others: readonly GivenConnection[] = [],
 ): Promise<MadeVersion> {
    for (const [name, text] of Object.entries(files)) {
       const file = path.join(folder, name);
@@ -145,7 +152,10 @@ export async function makeVersion(
          directory,
          paths: Object.keys(files).sort(),
          inputs: [],
-         connections: [{ name: database.name, dialect: database.dialectName }],
+         connections: [
+            { name: database.name, dialect: database.dialectName },
+            ...others,
+         ],
          queriesLimited: false,
          storedTables: {
             materialization,

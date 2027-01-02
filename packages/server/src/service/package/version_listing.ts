@@ -13,11 +13,7 @@
  * filters it as `Package` does.
  */
 
-import type {
-   Connection,
-   LookupConnection,
-   MalloyConfig,
-} from "@malloydata/malloy";
+import type { Connection, LookupConnection } from "@malloydata/malloy";
 import type { components } from "../../api";
 import type {
    MaterializationConfigInput,
@@ -28,7 +24,19 @@ import type { CheckRead } from "../inputs/binding_check";
 import type { ModelReads } from "../inputs/model_reads";
 import type { PhysicalTableRead } from "../model/physical_table_reads";
 import type { LoadPackageOutcome } from "./load/package_load_pool";
-import type { ReportFileStatus } from "../reports/report_metrics";
+import type {
+   EntitiesDegradation,
+   recordEntitiesFindings,
+   recordIndexUpstreamsUnknown,
+} from "../../package_load_metrics";
+import type { AuthorSqlInventory } from "../model/author_sql_inventory";
+import type { WorkflowsRead } from "./load/protocol";
+import type { PackageRetrievalSettings } from "./package_retrieval_settings";
+import type {
+   ReportDiscoveryDuring,
+   ReportDiscoverySummary,
+   ReportFileStatus,
+} from "../reports/report_metrics";
 import type { ReportLayout } from "../reports/report";
 import type { ServedReportManifest } from "../reports/report_manifest";
 
@@ -161,9 +169,39 @@ export interface VersionToList {
    }[];
    /** What the package extracts into, once its files are compiled. */
    extractTargets?(): Readonly<ReturnType<ExtractBinder["queryTargets"]>>;
-   /** The package's, for a new publish: their settings say what its authors' SQL may read. */
-   connections?: MalloyConfig;
 }
+
+/** A {@link VersionToList} whose saves are on disk, as plain data: it crosses to the worker as it is. */
+export interface ListingJob
+   extends Pick<
+      VersionToList,
+      | "environmentName"
+      | "packageName"
+      | "folder"
+      | "stored"
+      | "dryRun"
+      | "inputs"
+   > {
+   /** The folder of the saves. */
+   directory: string;
+   made: {
+      path: string;
+      /** Null: no save is of it. */
+      key: string | null;
+      state: string;
+      reads?: Pick<ModelReads, "reaches" | "ruled">;
+   }[];
+   dialects: [connection: string, dialect: string][];
+   targets: Readonly<ReturnType<ExtractBinder["queryTargets"]>>;
+}
+
+/** What listing a version counts. The thread that has the metrics records it. */
+export type ListingCount =
+   | ["discoveryMs", during: ReportDiscoveryDuring, ms: number]
+   | ["discovery", ReportDiscoverySummary]
+   | ["entities", reasons: Parameters<typeof recordEntitiesFindings>[0]]
+   | ["degraded", kinds: EntitiesDegradation[]]
+   | ["upstreams", reasons: Parameters<typeof recordIndexUpstreamsUnknown>[0]];
 
 /** What listing a version gives. */
 export interface ListedVersion {
@@ -175,4 +213,12 @@ export interface ListedVersion {
    refusals: string[];
    /** What refuses a publish alone: a load says it as a warning. Empty: nothing. */
    invalidExplores: string;
+   /** Its manifest's, which this server may not be able to serve. */
+   retrieval: PackageRetrievalSettings;
+   /** By model file, for whoever knows the connections to judge. */
+   authorSql: [modelPath: string, AuthorSqlInventory][];
+   /** What its manifest declares, for the package that serves the version. */
+   workflowsRead: WorkflowsRead;
+   counts: ListingCount[];
+   ms: Record<"discovery" | "lint" | "entities", number>;
 }

@@ -77,14 +77,14 @@ describe("a value index build under a refresh rule", () => {
       return { values: [{ value: "x", count: 1 }], truncated: false };
    };
    const build = (
-      db: Parameters<typeof buildValueIndex>[0]["db"],
+      derived: Parameters<typeof buildValueIndex>[0]["derived"],
       seconds: number,
    ) =>
       buildValueIndex({
          catalog: fixture.catalog,
          parts: new Map<string, DocParts>(),
          cap: 100,
-         db,
+         derived,
          read: {
             environmentStore: {
                getEnvironment: async () => ({
@@ -103,19 +103,19 @@ describe("a value index build under a refresh rule", () => {
       });
 
    it("re-reads a live dimension once its window passes, keeps a stored one, and says when it is next due", async () => {
-      const { db, close } = await openTempDb(createCatalogTables);
+      const { derived, close } = await openTempDb(createCatalogTables);
       try {
          const before = Date.now();
-         const first = await build(db, 3600);
+         const first = await build(derived, 3600);
          expect(asked.sort()).toEqual(["cities", "flights"]);
          expect(first.valuesDueAt).toBeGreaterThanOrEqual(before + 3600_000);
          // Inside the window: both reads reused.
          asked.length = 0;
-         await build(db, 3600);
+         await build(derived, 3600);
          expect(asked).toEqual([]);
          // A window that has passed: only the live dimension is read again.
          asked.length = 0;
-         await build(db, 0);
+         await build(derived, 0);
          expect(asked).toEqual(["flights"]);
       } finally {
          await close();
@@ -123,15 +123,15 @@ describe("a value index build under a refresh rule", () => {
    });
 
    it("is due a window after the read completes, not after it started", async () => {
-      const { db, close } = await openTempDb(createCatalogTables);
+      const { derived, close } = await openTempDb(createCatalogTables);
       const start = Date.parse("2026-12-13T12:00:00.000Z");
       setSystemTime(new Date(start));
       readTakesMs = 2_000;
       try {
-         const first = await build(db, 10);
+         const first = await build(derived, 10);
          // Each read moves the clock 2 s; the live one is read second at
          // the latest, and its window runs from when it finished.
-         const live = await build(db, 10);
+         const live = await build(derived, 10);
          expect(asked).toContain("flights");
          expect(first.valuesDueAt).toBeGreaterThanOrEqual(
             start + 2_000 + 10_000,

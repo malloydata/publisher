@@ -24,6 +24,8 @@ import {
 import { withSteadyNames } from "../../../test_helpers/steady_names";
 import { PackageLoadPool } from "../../package/load/package_load_pool";
 import { compileURL } from "../../core/compile_root";
+import { FileImports } from "../../model/file_imports";
+import { mkSourceID } from "../../core/source_identity";
 import { StoredTablesPlanner } from "../../materialization/plan/stored_tables";
 import { modelReadsOf } from "../../inputs/model_reads";
 import { compiledVersionKey } from "../../address/compiled_model_key";
@@ -462,6 +464,10 @@ source: three is wh.sql("""${chain("%{ two -> { select: * } }")}""")`,
 #(materialize) freshness.fallback=refuse
 source: never_live is v -> { select: * }
 `,
+               "far.malloy": `import "never_live.malloy"
+source: far is never_live -> { select: * }
+source: unrelated is wh.table('shop.orders')
+`,
             });
             expect(saves.made.map(({ state }) => state)).not.toContain(
                "unsaved",
@@ -474,6 +480,14 @@ source: never_live is v -> { select: * }
                      name: "never_live",
                   },
                ],
+               sourceBases: {
+                  [mkSourceID("far", compileURL("far.malloy").href)]: [
+                     {
+                        base: expect.stringContaining("never_live"),
+                        by: "query",
+                     },
+                  ],
+               },
             });
             // These may pass at another time, so the job fails with them.
             for (const error of [
@@ -1200,6 +1214,7 @@ query: q is wh.table('shop.orders') -> { select: id }`;
                const { _modelDef } = await new Runtime({
                   urlReader: files.urlReader,
                   connections,
+                  cacheManager: new FileImports({ connections }),
                })
                   .loadModel(compileURL(file))
                   .getModel();
@@ -1402,6 +1417,7 @@ source: a is missing`,
       expect(two?.version.files).toMatchObject([
          { state: "refused", inputs: [{ name: "shop.orders" }] },
       ]);
+      expect(two!.version.files[0]).not.toHaveProperty("unreadTables");
    });
 
    it("is not written while a file has no save for a reason that may pass", async () => {

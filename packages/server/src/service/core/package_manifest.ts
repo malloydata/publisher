@@ -40,6 +40,18 @@ export type PackageManifestRead =
         message: string;
      };
 
+/** The refusal of a {@link readPackageManifest} that answers a problem. */
+export function manifestProblemError({
+   problem,
+   message,
+}: Extract<PackageManifestRead, { problem: string }>): PackageManifestError {
+   return new PackageManifestError(
+      message,
+      424,
+      problem === "unreadable" ? "file" : "text",
+   );
+}
+
 /**
  * Read the publisher.json of the package at `packagePath`: inside the package
  * only, and a JSON object or nothing. Every reader of the file goes through
@@ -373,7 +385,7 @@ export function parsePackageMaterialization(
 
 /** Any key under `materialization` the package does not read (check 7). */
 const MATERIALIZATION_KEY_UNKNOWN_CODE = "materialization-key-unknown";
-/** Any key in `materialization.freshness` the package does not read (check 8). */
+/** Any key in `materialization.freshness` the package does not read, and a `freshness` at the root (check 8). */
 const MANIFEST_FRESHNESS_KEY_UNKNOWN_CODE = "freshness-key-unknown";
 
 /** The keys `materialization` takes; `queryMetadata` is deprecated, and warns there. */
@@ -449,13 +461,27 @@ function materializationKeyFindings(
 }
 
 /**
- * Fails the load, and so the publish, when `materialization` in
- * publisher.json holds a key nothing reads
+ * Fails the load, and so the publish, when publisher.json has a `freshness` at
+ * its root, or a key under `materialization` that nothing reads
  * ({@link materializationKeyFindings}): every one, one coded line each, so
- * one edit fixes them all.
+ * one edit fixes them all. Every other unknown key at the root is ignored;
+ * this one would read as a limit that nothing holds.
  */
-export function refuseUnknownMaterializationKeys(raw: unknown): void {
-   const findings = materializationKeyFindings(raw);
+export function refuseUnknownMaterializationKeys(
+   manifest: Record<string, unknown>,
+): void {
+   const findings = materializationKeyFindings(manifest.materialization);
+   if (Object.hasOwn(manifest, "freshness")) {
+      findings.unshift({
+         code: MANIFEST_FRESHNESS_KEY_UNKNOWN_CODE,
+         message:
+            `"freshness" at the root of ${PACKAGE_MANIFEST_NAME} is not read. ` +
+            `Write the package's default as "materialization": { "freshness": ` +
+            `{ "window": "24h", "fallback": "live" } }, and a table's own ` +
+            `freshness, freshness.max included, on its annotation, as ` +
+            `#(materialize) freshness.max="48h"; or remove it.`,
+      });
+   }
    if (findings.length === 0) return;
    throw new PackageManifestError(
       findings.map((f) => codedLine(f.message, f.code)).join("\n"),

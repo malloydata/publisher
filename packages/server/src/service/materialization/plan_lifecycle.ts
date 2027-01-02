@@ -340,8 +340,14 @@ export class PlanLifecycle {
    /** Plan the package's extracts again with `plan` (extract_plan_state.ts). */
    refreshExtractPlan(
       plan: () => Promise<readonly PlannedExtract[]>,
+      landed?: () => void,
    ): Promise<void> {
-      return this.extracts.refresh(plan);
+      return this.extracts.refresh(plan, landed);
+   }
+
+   /** Whether the last planning outran its wait and goes on. */
+   get isExtractPlanPending(): boolean {
+      return this.extracts.isPending;
    }
 
    /** Whether the first planning failed, so none is in force. */

@@ -14,14 +14,14 @@ import { NotMadeError } from "../compile/saves/kept_versions";
 import {
    captureVersion,
    type VersionCapture,
+   type RefusedCapture,
 } from "../compile/saves/version_capture";
-import { VersionFiles } from "../compile/saves/version_file";
-import { toList } from "../compile/saves/version_to_list";
+import { type VersionFile, VersionFiles } from "../compile/saves/version_file";
+import { listingJob } from "../compile/saves/version_to_list";
 import { writeVersionFile } from "../compile/saves/whole_saves";
 import type { StartingEnvironment } from "../environment/environment";
 import { describeOutputTypes } from "../extracts/describe_extract";
 import { extractBinderOf } from "../extracts/extract_binding";
-import type { FindingDraft } from "../inputs/binding_check";
 import { Capture } from "../inputs/capture";
 import type { VersionContract } from "../inputs/contract";
 import { shownInput } from "../inputs/missing_inputs";
@@ -34,7 +34,7 @@ import {
 } from "../package/load/package_load_pool";
 import { Package } from "../package/package";
 import { loadOutcomeOrThrow } from "../package/package_load_gates";
-import { connectionsWith, jobIn } from "./kept_contracts";
+import { connectionsWith, jobIn, type VersionAtStart } from "./kept_contracts";
 import type { HeldChecks } from "./live_checks";
 import type { OpenedOnce } from "./opened_once";
 
@@ -53,6 +53,10 @@ export interface CaptureWith {
     * columns of its copy, which is one of these.
     */
    copies?: readonly ManifestEntry[];
+   /** Where the version was compiled to read its names, as its file says. */
+   readAt?: VersionFile["readAt"];
+   /** The connections that no table without a project is read on (`connectionsLeft`). */
+   left?: ReadonlySet<string>;
    /** Before the server is ready: no capture waits for a connection that did not answer. */
    opened?: OpenedOnce;
 }
@@ -78,6 +82,8 @@ export async function captureSaves(
       signal,
       isDryRun = false,
       copies,
+      readAt,
+      left,
       opened,
    }: CaptureWith & {
       /** Where the version's files are. */
@@ -99,12 +105,14 @@ export async function captureSaves(
    | {
         captured: VersionCapture;
         inputsHash: string;
+        /** Its version file. */
+        written: NonNullable<VersionAtStart["written"]>;
         /** Why its models may not be served, each a full text for the author. */
         refusals: readonly string[];
         /** What refuses a publish alone: a load says it as a warning. */
         invalidExplores: string;
      }
-   | { refused: readonly FindingDraft[] }
+   | RefusedCapture
 > {
    const startedAt = performance.now();
    const { packageName, versionId, contentHash, environmentId } = row;
@@ -124,10 +132,12 @@ export async function captureSaves(
          ...environment.extracts(),
          // As at a start: an extract's query compiles, and its origin describes none.
          lastOriginFindings: {},
+         comparedLater: true,
          ...(copies && { entriesAtLoad: Promise.resolve(copies) }),
          capture: {
             answered: (connection) => capture.answered(connection),
             compiled: (model) => capture.compiled(model),
+            ofNoTarget: (read) => capture.ofNoTarget(read),
          },
       },
       async (config) => {
@@ -152,6 +162,8 @@ export async function captureSaves(
                   ),
             },
             copies !== undefined,
+            readAt,
+            left,
          );
          const extracts = declaresExtract ? extractBinderOf(config) : undefined;
          const readerStored = (await extracts?.readerStored()) ?? [];
@@ -191,20 +203,25 @@ export async function captureSaves(
             "refused" in captured ||
             captured.saves.made.some(({ state }) => state === "unsaved")
                ? undefined
-               : await Package.listVersion({
-                    environmentName: environment.environmentName,
-                    packageName,
-                    folder,
-                    dryRun: isDryRun,
-                    ...toList(directory, captured.saves),
-                    ...(extracts && {
-                       extractTargets: () => extracts.queryTargets(),
+               : await Package.listOnWorker(
+                    listingJob({
+                       environmentName: environment.environmentName,
+                       packageName,
+                       folder,
+                       dryRun: isDryRun,
+                       directory,
+                       saves: captured.saves,
+                       targets: extracts?.queryTargets(),
                     }),
-                    ...(isJudged && {
-                       connections:
-                          isJudged === "whole" ? config : openable(config),
-                    }),
-                 });
+                    {
+                       signal,
+                       background,
+                       ...(isJudged && {
+                          connections:
+                             isJudged === "whole" ? config : openable(config),
+                       }),
+                    },
+                 );
          return { captured, listed };
       },
    );
@@ -239,7 +256,9 @@ export async function captureSaves(
    const written = await writeVersionFile(new VersionFiles(directory), {
       ...saves,
       contentHash,
+      contract: captured.known,
       listing: listed?.listing,
+      job: captured.again,
    });
    if (!written) {
       throw new NotMadeError(NOT_COMPILED, {
@@ -250,6 +269,7 @@ export async function captureSaves(
    return {
       captured,
       inputsHash: written.inputsHash,
+      written: { key: written.key, file: written.file },
       refusals: listed?.refusals ?? [],
       invalidExplores: listed?.invalidExplores ?? "",
    };

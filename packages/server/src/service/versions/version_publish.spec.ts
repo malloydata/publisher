@@ -183,6 +183,37 @@ afterEach(async () => {
    await disposeTempStorage({ db, root });
 });
 
+describe("VersionHost.beforeServing", () => {
+   it("runs before a version serves as latest, and for no other version", async () => {
+      const serving: string[] = [];
+      const svc = new VersionService<Loaded>(repo, ENV_ID, store, {
+         ...host(),
+         beforeServing: async ({ versionId }) => {
+            serving.push(`${versionId}, latest is ${await latest()}`);
+         },
+      });
+      const model = "source: s is ";
+      await publish(svc, source("v1", { version: "1.0.0" }, `${model}a`));
+      await publish(svc, source("v2", { version: "2.0.0" }, `${model}b`), {
+         promotion: "explicit",
+      });
+      expect(serving).toEqual(["1.0.0, latest is null"]);
+      await svc.setLatest(PKG, "2.0.0");
+      expect(serving.slice(1)).toEqual(["2.0.0, latest is 1.0.0"]);
+
+      // A start loads each from its row.
+      const next = new VersionService<Loaded>(repo, ENV_ID, store, {
+         ...host(),
+         beforeServing: async ({ versionId }) => {
+            serving.push(`start ${versionId}`);
+         },
+      });
+      await next.cache.get(PKG, "1.0.0");
+      await next.cache.get(PKG, "2.0.0");
+      expect(serving.slice(2)).toEqual(["start 2.0.0"]);
+   });
+});
+
 describe("VersionService.publish", () => {
    it("places, compiles, records and promotes a new version", async () => {
       const svc = service();

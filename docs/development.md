@@ -113,6 +113,12 @@ registered in a Bun preload. Run them from that package (`cd packages/sdk &&
 bun test`) rather than from the repo root, since Bun reads `bunfig.toml` from
 the working directory. `packages/sdk/test/README.md` covers the patterns.
 
+The server's, the CLI's and the scaffolder's specs ignore every `retrieval.*` variable in your shell or a `.env` file
+(`EMBEDDING_API_KEY`, `LLM_API_KEY` and the rest): a preload blanks them, so that no spec, and no server it starts, calls a
+model provider with your key. A spec that needs a provider sets the variables itself, with the address of a stub. No spec
+calls a real one. To try a real provider, use the scripts that ask for one, outside `bun test`:
+`packages/server/scripts/get_context_eval.ts` and `schema_search_eval.ts`.
+
 When several agents, or several projects, share one machine, run each local spec command, suite,
 load loop and push (it runs the pre-push suites) through
 `scripts/dev/spec-slot.sh run [--exclusive] [--places 2] -- <command>`. `--exclusive` is only for a

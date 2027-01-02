@@ -20,7 +20,6 @@ import * as fs from "fs";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { BadRequestError } from "../../errors";
-import { recordConnectionsAsForConformanceHarness } from "../../service/connections/connection_type";
 import { Environment } from "../../service/environment/environment";
 import { parsePackageName } from "../../service/core/identity";
 import { compilerBuildId } from "../../service/materialization/plan/addressing";
@@ -101,6 +100,11 @@ export interface SnapshotSource {
     * added edge to that parent (F2).
     */
    inputName?: string;
+   /**
+    * Malloy's own key for its table. The sandbox's connection digest is in it,
+    * and that hashes the folder the package is staged in: comparable between
+    * two plans made in one stage only.
+    */
    compilerKey?: string;
    /** The wire `sql`, whole. */
    sql: string;
@@ -270,8 +274,9 @@ function publisherVersion(): string {
 
 /**
  * Plan the package at `packageDir`, staged as `<stage>/env/pkg` (the stage is
- * emptied first), and return its snapshot. Planned as the v1 cutover runner
- * plans, the package sandbox standing in for a warehouse.
+ * emptied first), and return its snapshot. The package's sandbox is planned as
+ * the DuckDB it is. Recorded as another type, the plan compiled again here
+ * would not address its tables as the load did.
  */
 export async function planSnapshot(args: {
    packageDir: string;
@@ -296,9 +301,6 @@ async function planStaged(args: {
    fs.cpSync(args.packageDir, pkgDir, { recursive: true });
    const norm = normalizer(pkgDir);
    const restoreSettings = installSettings({ env: {} }).restore;
-   const restoreTypes = recordConnectionsAsForConformanceHarness({
-      duckdb: "postgres",
-   });
    let env: Environment | undefined;
    const snapshot: PlanSnapshot = {
       publisherVersion: publisherVersion(),
@@ -330,14 +332,14 @@ async function planStaged(args: {
          return snapshot;
       }
       const pkg = await env.getPackage(parsePackageName("pkg"), false);
-      snapshot.findings = (pkg.getPackageMetadata().warnings ?? []).map(
-         (w) => ({
-            code: w.code ?? "",
-            ...(w.subject !== undefined ? { subject: w.subject } : {}),
-            message: norm(w.message ?? ""),
-            tier: w.severity ?? "warn",
-         }),
-      );
+      snapshot.findings = (
+         pkg.getPackageMetadata({ accessRuleWarnings: true }).warnings ?? []
+      ).map((w) => ({
+         code: w.code ?? "",
+         ...(w.subject !== undefined ? { subject: w.subject } : {}),
+         message: norm(w.message ?? ""),
+         tier: w.severity ?? "warn",
+      }));
       const owners = await tableOwnersOf(pkg, norm);
       if (owners) snapshot.tableOwners = owners;
       snapshot.unboundParameters = await unboundParametersOf(pkg, norm);
@@ -460,7 +462,6 @@ async function planStaged(args: {
       return snapshot;
    } finally {
       await env?.closeAllConnections().catch(() => {});
-      restoreTypes();
       restoreSettings();
    }
 }

@@ -62,6 +62,7 @@ import {
 import { MergeKeyNullError } from "./incremental_apply";
 import { InlinedJoinNotUniqueError } from "./inline_uniqueness";
 import { RunNotPlannedError } from "../domain/run_not_planned";
+import type { OmittedInRun } from "./omitted_in_run";
 import type { RefusedSource, SourceFailure } from "../domain/types";
 
 /**
@@ -190,6 +191,10 @@ function isUpstreamMissingError(err: unknown): boolean {
    );
 }
 
+/** BigQuery's words for a dataset that is not in the location the job ran in. */
+const BIGQUERY_MISSING_DATASET =
+   /\bNot found: Dataset \S+ was not found in location \S+/;
+
 /**
  * Classify one source's build error on its own, without reference to the rest
  * of the run. See {@link BuildRetryable} for the three answers.
@@ -255,6 +260,12 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    // The warehouse's own code for a statement wrong in itself, or for a
    // privilege the connection lacks.
    if (kind === "deterministic") return false;
+   // BigQuery finds no such dataset where the job ran: the same build fails
+   // the same way until the model, the dataset or the connection's location
+   // changes. A missing table stays unclassified: an earlier build may make it.
+   for (const e of causeChain(err)) {
+      if (BIGQUERY_MISSING_DATASET.test(e.message)) return false;
+   }
 
    // A sandbox that had to spill and could not: the same memory bound as an
    // out-of-memory error, so retryable on the same terms. Its connection
@@ -535,6 +546,8 @@ export class BuildRunFailedError extends Error {
    runFailures?: Record<string, SourceFailure>;
    /** The refused sources `runFailures` does not report, by sourceID. */
    runRefused?: Record<string, RefusedSource>;
+   /** What the run went without ({@link withFailedRunManifest}). */
+   runOmitted?: OmittedInRun;
 
    constructor(message: string, retryable: BuildRetryable) {
       super(message);
@@ -558,6 +571,8 @@ interface FailedRunManifest {
     * `metadata.refusedSources`, as a committed run records them.
     */
    refusedSources?: Record<string, RefusedSource>;
+   /** What the run went without, in its `metadata` as a committed run records it. */
+   omitted?: OmittedInRun;
 }
 
 /** An error a run that built nothing throws, which carries its failures. */
@@ -581,6 +596,7 @@ export function withFailedRunManifest<E extends CarriesRunFailures>(
    } else {
       delete err.runRefused;
    }
+   if (manifest.omitted) err.runOmitted = manifest.omitted;
    return err;
 }
 
@@ -598,6 +614,7 @@ export function failedRunManifestOf(
               refusedSources: err.runRefused as Record<string, RefusedSource>,
            }
          : {}),
+      ...(err.runOmitted ? { omitted: err.runOmitted as OmittedInRun } : {}),
    };
 }
 

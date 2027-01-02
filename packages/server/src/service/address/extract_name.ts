@@ -14,6 +14,9 @@
  *   the data-locating fields of its configuration, never a credential
  *   (extracts/extract_connection_identity.ts), so pointing a connection at other data
  *   re-addresses the extract and rotating its password or key does not;
+ * - the package files it reads, each by path and content;
+ * - the address of each extract whose copy it reads, so a chained extract
+ *   moves when anything under it does;
  * - the environment and package, so a table is reused only within its own
  *   package (two packages with one query pay for two tables).
  *
@@ -47,6 +50,11 @@ export interface ExtractNameInput {
     * by its content, never its server's path.
     */
    files?: readonly string[];
+   /**
+    * Each extract whose copy it reads, by its target (`<connection>.<target>`)
+    * and address: a chained extract moves when anything under it does.
+    */
+   upstreams?: readonly { target: string; address: string }[];
 }
 
 /** `<target>__x<16 hex>`, lower case: the extract's table in its destination schema. */
@@ -67,6 +75,17 @@ export function extractPhysicalName(input: ExtractNameInput): string {
          ]),
          // Only when it reads one, so no other address moves.
          ...(input.files?.length ? [["files", [...input.files].sort()]] : []),
+         // Likewise, only when it reads another extract.
+         ...(input.upstreams?.length
+            ? [
+                 [
+                    "upstreams",
+                    input.upstreams
+                       .map((u) => [u.target.toLowerCase(), u.address])
+                       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+                 ],
+              ]
+            : []),
       ]),
       16,
    );

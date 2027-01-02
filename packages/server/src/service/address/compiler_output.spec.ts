@@ -55,6 +55,13 @@ const BESIDE = [
    "@malloydata/render-validator",
 ];
 
+/** The packages that carry Malloy's own release number. */
+const MALLOY_RELEASED = new Set([
+   ...COMPILER,
+   "@malloydata/render",
+   "@malloydata/render-validator",
+]);
+
 const manifest = (name: string, from?: string) => {
    const own = path.join(MODULES, from ?? "", "node_modules", name);
    const dir = from && fs.existsSync(own) ? own : path.join(MODULES, name);
@@ -352,8 +359,22 @@ it("counts a row's models as good only where this release wrote them", () => {
    // is made another way since (`changes`). An earlier release's `listings`
    // goes into EARLIER_LISTINGS again once one differs by its listings alone.
    expect([...outputsOfGoodModels(stated)]).toEqual([VERSION_OUTPUT]);
+   // Those releases were on Malloy 0.0.442, with its two patches, whatever
+   // Malloy the file states now.
    const before = outputsOf({
       ...stated,
+      versions: Object.fromEntries(
+         Object.entries(stated.versions).map(([name, version]) => [
+            name,
+            MALLOY_RELEASED.has(name) ? "0.0.442" : version,
+         ]),
+      ) as typeof stated.versions,
+      patches: {
+         "@malloydata%2Fdb-duckdb@0.0.442.patch":
+            "0e69e8e91bc9b434edfb88fa9a304ac994f6f688fdddafc7d80a443562eb0e19",
+         "@malloydata%2Frender@0.0.442.patch":
+            "86bedc0c27a5514784805c36414f05e9ecdce45a1c22b0d91754d60fde5faff4",
+      } as unknown as typeof stated.patches,
       changes: stated.changes.slice(0, 1),
       listings:
          "38af39aed097b5b7a2786a7bdf439a3af282407123bb5bf9903892d51bfbe51b",

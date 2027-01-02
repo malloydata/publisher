@@ -88,6 +88,7 @@ Each key's value type, and which keys a later check refuses, are listed under it
 | `#(extract)` | source, query, view | tag | closed |
 | `#(filter)` | deprecated | tag | closed |
 | `#(filters)` | deprecated | list | none |
+| `#(freshness)` | not read | tag | none |
 | `#(index)` | dimension | tag | closed |
 | `#(index_values)` | retired | tag | none |
 | `#(ingest)` | retired | tag | none |
@@ -128,16 +129,16 @@ Deprecated: any note on it where it attaches is `deprecated-agent-hidden`, which
 
 ### `#(carries)`
 
-- **Governs:** classification. A near miss of it that is not refused warns as `annotation-near-miss`, with `annotation-access-near-miss` after it in `codes`.
-- **Attaches to:** A source or a join. Anywhere else: `carries-invalid`, which fails the load; inside a query, on its output or on a `type:`, where annotations of its kind do not go, if the load is not refused, the `annotation-near-miss` warning above, and 0.33.0 fails the load on it, versions already published included.
+- **Governs:** classification. A near miss of it fails the load: `annotation-access-near-miss`, unless a check of its own names it first.
+- **Attaches to:** A source or a join. Anywhere else: `carries-invalid`, which fails the load; inside a query, on its output or on a `type:`, where annotations of its kind do not go, `annotation-access-near-miss`, which fails the load too.
 - **Payload:** A quoted, comma-separated list of the classes the source may expose: `["phi.clinical", "none"]`.
 - **Keys:** None: the payload is not a tag.
 - **Before a statement that declares two or more fields:** `carries-invalid`, which fails the load.
 
 ### `#(classification)`
 
-- **Governs:** classification. A near miss of it that is not refused warns as `annotation-near-miss`, with `annotation-access-near-miss` after it in `codes`.
-- **Attaches to:** A dimension, a measure, a view or a join. Anywhere else: `classification-invalid`, which fails the load; inside a query, on its output or on a `type:`, where annotations of its kind do not go, if the load is not refused, the `annotation-near-miss` warning above, and 0.33.0 fails the load on it, versions already published included.
+- **Governs:** classification. A near miss of it fails the load: `annotation-access-near-miss`, unless a check of its own names it first.
+- **Attaches to:** A dimension, a measure, a view or a join. Anywhere else: `classification-invalid`, which fails the load; inside a query, on its output or on a `type:`, where annotations of its kind do not go, `annotation-access-near-miss`, which fails the load too.
 - **Payload:** A quoted class or a quoted, comma-separated list of classes: `"phi.direct_identifier"`, `["phi.direct_identifier", "gdpr.personal"]`.
 - **Keys:** None: the payload is not a tag.
 - **Cannot be read:** a payload that is not a quoted class or a quoted list is `classification-unparseable`, and a second note on one field `classification-multi-declaration`, which fails the load. A field with no class only warns (`classification-coverage`).
@@ -182,7 +183,7 @@ Retired: any note on it, wherever it is written, is `dbt-retired`, which fails t
 ### `#(doc)`
 
 - **Attaches to:** Anywhere.
-- **Payload:** Free text for a person. The one description of what it sits on, a given's helper text included: retrieval, the Console and a report's controls read it. On a given, the deprecated `#(description=…)` and `# description=` warn as `description-deprecated`, with the rewrite to `#(doc)`, and are read when there is no `#(doc)` until 0.33.0 refuses a new publish with them (a version already published keeps loading). A near miss (`#(docs)`, `#(doc "…")`, `# (doc)`) is not read, and warns with the whole line to write.
+- **Payload:** Free text for a person. The one description of what it sits on, a given's helper text included: retrieval, the Console and a report's controls read it. On a given, the deprecated `#(description=…)` and `# description=` refuse a new publish as `description-deprecated`, with the rewrite to `#(doc)`; a version already published keeps loading with that warning, and reads them where there is no `#(doc)`. A near miss (`#(docs)`, `#(doc "…")`, `# (doc)`) is not read: it refuses a new publish, and a version already published warns, each with the whole line to write.
 - **Keys:** None: the payload is not a tag.
 - **Before `run:`:** `doc-invalid`, which fails the load: nothing reads it there. On a query's output field it describes the field.
 - **Before a statement that declares two or more fields:** `doc-invalid`, which fails the load.
@@ -226,6 +227,10 @@ Deprecated: any note on it where it attaches is `deprecated-filters`, which warn
 - **Attaches to:** The model file (`##`). Anywhere else: `filters-invalid`, which warns (the route's enforcement is `warn`).
 - **Payload:** Deprecated: a list of `"source.dimension"` names that configured a notebook's filter panel. Publisher reads nothing on it.
 
+### `#(freshness)`
+
+Not an annotation that Publisher reads. A note on it, in any case, on a model file, a source, a field, a join, a given, a view or a named query is `freshness-key-unknown`, which fails the load, with the rewrite: write `freshness.window=`, `freshness.max=` or `freshness.fallback=` on the `#(materialize)` or `#(rollup)` of the table it is for (`#(extract)` takes `freshness.window=` and `freshness.max=`, `#(index)` takes `freshness.window=`), or set the package's default, `materialization.freshness`, in publisher.json; or remove it.
+
 ### `#(index)`
 
 - **Attaches to:** A dimension. Anywhere else: `index-invalid`, which fails the load.
@@ -254,8 +259,8 @@ Retired: any note on it, wherever it is written, is `ingest-retired`, which fail
 
 ### `#(markdown)`
 
-- **Attaches to:** The model file (`##`). On a source, a named query or a given: `markdown-misplaced`, which warns until 0.33.0 refuses a new publish with it (a version already published keeps loading). Anywhere else: `markdown-invalid`, which fails the load.
-- **Payload:** Free text for a person. Markdown, shown as a report's prose: a model-level `##|(markdown) name` block. On a source, a query or a given it is read by nothing and warns as `markdown-misplaced`, with the rewrite to `#(doc)`, the one description, until 0.33.0 refuses a new publish with it (a version already published keeps loading).
+- **Attaches to:** The model file (`##`). On a source, a named query or a given: `markdown-misplaced`, which refuses a new publish (a version already published keeps loading, with a warning). Anywhere else: `markdown-invalid`, which fails the load.
+- **Payload:** Free text for a person. Markdown, shown as a report's prose: a model-level `##|(markdown) name` block. On a source, a query or a given it is read by nothing and refuses a new publish as `markdown-misplaced`, with the rewrite to `#(doc)`, the one description; a version already published keeps loading, with that warning.
 - **Keys:** None: the payload is not a tag.
 - **Before a statement that declares two or more fields:** `markdown-invalid`, which fails the load.
 

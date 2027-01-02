@@ -53,6 +53,8 @@ interface World {
   bases?: Record<number, string>;
   /** A PR's merge commit, overriding the fixture's. */
   mergeCommits?: Record<number, string>;
+  /** What `gh pr view` fails with, on stderr, by number. */
+  viewFails?: Record<number, string>;
   /** Logins with write access to the repository; default: kylenesbit. */
   writers?: string[];
   /** With the agent Apps on: the PR's comments as the GraphQL query returns them. */
@@ -217,6 +219,12 @@ function io(world: World) {
       gh(args: string[]) {
         calls.push(["gh", ...args]);
         if (args[0] === "pr" && args[1] === "view") {
+          const fails = world.viewFails?.[Number(args[2])];
+          if (fails) {
+            throw Object.assign(new Error("Command failed: gh pr view"), {
+              stderr: fails,
+            });
+          }
           const pr = { ...(prs[args[2]] ?? world.extraPrs?.[args[2]]) };
           const head = world.heads?.[Number(args[2])];
           if (head) pr.headRefOid = head;
@@ -927,6 +935,43 @@ describe("landing-report", () => {
       "c200000000 \"fix: change (#102)\": on the branch's first-parent line but not a PR's squash or a sync PR's merge (it names #102, which merged into main, not release/0.30)",
     );
     expect(r.out).not.toContain("- [#102]");
+  });
+
+  it("lists a commit whose number is no pull request as a gap, and reports the rest", () => {
+    // `(#3574)` at the end of a subject may name an issue.
+    const world = {
+      commits: [squash(101, "c1"), squash(102, "c2")],
+      prs: [101, 102],
+      listed: [101],
+      base: "release/0.30",
+      changed: ["packages/server/src/service/package/package.ts"],
+      viewFails: {
+        102: "GraphQL: Could not resolve to a PullRequest with the number of 102. (repository.pullRequest)",
+      },
+    };
+    const gap =
+      "c200000000 \"fix: change (#102)\": on the branch's first-parent line but not a PR's squash or a sync PR's merge (it names #102, which is no pull request)";
+    const r = run(["0.30"], io(world).io);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain(gap);
+    expect(r.out).toContain("- [#101]");
+    expect(r.out).not.toContain("- [#102]");
+    // The dry run lists it and passes.
+    const dry = run(["0.30", "--dry-run"], io(world).io);
+    expect(dry.code).toBe(3);
+    expect(dry.out).toContain("it names #102, which is no pull request");
+  });
+
+  it("stops for any other error of a pull request's read", () => {
+    const w = io({
+      commits: [squash(101, "c1"), squash(102, "c2")],
+      prs: [101, 102],
+      listed: [101],
+      base: "release/0.30",
+      changed: ["packages/server/src/service/package/package.ts"],
+      viewFails: { 102: "HTTP 502: Bad Gateway" },
+    });
+    expect(() => run(["0.30", "--dry-run"], w.io)).toThrow("Command failed");
   });
 
   it("escapes file paths and mentions from git and GitHub", () => {
@@ -2244,5 +2289,20 @@ describe("landing-report", () => {
     expect(run(["0.30", "0.31"], w.io).code).toBe(2);
     expect(run(["--patch", "0.29.3", "a..b", "--dry-run"], w.io).code).toBe(2);
     expect(run(["0.30", "--skip-run", "x"], w.io).code).toBe(2);
+    expect(run(["0.30-old", "0.31", "--dry-run"], w.io).code).toBe(2);
+  });
+
+  it("--dry-run of a branch that is no release line says so and exits 0, with no read", () => {
+    // The workflow starts for every branch named release/<digit>...
+    for (const name of ["0.30-old", "0", "0.30.1.2"]) {
+      const w = io({ commits: [], prs: [], changed: [] });
+      const r = run([name, "--dry-run", "--skip-run", "7"], w.io);
+      expect(r).toEqual({
+        code: 0,
+        out: "",
+        err: `release/${name} is no release line (release/<x.y> or release/<x.y.z>): it has no landing to report`,
+      });
+      expect(w.calls).toEqual([]);
+    }
   });
 });

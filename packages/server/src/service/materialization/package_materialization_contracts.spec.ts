@@ -49,3 +49,27 @@ describe("a snapshot's contracts", () => {
       expect(snapshot.contracts?.has("nothing")).toBe(false);
    });
 });
+
+describe("the givens that the gates of a package read", () => {
+   const told = (stored: object | undefined) => {
+      const m = facade();
+      if (stored) m.adopt({ stored } as never);
+      let givens: (() => readonly string[] | null) | undefined;
+      m.serveBinding(
+         {
+            setServingResolvers: (of: { givensOfGates: typeof givens }) => {
+               givens = of.givensOfGates;
+            },
+         } as never,
+         { written: new Map() as never },
+      );
+      return givens!();
+   };
+
+   it("are not known, rather than none, of a version with no stored plan", () => {
+      expect(told(undefined)).toBeNull();
+      expect(told({ gateGivens: ["ORG"], indexes: [], plan: {} })).toEqual([
+         "ORG",
+      ]);
+   });
+});

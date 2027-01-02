@@ -70,16 +70,18 @@ export class SaveStore {
     * flushed before the rename. The folder's entry may not be: a crash can lose
     * the save, which is then made again. Throws when `value` cannot be kept exactly
     * (`NotEncodableError`) or the disk refuses it (its own error, with its code).
+    * `readBack`: what a {@link get} answers now.
     */
    async put(
       key: string,
       value: unknown,
-   ): Promise<{ rawBytes: number; fileBytes: number }> {
+   ): Promise<{ rawBytes: number; fileBytes: number; readBack: unknown }> {
       const target = this.fileOf(key);
-      const { bytes, rawBytes } = await packSave(key, value);
+      const packed = await packSave(key, value);
+      const { bytes, rawBytes } = packed;
       await fs.promises.mkdir(this.directory, { recursive: true });
       await whileBusy(() => writeFileDurably(target, bytes));
-      return { rawBytes, fileBytes: bytes.length };
+      return { rawBytes, fileBytes: bytes.length, readBack: packed.value };
    }
 
    /** What is saved for `key`, with a turn of the event loop after each step. */

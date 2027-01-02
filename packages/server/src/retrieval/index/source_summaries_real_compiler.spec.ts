@@ -21,13 +21,10 @@ import {
    expect,
    it,
 } from "bun:test";
-import * as fs from "fs";
-import * as os from "os";
-import * as path from "path";
 import { setRetrievalConfig } from "../../settings/retrieval_config";
 import type { Package } from "../../service/package/package";
-import { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
-import { createSourceSummariesTable } from "../../storage/duckdb/schema";
+import { memoryDerivedStore } from "../../test_helpers/derived_store_fixture";
+import type { DerivedStore } from "../../storage/derived_store";
 import {
    compileModelFiles,
    storeServing,
@@ -67,26 +64,19 @@ source: orders is duckdb.sql("select 1 as id, 1 as cust_id") extend {
 `,
 };
 
-let tempDir: string;
-let db: DuckDBConnection;
+let derived: DerivedStore;
 
 beforeAll(async () => {
-   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "summary-real-spec-"));
-   db = new DuckDBConnection(path.join(tempDir, "test.db"));
-   await db.initialize();
-   await createSourceSummariesTable(db);
+   derived = await memoryDerivedStore();
 });
 
-afterAll(async () => {
-   await db.close();
-   fs.rmSync(tempDir, { recursive: true, force: true });
-});
+afterAll(() => derived.close());
 
 // The chat model and memo caches of the build, fresh per case.
 let registry: RetrievalRegistry;
 beforeEach(async () => {
    registry = new RetrievalRegistry();
-   await db.run("DELETE FROM source_summaries");
+   await derived.deleteOwned("env");
 });
 
 afterEach(() => {
@@ -115,7 +105,7 @@ describe("source summaries in the index build, over the real compiler's entities
 
       // The build hands the step the package's own list.
       const outcome = await resolveSourceSummaries({
-         db,
+         derived,
          environmentName: "env",
          packageName: "build",
          entities: index.directEntities,
@@ -142,7 +132,12 @@ describe("source summaries in the index build, over the real compiler's entities
       );
       // The request side reads them against the hashes of ITS list. Every row
       // the build stored must pass that check, or it is dropped on every request.
-      const served = await loadSourceSummaries(db, "env", "build", current);
+      const served = await loadSourceSummaries(
+         derived,
+         "env",
+         "build",
+         current,
+      );
       expect([...served.keys()].sort()).toEqual([...current.keys()].sort());
 
       // The second file's `orders` was written from a prompt in which its own

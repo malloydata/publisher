@@ -12,6 +12,13 @@
  */
 export type Unread = "file" | "input";
 
+/** What a package that has no permits answers, as one with no version (package_fit.ts). */
+export type FitAnswer<Finding> =
+   | { permit: true }
+   | { refused: Finding }
+   /** The dialect of a connection is not known, since it did not open. `failed`: why, if that is over. */
+   | { waiting: true; unread: Unread; failed?: unknown };
+
 declare const permitted: unique symbol;
 
 /** Proof that what the SQL reads was judged and may be read. Only permit.ts makes one. */

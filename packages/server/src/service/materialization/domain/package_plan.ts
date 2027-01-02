@@ -136,6 +136,14 @@ interface Unplanned {
    refusing: RefusingDeclaration[];
 }
 
+/** What is known of the stored tables where they could not be planned. */
+export interface UnplannedTables {
+   failed: string;
+   refusing: RefusingDeclaration[];
+   /** What every source of the version is written over. */
+   sourceBases: PackagePlan["sourceBases"];
+}
+
 /** One {@link PackagePlan.sourceBases} entry. */
 export interface SourceBase {
    /** Its sourceID. */

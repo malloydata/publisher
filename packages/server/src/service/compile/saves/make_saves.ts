@@ -14,8 +14,7 @@
  */
 
 import {
-   CacheManager,
-   InMemoryModelCache,
+   type CacheManager,
    Malloy,
    Runtime,
    type Connection,
@@ -25,6 +24,7 @@ import {
 import { fileURLToPath } from "url";
 import { MODEL_FILE_SUFFIX, NOTEBOOK_FILE_SUFFIX } from "../../../constants";
 import { placeholderGivens } from "../../governance/givens";
+import { protectedGivens } from "../../governance/protected_givens";
 import "../../core/annotations/tag_copies";
 import "../../core/native_type_names";
 import { COMPILER_OUTPUT } from "../../address/compiler_output";
@@ -33,6 +33,7 @@ import { COMPILE_ROOT, compileFile } from "../../core/compile_root";
 import { logger } from "../../../logger";
 import { errMessage, importOutsidePackageProblem } from "../../../utils";
 import { withheldFatalMessage } from "../../../duckdb_fatal";
+import { FileImports } from "../../model/file_imports";
 import { importReadOrder } from "../../model/import_order";
 import { modelDefOfModel } from "../../model/ir/compiled_model";
 import {
@@ -46,18 +47,26 @@ import {
    ModelKeys,
    type MissingInput,
    type ParsedTexts,
+   type TableName,
 } from "./model_keys";
 import { readReportTagOfText } from "../../reports/report";
 import { reportReadingOf } from "../../reports/report_manifest";
 import { overlayKey } from "../../core/overlay_key";
 import type { AuthorModelInput } from "../../address/compiled_model_key";
+import { digest, sha256Hex } from "../../address/digest";
+import type { KeptVerdicts } from "../../extracts/extract_live_check";
+import { declaresStoredTable } from "../../extracts/extract_scan";
 import type { IndexedDimension } from "../../materialization/domain/index_upstreams";
 import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
 import type { BuildModels } from "../../materialization/plan/build_models";
+import type { AccessReads } from "../../materialization/domain/access_reads";
 import type { StringReads } from "../../materialization/domain/string_reads";
 import {
+   basesOfUnplanned,
    refusingDeclarations,
    StoredTablesPlanner,
+   accessReadsOf,
+   sourcesOverExtracts,
    stringReadsOf,
    type AskedTable,
    type PlannedFile,
@@ -66,6 +75,7 @@ import {
 import { storedAddressFilesOf } from "../../package/stored_address_files";
 import { PackageFiles, type BoundExtracts } from "./package_files";
 import {
+   targetsIn,
    typesOf,
    type PlannedTables,
    type StoredTablesJob,
@@ -98,6 +108,8 @@ export interface SavesJob {
    queriesLimited: boolean;
    /** Absent: the package's scan bound no extract. One that a file declares is then refused. */
    extracts?: BoundExtracts;
+   /** What was found of them before, for a job that is given none to compare. */
+   verdicts?: KeptVerdicts;
    /**
     * Edited texts, read in place of the package's files or beside them. Nothing is
     * saved then: the answer holds what would be, whole, for every file that an edit
@@ -131,6 +143,11 @@ export type MadeSave = {
     * hears it, and no file holds it.
     */
    unconfigured?: SavedFailure["failed"];
+   /**
+    * Of one that is `refused`: the tables that could not be read and that its own
+    * text names. Its `inputs` have an import's too. No file holds it.
+    */
+   unreadTables?: TableName[];
 } & Outcome;
 
 type Outcome =
@@ -213,7 +230,7 @@ class Maker {
    readonly files: PackageFiles;
    private readonly outcomes = new Map<
       string,
-      Outcome & Pick<MadeSave, "unconfigured">
+      Outcome & Pick<MadeSave, "unconfigured" | "unreadTables">
    >();
    /** What is worked out once every file has its save: each model file's. */
    private readonly models = new Map<string, SavedModel>();
@@ -434,9 +451,11 @@ class Maker {
                this.done(path, failure);
                return;
             }
+            const unreadTables = await this.keys.unreadTablesOf(path);
             this.outcomes.set(path, {
                state: "refused",
                inputs,
+               ...(unreadTables.length > 0 && { unreadTables }),
                ...(failure?.failed && { unconfigured: failure.failed }),
             });
          } else this.unsaved(path, error);
@@ -511,7 +530,12 @@ class Maker {
          }
          return {
             ...(forBuilds
-               ? { buildModels: await planner.buildModels(this.addressed(job)) }
+               ? {
+                    buildModels: {
+                       ...(await planner.buildModels(this.addressed(job))),
+                       files: await this.buildFiles(),
+                    },
+                 }
                : { storedTables: await this.factsOf(planner, job) }),
             askedTables,
             diagnostics,
@@ -541,11 +565,35 @@ class Maker {
                ]
                   .sort(([a], [b]) => byCodepoint(a, b))
                   .map(([, r]) => r),
+               sourceBases: basesOfUnplanned(
+                  this.models,
+                  this.job.folder,
+                  refusing,
+               ),
             },
             askedTables,
             diagnostics,
          };
       }
+   }
+
+   /** What each model file says as written, for a run to know its tables' files by. */
+   private async buildFiles(): Promise<NonNullable<BuildModels["files"]>> {
+      const files: NonNullable<BuildModels["files"]> = {};
+      for (const path of this.job.paths) {
+         if (!path.endsWith(MODEL_FILE_SUFFIX)) continue;
+         const texts: [path: string, hash: string][] = [];
+         for (const reached of await this.keys.reachedBy(path)) {
+            const text = await this.files.authorTextOf(reached);
+            texts.push([reached, sha256Hex(text ?? "")]);
+         }
+         const own = await this.files.authorTextOf(path);
+         files[path] = {
+            texts: digest(["author-texts", ...texts.sort()]),
+            storesTables: own !== undefined && declaresStoredTable(own),
+         };
+      }
+      return files;
    }
 
    private async factsOf(
@@ -559,8 +607,11 @@ class Maker {
          dialectOf: (name) => this.given.dialects.get(name) ?? "",
          holdsExtract: (this.job.extracts?.bound.length ?? 0) > 0,
       });
-      const strings = await this.stringReads(planner.reaching);
-      return { ...planned, strings };
+      const reads = await this.readsOfSources(
+         planner.reaching,
+         planned.gateGivens,
+      );
+      return { ...planned, ...reads };
    }
 
    /** What the addresses of the tables are made of, beside the models. */
@@ -570,6 +621,7 @@ class Maker {
    }: StoredTablesJob): Parameters<StoredTablesPlanner["buildModels"]>[0] {
       return {
          typesOf: typesOf(this.job.inputs),
+         isTarget: targetsIn(this.job.inputs),
          addressFilesOf: (models) =>
             storedAddressFilesOf({
                packagePath: this.job.folder,
@@ -585,17 +637,27 @@ class Maker {
    }
 
    /**
-    * One compile for each source, and one for each field of a source where that fails.
-    * An error in them fails no plan: a source that is left out is one of which it is
-    * not known how it compares strings.
+    * How each source compares strings, and what its access rules compare. One compile
+    * for each source and for the gates on one, and one for each field of a source where
+    * that fails. An error in them fails no plan: a source that is left out is one of
+    * which it is not known how it compares strings, and that no warning speaks of.
     */
-   private async stringReads(
+   private async readsOfSources(
       sources: readonly ReachingSource[],
-   ): Promise<StringReads[]> {
-      const found: StringReads[] = [];
+      gateGivens: readonly string[],
+   ): Promise<{ strings: StringReads[]; access: AccessReads[] }> {
+      const strings: StringReads[] = [];
+      const access: AccessReads[] = [];
+      const seen = new Set(sources.map(({ source }) => source.sourceID));
       for (const [path, save] of this.models) {
          const own = sources.filter(({ modelPath }) => modelPath === path);
-         if (own.length === 0) continue;
+         const overExtracts = (
+            this.job.extracts?.bound.length
+               ? sourcesOverExtracts(path, save.model)
+               : []
+         ).filter(({ source: { sourceID } }) => !seen.has(sourceID));
+         for (const { source } of overExtracts) seen.add(source.sourceID);
+         if (own.length + overExtracts.length === 0) continue;
          const asked = this.given.over(
             async (connections) => {
                const { materializer } = this.plannedFile(
@@ -603,13 +665,21 @@ class Maker {
                   save,
                   connections,
                );
+               const compiles = {
+                  load: (query: string) => materializer.loadQuery(query),
+                  givens: placeholderGivens(save.givens),
+                  mustThrow: ofTheMachine,
+               };
+               const guarded = protectedGivens(save.model, gateGivens);
                for (const source of own) {
-                  const reads = await stringReadsOf(source, {
-                     load: (query) => materializer.loadQuery(query),
-                     givens: placeholderGivens(save.givens),
-                     mustThrow: ofTheMachine,
-                  });
-                  if (reads) found.push(reads);
+                  const reads = await stringReadsOf(source, compiles);
+                  if (reads) strings.push(reads);
+               }
+               for (const source of [...own, ...overExtracts]) {
+                  const rules = await accessReadsOf(source, compiles, (given) =>
+                     guarded.has(given),
+                  );
+                  if (rules) access.push(rules);
                }
             },
             await this.keys.dialectsHeldBy(path),
@@ -623,7 +693,9 @@ class Maker {
             );
          });
       }
-      return found.sort((a, b) => byCodepoint(a.sourceID, b.sourceID));
+      const bySource = (a: { sourceID: string }, b: { sourceID: string }) =>
+         byCodepoint(a.sourceID, b.sourceID);
+      return { strings: strings.sort(bySource), access: access.sort(bySource) };
    }
 
    private plannedFile(
@@ -670,7 +742,7 @@ class Maker {
                written.get(overlayKey(url)) ?? readURL(url),
          },
          connections,
-         cacheManager: new SavedImports(own, async (url) =>
+         cacheManager: new SavedImports({ connections }, own, async (url) =>
             (await this.readsOneOf(written, url))
                ? undefined
                : this.savedImport(url),
@@ -704,9 +776,11 @@ class Maker {
    /** The saved model of the import at `url`. Undefined: Malloy compiles its text. */
    private async savedImport(url: string): Promise<ModelDef | undefined> {
       const path = this.files.pathOf(new URL(url));
-      // Malloy asks by the decoded URL. Where that is another spelling, the
-      // saved model names its file in a way its importers do not.
-      if (path === undefined || this.files.urlOf(path).href !== url) {
+      // An import can name a package's file by a folder outside the compile's: the reader refuses it.
+      if (
+         path === undefined ||
+         this.files.urlOf(path).href !== overlayKey(url)
+      ) {
          return undefined;
       }
       const key = await this.keys.ofFile(path);
@@ -766,23 +840,22 @@ async function modelOf(
 }
 
 /** Hands a compile the saved models of its imports, never its own, and keeps nothing. */
-class SavedImports extends CacheManager {
+class SavedImports extends FileImports {
    constructor(
+      over: FileImports["over"],
       private readonly own: string | undefined,
       private readonly modelOf: (url: string) => Promise<ModelDef | undefined>,
    ) {
-      super(new InMemoryModelCache());
+      super(over);
    }
 
    override async getCachedModelDef(
-      ...[, url]: Parameters<CacheManager["getCachedModelDef"]>
+      ...[reader, url]: Parameters<CacheManager["getCachedModelDef"]>
    ): ReturnType<CacheManager["getCachedModelDef"]> {
       const modelDef = url === this.own ? undefined : await this.modelOf(url);
-      return modelDef && { modelDef, invalidationKeys: {} };
-   }
-
-   override async setCachedModelDef(): Promise<boolean> {
-      return false;
+      return modelDef
+         ? { modelDef, invalidationKeys: {} }
+         : super.getCachedModelDef(reader, url);
    }
 }
 

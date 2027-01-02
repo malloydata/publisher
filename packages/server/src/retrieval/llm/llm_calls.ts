@@ -109,6 +109,8 @@ export class SyncBudgetReached extends Error {
  */
 export class SyncRequestBudget {
    private used = 0;
+   /** Whether a job was refused because the limit was spent. */
+   refused = false;
 
    constructor(readonly limit: number) {}
 
@@ -128,7 +130,10 @@ export class SyncRequestBudget {
     * is never sent.
     */
    async spend<T>(fn: (onRequest: () => void) => Promise<T>): Promise<T> {
-      if (this.exhausted) throw new SyncBudgetReached(this.limit);
+      if (this.exhausted) {
+         this.refused = true;
+         throw new SyncBudgetReached(this.limit);
+      }
       let reported = 0;
       try {
          return await fn(() => {

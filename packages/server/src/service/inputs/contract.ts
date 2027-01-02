@@ -49,7 +49,6 @@ import {
    type UpstreamTable,
 } from "../materialization/domain/upstream_schemas";
 import { duckdb1Names, renamedTypes } from "../duckdb/duckdb_type_names";
-import { canonicalJson } from "../address/digest";
 
 /**
  * The machine form's format; a stored contract in another is not read. A
@@ -117,6 +116,12 @@ export interface InputContract {
    alsoAskedAs?: string[];
 }
 
+/** A connection, and which kind of database it is. */
+export interface ConnectionDialect {
+   name: string;
+   dialect: string;
+}
+
 /** A version's contracts, in the machine form. */
 export interface VersionContract {
    formatVersion: typeof CONTRACT_FORMAT_VERSION;
@@ -125,6 +130,12 @@ export interface VersionContract {
    /** The release that captured it; absent before 0.26.0. */
    capturedBy?: ContractRelease;
    inputs: InputContract[];
+   /**
+    * Every connection that the version names, one with no input too, each once, with the
+    * Malloy dialect that the version is compiled for. In the order of their names. Absent
+    * before 0.33.0: then the inputs alone say it ({@link dialectsOf}).
+    */
+   connections?: ConnectionDialect[];
    /**
     * The native column types of the upstream tables the version's build plan
     * reads, as its publish read them, by `upstreamTableKey`: what the tables'
@@ -169,6 +180,57 @@ export const keepsUntyped = (
 ): boolean =>
    versionId !== undefined &&
    !(inputs?.contract ? inputs.contract.needsTypes : inputs?.isNewPublish);
+
+/**
+ * The dialect of each connection that `contract` says it of, in its list or by an
+ * input. Of a contract that was decoded, the two agree.
+ */
+export function dialectsOf(
+   contract: Pick<VersionContract, "connections" | "inputs"> | undefined,
+): Map<string, string> {
+   const dialects = new Map<string, string>();
+   for (const { name, dialect } of dialectsSaid(contract)) {
+      if (!dialects.has(name)) dialects.set(name, dialect);
+   }
+   return dialects;
+}
+
+/** `dialects` as a contract and a version file list them: in the order of the names. */
+export const listedDialects = (
+   dialects: ReadonlyMap<string, string>,
+): ConnectionDialect[] =>
+   [...dialects]
+      .map(([name, dialect]) => ({ name, dialect }))
+      .sort((a, b) => (a.name < b.name ? -1 : 1));
+
+function dialectsSaid(
+   contract: Pick<VersionContract, "connections" | "inputs"> | undefined,
+): ConnectionDialect[] {
+   const ofInputs = (contract?.inputs ?? []).flatMap(
+      ({ connectionName: name, schema }) => {
+         const { dialect } = (schema ?? {}) as { dialect?: unknown };
+         return typeof dialect === "string" ? [{ name, dialect }] : [];
+      },
+   );
+   return [...(contract?.connections ?? []), ...ofInputs];
+}
+
+/** The paths, other than its handle, that `input`, a table, is held for. */
+export function otherPathsOf({
+   connectionName,
+   handle,
+   schema,
+   alsoAskedAs = [],
+}: InputContract): string[] {
+   const name = (schema as { name?: unknown } | null | undefined)?.name;
+   // Malloy names each read of a table so. A name in another form is no path.
+   const prefix = `${connectionName}:`;
+   const named =
+      typeof name === "string" && name.startsWith(prefix)
+         ? [name.slice(prefix.length)]
+         : [];
+   return [...alsoAskedAs, ...named].filter((path) => path !== handle);
+}
 
 /** An input by its connection and handle. */
 export type InputName = Pick<InputContract, "connectionName" | "handle">;
@@ -543,19 +605,6 @@ export function contractsMalloyText(contract: VersionContract): string {
    ].join("\n");
 }
 
-/**
- * Whether two contracts hold the same inputs: compared on `inputs` alone,
- * as a host compares them, so when each was captured (`capturedAt`) and the
- * format it was written in (`formatVersion`) never make them differ. Object
- * keys compare in any order; arrays (inputs, columns) in theirs.
- */
-export function sameContractInputs(
-   a: Pick<VersionContract, "inputs">,
-   b: Pick<VersionContract, "inputs">,
-): boolean {
-   return canonicalJson(a.inputs) === canonicalJson(b.inputs);
-}
-
 /** One input's contract as the publish answer lists it (`inferredContracts`). */
 export interface InferredContractWire {
    connectionName: string;
@@ -606,10 +655,53 @@ export class ContractTypeUncheckedError extends ContractUnreadableError {
 }
 
 /**
- * What this release cannot check of a contract, by input and column; undefined for
- * another error. For callers: a declared input's handle is the author's own.
+ * A contract that gives one connection two dialects, as a host can send or a release
+ * before 0.33.0 may have left. Which of the two the version was compiled for, nothing
+ * says.
  */
-export function uncheckedTypeIn(error: unknown): string | undefined {
+class ContractDialectsError extends ContractUnreadableError {
+   constructor(readonly why: string) {
+      super(`The contract is unreadable: ${why}`);
+   }
+}
+
+/** Throws a {@link ContractDialectsError} where `contract` gives a connection two dialects. */
+function checkDialects(contract: VersionContract): void {
+   const dialects = dialectsOf(contract);
+   for (const { name, dialect } of dialectsSaid(contract)) {
+      const first = dialects.get(name)!;
+      if (first === dialect) continue;
+      // Only what reads as a name is quoted back from the contract.
+      const which = isHandleText(name)
+         ? `connection ${JSON.stringify(name.length > MOST_QUOTED ? `${name.slice(0, MOST_QUOTED)}…` : name)}`
+         : "a connection";
+      const kinds =
+         isDialectName(first) && isDialectName(dialect)
+            ? `, ${first} and ${dialect}`
+            : "";
+      throw new ContractDialectsError(
+         `it gives ${which} two kinds of database${kinds}`,
+      );
+   }
+}
+
+/** What mends a version whose contract cannot be used ({@link unusableIn}). */
+export const MENDS_CONTRACT =
+   "Send the right contract file as `contractLocation`, or publish a new version.";
+
+/** The characters of a connection's name that a message quotes. */
+const MOST_QUOTED = 200;
+
+const isDialectName = (value: unknown): value is string =>
+   typeof value === "string" && /^\w{1,64}$/.test(value);
+
+/**
+ * What of a contract this release cannot use, by its input and columns or by its
+ * connection; undefined for another error. For callers: a declared input's handle is
+ * the author's own.
+ */
+export function unusableIn(error: unknown): string | undefined {
+   if (error instanceof ContractDialectsError) return error.why;
    if (!(error instanceof ContractTypeUncheckedError)) return undefined;
    const { connectionName, handle, fields } = error.unchecked;
    return `the declared input ${handle} on ${connectionName} has a type that this release cannot check in ${
@@ -841,7 +933,8 @@ function inputProblem(input: unknown, i: number): string | undefined {
  * left out does not load. An input named twice is left out each time: neither entry is
  * the input's one baseline. Throws {@link ContractUnreadableError} only
  * when the contract as a whole cannot be read: not an object, no
- * `formatVersion`, no `capturedAt` or no `inputs` list;
+ * `formatVersion`, no `capturedAt` or no `inputs` list, or a connection with two
+ * dialects;
  * {@link ContractFormatNewerError} for a `formatVersion` later than this
  * release's; and {@link ContractTypeUncheckedError} for a declared type the
  * check cannot declare.
@@ -895,6 +988,18 @@ export function decodeContractInputs(raw: unknown): DecodedContract {
       )
    ) {
       delete r.unstorable;
+   }
+   if (
+      r.connections !== undefined &&
+      !(
+         Array.isArray(r.connections) &&
+         r.connections.every(
+            (c) =>
+               isRecord(c) && isHandleText(c.name) && isDialectName(c.dialect),
+         )
+      )
+   ) {
+      fail("connections is not a list of names and dialects");
    }
    if (!Array.isArray(r.inputs)) fail("inputs is not an array");
    const skipped: SkippedContractInput[] = [];
@@ -964,10 +1069,9 @@ export function decodeContractInputs(raw: unknown): DecodedContract {
       }
    }
    skipped.sort((a, b) => a.index - b.index);
-   return {
-      contract: { ...(r as unknown as VersionContract), inputs },
-      skipped,
-   };
+   const contract = { ...(r as unknown as VersionContract), inputs };
+   checkDialects(contract);
+   return { contract, skipped };
 }
 
 /**

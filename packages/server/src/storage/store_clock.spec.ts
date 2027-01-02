@@ -44,16 +44,19 @@ describe("a time that is written and read back", () => {
    let repo: ResourceRepository;
 
    beforeEach(async () => {
-      // On this run's backend. A Postgres one is as a server that is not in
-      // UTC (spec_catalog.ts).
+      // On this run's backend, in a session that is not in UTC: its own clock,
+      // cast to a TIMESTAMP, is then hours off, wherever this runs.
       ({ db, close } = await openSpecCatalog());
+      await db.run("SET TimeZone = 'America/St_Johns'");
       repo = createDuckDBRepository(db);
    });
    afterEach(() => close());
 
    it("is the same instant, and is stored as its UTC wall time", async () => {
       const before = Date.now();
-      const env = await repo.createEnvironment({ name: "e", path: "/e" });
+      const { id } = await repo.createEnvironment({ name: "e", path: "/e" });
+      // From the store: `createEnvironment` answers the time it was given.
+      const env = (await repo.getEnvironmentById(id))!;
       const run = await repo.createMaterialization(env.id, "p", "PENDING");
       const at = new Date("2026-07-01T23:30:00.000Z");
       await repo.updateMaterialization(run.id, { startedAt: at });

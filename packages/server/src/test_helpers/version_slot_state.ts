@@ -33,37 +33,3 @@ export function versionSlotOf(
 ): VersionSlot {
    return (env as unknown as SlotReader).stateSlot(packageName, versionId);
 }
-
-/**
- * One field of every version slot, read and written as the per-version map
- * it replaced: keyed by `JSON.stringify([package, version])`.
- */
-export function versionSlotField<V>(
-   env: Environment,
-   field: {
-      get(slot: VersionSlot): V | undefined;
-      set(slot: VersionSlot, value: V | undefined): void;
-   },
-): {
-   get(key: string): V | undefined;
-   has(key: string): boolean;
-   set(key: string, value: V): void;
-   delete(key: string): void;
-} {
-   const parse = (key: string) => JSON.parse(key) as [string, string];
-   return {
-      get: (key) => {
-         const slot = peekVersionSlot(env, ...parse(key));
-         return slot ? field.get(slot) : undefined;
-      },
-      has: (key) => {
-         const slot = peekVersionSlot(env, ...parse(key));
-         return slot !== undefined && field.get(slot) !== undefined;
-      },
-      set: (key, value) => field.set(versionSlotOf(env, ...parse(key)), value),
-      delete: (key) => {
-         const slot = peekVersionSlot(env, ...parse(key));
-         if (slot) field.set(slot, undefined);
-      },
-   };
-}

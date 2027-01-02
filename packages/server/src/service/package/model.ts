@@ -27,7 +27,11 @@ import { DataStyles } from "@malloydata/render";
 import { withSpan } from "../../telemetry";
 import { recordServedCopyOutcome } from "../../materialization_metrics";
 import type { QueryServingHost } from "../query/query_serving";
-import { makeLegs, PersistedQueryServe } from "../materialization/serve/leg";
+import {
+   makeLegs,
+   PersistedQueryServe,
+   storedMayAnswer,
+} from "../materialization/serve/leg";
 import { SourceMap } from "../materialization/text/source_map";
 import {
    ModelServing,
@@ -170,6 +174,7 @@ import {
    REQUEST_CHAIN_MAX_NAMES,
    type GovernorHost,
 } from "../governance/query_governor";
+import { givensOfGates, protectedGivens } from "../governance/protected_givens";
 import { type SiblingModelDefResolver } from "../governance/filter_binding_guard";
 // Aliased with an `Impl` suffix because `Model` declares private wrapper
 // methods of the same names; without the alias, converting one of them to an
@@ -539,6 +544,14 @@ export class Model {
       reader: () => ReadonlyMap<string, InputVerdict> | undefined,
    ): void {
       this.inputRefusals = reader;
+   }
+
+   private askFit: ModelServingHost["askFit"];
+
+   /** Asks what `askFit` gives before SQL of this model runs, or is shown. A permit decides in its place. */
+   public setAskFit(askFit: NonNullable<ModelServingHost["askFit"]>): void {
+      this.askFit = askFit;
+      this.servingMemo = undefined;
    }
 
    private askPermit: ModelServingHost["askPermit"];
@@ -4135,6 +4148,18 @@ export class Model {
       return this.modelMaterializer?.loadQuery(text);
    }
 
+   /** The givens that decide what a caller may see (`governance/protected_givens.ts`). */
+   private protectedGivens(): ReadonlySet<string> {
+      const { modelDef } = this;
+      if (!modelDef) return new Set();
+      this.ownGateGivens ??= givensOfGates(modelDef);
+      return protectedGivens(modelDef, [
+         ...this.ownGateGivens,
+         ...(this.policy.givensOfGates?.() ?? []),
+      ]);
+   }
+   private ownGateGivens: string[] | undefined;
+
    /** This model's query pipeline (model_serving.ts), made on first use. */
    private get serving(): ModelServing {
       this.servingMemo ??= new ModelServing(this.servingPort());
@@ -4149,6 +4174,7 @@ export class Model {
             extractBinderOf(this.servedCopyContext?.[1])?.queryTargets() ?? [],
          inputVerdicts: () => this.inputRefusals?.(),
          ...(this.askPermit ? { askPermit: this.askPermit } : {}),
+         ...(this.askFit ? { askFit: this.askFit } : {}),
          onWarehouseRejection: (compiled) => this.onRejection?.(compiled),
          sourceChainOf: (struct, modelDef) => sourceChain(struct, modelDef),
          sourcesBuiltOn: (reads) =>
@@ -4166,6 +4192,20 @@ export class Model {
          givens: () => this.givens,
          snapshot: () => this.servingSnapshot(),
          factsFor: (runnable) => this.factsFor(runnable),
+         storedMayAnswer: async (runnable, bypassesGates, snapshot) => {
+            // A package with no list of the givens that its gates read
+            // cannot tell a filter from an access rule.
+            if (this.policy.givensOfGates?.() === null) return false;
+            const isProtected = this.protectedGivens();
+            return storedMayAnswer(runnable, {
+               gates: bypassesGates
+                  ? []
+                  : await this.governor.entryPointConditions(runnable),
+               isProtected: (given) => isProtected.has(given),
+               facts: this.versionFacts(),
+               snapshot,
+            });
+         },
          reportIncompatible: (handles) =>
             this.policy.reportIncompatible?.(handles),
          servedCopy: () => this.servedCopy,

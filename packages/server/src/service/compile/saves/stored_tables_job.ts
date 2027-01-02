@@ -8,16 +8,15 @@
  */
 
 import type { components } from "../../../api";
+import { SAVED_TARGET_SCHEMA } from "../../core/saved_target";
+import type { UnplannedTables } from "../../materialization/domain/package_plan";
 import type { ExtractReaderStoredSource } from "../../materialization/domain/plan_input";
 import {
    upstreamTableKey,
    type UpstreamSchemaReading,
    type UpstreamTable,
 } from "../../materialization/domain/upstream_schemas";
-import type {
-   RefusingDeclaration,
-   StoredTables,
-} from "../../materialization/plan/stored_tables";
+import type { StoredTables } from "../../materialization/plan/stored_tables";
 import type { storedAddressFilesOf } from "../../package/stored_address_files";
 import type { GivenInput } from "./given_schemas";
 
@@ -45,9 +44,7 @@ export interface StoredTablesJob {
 }
 
 /** `failed`: they could not be planned, though every model compiled. */
-export type PlannedTables =
-   | StoredTables
-   | { failed: string; refusing: RefusingDeclaration[] };
+export type PlannedTables = StoredTables | UnplannedTables;
 
 /**
  * What of a reading an address holds. Not what an earlier read stood in for, nor
@@ -82,6 +79,28 @@ export function typesOf(inputs: readonly GivenInput[]) {
       }
    }
    return (table: UpstreamTable) => types.get(upstreamTableKey(table));
+}
+
+/**
+ * Whether the table that a version asks for by `name` is an extract's target: it is
+ * given back under another name, that of a target, only where the package declares it.
+ * Here and not in `core/saved_target.ts`, whose hash is in the key of every version's
+ * file: this is no rule of what a load may serve.
+ */
+const isSavedTarget = (name: string, tablePath: string): boolean =>
+   name !== tablePath && tablePath.startsWith(`${SAVED_TARGET_SCHEMA}.`);
+
+/** Of the tables that a plan asks for: whether `inputs` has it as an extract's target. */
+export function targetsIn(inputs: readonly GivenInput[]) {
+   const targets = new Set(
+      inputs.flatMap(({ connection: connectionName, ...input }) => {
+         const table = input.kind === "table" && input.schema?.tablePath;
+         return table && isSavedTarget(input.name, table)
+            ? [upstreamTableKey({ connectionName, table })]
+            : [];
+      }),
+   );
+   return (table: UpstreamTable) => targets.has(upstreamTableKey(table));
 }
 
 /**

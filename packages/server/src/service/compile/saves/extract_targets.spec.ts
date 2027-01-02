@@ -6,7 +6,7 @@
 import { Runtime } from "@malloydata/malloy";
 import { expect, it, spyOn } from "bun:test";
 import type { ExtractOwnQuery } from "../../extracts/own_query";
-import { withExtractTargets } from "./extract_targets";
+import { extractTargetsOf, withExtractTargets } from "./extract_targets";
 import type { GivenInput, ReadInputs } from "./given_schemas";
 import type { MissingInput } from "./model_keys";
 import { runSavesJob } from "./whole_saves";
@@ -296,3 +296,49 @@ it.each([
       runSavesJob(job, async () => ({ inputs: [], connections: [] })),
    ).rejects.toThrow("no valid extracts");
 });
+
+it.each([
+   ["compiles", "", 3],
+   ["does not compile", "source: bad is nothing extend {}\n", 0],
+])(
+   "compiles a file that declares several extracts once, for the comparison of all: it %s",
+   async (_, before, compared) => {
+      const file = `${before}source: raw is pg.table('src')`;
+      const queries = ["a", "b", "c"].map((target) => ({
+         ...own(target, "pg.table('src')"),
+         compared: {
+            id: target,
+            modelPath: "m.malloy",
+            expression: "raw -> { select: id }",
+            text: `query: x is pg.table('src') -> { select: id }`,
+            declared: { queryName: target },
+         },
+      }));
+      const targets = extractTargetsOf(
+         {
+            extracts: { definitions: [], queries },
+            inputs: [
+               {
+                  ...table("pg", "src"),
+                  schema: columns("pg", "src"),
+               } as GivenInput,
+            ],
+            connections: ["pg", "credible"].map((name) => ({
+               name,
+               dialect: "duckdb",
+            })),
+         },
+         async () => ({ inputs: [], connections: [] }),
+      );
+      let reads = 0;
+      const sides = await targets!.compare({
+         readURL: async () => {
+            reads++;
+            return file;
+         },
+      });
+      expect(sides).toHaveLength(compared);
+      for (const { stored, live } of sides) expect(live).toEqual(stored);
+      expect(reads).toBe(1);
+   },
+);

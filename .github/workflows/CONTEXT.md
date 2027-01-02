@@ -40,6 +40,9 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   skills, examples, scripts, CLI), in a job of their own on Windows and in the last server shard
   on macOS, `Platform: (macos-latest) server (3/3), SDK, Console, skills, examples, scripts, CLI`
   (with two shards the first ran past its 45 minutes and was cancelled while passing).
+  On macOS a shard's unit specs run as two processes in turn, `unit-1` and `unit-2`, because one
+  process ran out of threads or memory near its end and Bun crashed. Each writes its own JUnit file.
+  On both systems a unit, component or integration process that writes none fails the job by name.
   A roll-up, `Platform: (macOS, Windows)`, needs every job that was asked for
   and fails unless every one passed (a cancelled or skipped job fails it); `release-gates.yml`
   marks the commit from the Windows one alone, so resharding never touches the gate. In one job per OS the
@@ -96,7 +99,9 @@ local action `.github/actions/test-report` closes the job: it uploads those file
 specs in the job summary and as `::error` annotations on the check run, so a log GitHub cut off still
 says which spec failed. `scripts/release/watch-ci.mjs` prints those annotations under each failed
 check. A layer whose bun died before finishing (a spec that failed to load, a crash, a hang until
-the job timeout) writes no file; the summary says so by name. A hang inside one test is named by
+the job timeout), or that had no test to run, writes no file; the summary says so by name. Where the job kept that layer's log
+(the unit and component suites on macOS and Windows), it also names the last file started (or says that none was), how many
+files never ran and which tests had failed; bun prints no list of the files it has not reached. A hang inside one test is named by
 bun's own per-test timeout (the `--timeout` in each package's `test` script, or bun's 5 s default);
 leave those alone, some are long on purpose. Not covered: the SDK (its script chains several
 `bun test` runs), the example `node --test` runs, and the `bun test` steps of

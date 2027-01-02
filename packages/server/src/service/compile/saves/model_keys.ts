@@ -120,6 +120,11 @@ export type MissingInput = {
    | { kind: "connection" }
 );
 
+export interface TableName {
+   connection: string;
+   name: string;
+}
+
 /** The version's inputs lack what a text reads, so the text has no save. */
 export class InputsNotWholeError extends Error {
    constructor(readonly missing: readonly MissingInput[]) {
@@ -163,7 +168,10 @@ export class ModelKeys {
    ) {
       this.dialects = new Map(given.dialects);
       for (const input of given.inputs) {
-         this.dialects.set(input.connection, input.dialect);
+         // As in GivenSchemas: a refused one says it only where nothing else does.
+         if (input.schema !== null || !this.dialects.get(input.connection)) {
+            this.dialects.set(input.connection, input.dialect);
+         }
          if (input.kind === "sql")
             this.sql.set(idOf(input.connection, input.sql), input);
          else this.tables.set(idOf(input.connection, input.name), input);
@@ -185,6 +193,15 @@ export class ModelKeys {
    /** The package's files that the file at `path` imports itself. */
    async importsOf(path: string): Promise<string[]> {
       return (await this.file(path))?.imports ?? [];
+   }
+
+   /** The tables with no schema that the file at `path` names itself, not in an import. */
+   async unreadTablesOf(path: string): Promise<TableName[]> {
+      return ((await this.file(path))?.tables ?? []).flatMap((table) =>
+         table.kind === "table" && table.schema === null
+            ? { connection: table.connection, name: table.name }
+            : [],
+      );
    }
 
    /** Whether only a compile tells some SQL text that the file at `path` reads itself. */

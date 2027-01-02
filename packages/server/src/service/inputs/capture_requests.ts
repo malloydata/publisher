@@ -7,10 +7,12 @@
  * new publish holds for a version that has no contract.
  */
 
+import { logger } from "../../logger";
 import type { CaptureRequest, MissingInput } from "./capture";
 import {
    decodeContractForms,
    type PackageLoadInputs,
+   unusableIn,
    type VersionContract,
 } from "./contract";
 
@@ -84,21 +86,43 @@ function partIn(
    return kept.over === over ? kept.part : undefined;
 }
 
-/** What {@link withPart} kept. Undefined too for one that this release cannot read whole. */
+/** What {@link withPart} kept of `version`. Undefined too for one that this release cannot read whole. */
 export function keptPart(
+   version: { packageName: string; versionId: string },
    ...of: Parameters<typeof partIn>
 ): (Omit<KeptPart, "contract"> & { contract: VersionContract }) | undefined {
    const part = partIn(...of);
    if (!part) return undefined;
+   // As with none: it is captured again.
+   const dropped = (why: string) => {
+      const { packageName, versionId } = version;
+      logger.warn(
+         "What was kept of a version's last capture cannot be used, and the version is captured again",
+         { packageName, versionId, why },
+      );
+      return undefined;
+   };
    try {
       const { contract, skipped } = decodeContractForms({
          schema: part.contract,
       });
-      return skipped.length > 0 ? undefined : { ...part, contract };
-   } catch {
-      // As with none: it is captured again.
-      return undefined;
+      return skipped.length > 0
+         ? dropped("this release cannot read all of its inputs")
+         : { ...part, contract };
+   } catch (error) {
+      return dropped(
+         unusableIn(error) ?? "it is no contract that this release can read",
+      );
    }
+}
+
+/** `requests`, whose part was compiled again with other inputs. */
+export function withInputsHash(requests: string, inputsHash: string): string {
+   const { part, ...rest } = JSON.parse(requests) as CaptureRequests;
+   return requestsText({
+      ...rest,
+      ...(part && { part: { ...part, inputsHash } }),
+   });
 }
 
 /** `capture_requests` of a new publish that ends with no contract, as a host's may. */

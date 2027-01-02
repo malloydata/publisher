@@ -270,6 +270,11 @@ export interface VersionHost<P> {
     * Its outcome is the bind's to report: this never throws.
     */
    prefetchManifest?(location: string): void;
+   /**
+    * Awaited before a copy serves as `latest`, once it is bound. Never
+    * throws. Also called for a copy that then does not serve.
+    */
+   beforeServing?(loaded: P): Promise<void>;
    /** A version became served; `isLatest` says whether it is `latest`. */
    onVersionLoaded?(packageName: string, loaded: P, isLatest: boolean): void;
    /**
@@ -313,6 +318,12 @@ export interface VersionHost<P> {
     * holding the version's lock; must not throw.
     */
    recheckUnarchived?(packageName: string, versionId: string): Promise<void>;
+   /**
+    * The version served from `folder` is deleted: one published there again shares
+    * nothing with its in-memory DuckDB. Called holding the version's lock, before
+    * that publish can start.
+    */
+   endVersionSandbox?(folder: string): void;
    /**
     * A version was deleted (its row is gone): stop any build of it, then
     * reclaim what it alone owns (its `scope: version` tables), as an archive
@@ -373,18 +384,6 @@ export interface VersionHost<P> {
     */
    discardBindingRecord?(packageName: string, versionId: string): void;
    /**
-    * Record where a host keeps a version's contract, named on a placement of
-    * a version already published or on a manifest bind; read first, so a
-    * location holding no contract is refused and records nothing. Returns
-    * what restores the version's previous location, and whether a copy
-    * compiled against the contract just read.
-    */
-   recordContractLocation?(
-      packageName: string,
-      version: Version,
-      location: string,
-   ): Promise<RecordedContractLocation<P>>;
-   /**
     * A publish of a version new to this server rolled back before its
     * commit (refused, failed or cancelled): forget what its load marked in
     * memory for a version that now has no row, such as being host-owned
@@ -433,18 +432,6 @@ export interface VersionHost<P> {
       packageName: string,
       tx: TransactionQueries,
    ): Promise<void>;
-}
-
-/** What {@link VersionHost.recordContractLocation} recorded. */
-interface RecordedContractLocation<P> {
-   /** Put the version's previous location back. */
-   restore(): Promise<void>;
-   /**
-    * Whether `loaded` compiled against a contract equal to the one at the
-    * location (its inputs; docs/inputs.md, §2), so it may adopt the location
-    * in place rather than load again. False for a copy with no contract.
-    */
-   sameContract(loaded: P): boolean;
 }
 
 interface PublishOptions<P> {
@@ -643,6 +630,20 @@ export class VersionService<P = unknown> {
                error,
             }),
       );
+   }
+
+   /** {@link VersionHost.beforeServing}, when `servesAsLatest` says so of `latest` now. */
+   private async beforeServing(
+      packageName: string,
+      loaded: P,
+      servesAsLatest: (latest: string | null) => boolean,
+   ): Promise<void> {
+      if (!this.host?.beforeServing) return;
+      // One that cannot be read is reported by what needs it.
+      const latest = await this.latestOf(packageName).catch(() => undefined);
+      if (latest !== undefined && servesAsLatest(latest)) {
+         await this.host.beforeServing(loaded);
+      }
    }
 
    private noteCached(packageName: string, versionId: string, loaded: P): void {
@@ -1234,6 +1235,11 @@ export class VersionService<P = unknown> {
                failed = failedCompile(refusal);
                throw new BadRequestError(refusal);
             }
+            await this.beforeServing(
+               packageName,
+               loaded,
+               promoteOnPublish(versionId, options.promotion),
+            );
             // Inside the rollback below: a load cancelled by now removes its
             // placement, and one that passes commits.
             commitLoad();
@@ -1873,6 +1879,7 @@ export class VersionService<P = unknown> {
             `${packageName}@${versionId}@${current.contentHash}`,
          );
          this.publishedManifests.delete(`${packageName}@${current.dirName}`);
+         host.endVersionSandbox?.(this.folderPath(current));
          if (this.latestSeen.get(packageName) === versionId) {
             this.latestSeen.delete(packageName);
          }
@@ -2238,6 +2245,13 @@ export class VersionService<P = unknown> {
                bindingRecord,
             );
          }
+         await this.beforeServing(
+            packageName,
+            loaded,
+            (latest) =>
+               latest === versionId ||
+               (latest === null && ofPackage?.isLatestIfNone === true),
+         );
          commitLoad();
          bound = await this.registry
             .bindVersion(
@@ -2350,7 +2364,8 @@ export class VersionService<P = unknown> {
       }
       // Loaded before the package's lock: a compile there would hold up
       // every other change to the package.
-      await this.loadOrRefuse(packageName, versionId);
+      const loaded = await this.loadOrRefuse(packageName, versionId);
+      await this.beforeServing(packageName, loaded, () => true);
       // The move holds the package's lock, as a versioned package's PATCH
       // does, so this move never lands while the PATCH runs. (A publish that
       // promotes its version to `latest` holds only that version's lock.)
@@ -2502,11 +2517,13 @@ export class VersionService<P = unknown> {
       const placed = await this.restoreIfMissing(row);
       // A registered version was accepted when it was published; the cache
       // loads it only when no copy of it is loaded.
-      return host.loadVersion(
+      const loaded = await host.loadVersion(
          packageName,
          store.versionPath(packageName, placed.dirName),
          placed,
       );
+      await this.beforeServing(packageName, loaded, (l) => l === versionId);
+      return loaded;
    }
 
    /** Where a registered version's folder is, whether it is there or not. */

@@ -14,6 +14,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { canonicalJson } from "../address/digest";
+import { recordConnectionType } from "../connections/connection_type";
 import { backgroundWorkInFlight } from "../core/background_work";
 import { describeOutputTypes } from "../extracts/describe_extract";
 import {
@@ -22,7 +23,12 @@ import {
    upstreamTableKey,
 } from "../materialization/domain/upstream_schemas";
 import { readUpstreamSchemas } from "../materialization/run/upstream_schema_read";
-import { Capture, contractText, type NativeTypeReader } from "./capture";
+import {
+   Capture,
+   contractFrom,
+   contractText,
+   type NativeTypeReader,
+} from "./capture";
 import {
    CONTRACT_FORMAT_VERSION,
    decodeContract,
@@ -573,6 +579,7 @@ describe("a contract's text", () => {
          capturedAt: "",
          capturedBy: release,
          inputs: first.result.inputs,
+         connections: [{ name: "duckdb", dialect: "duckdb" }],
          upstreamSchemas: first.result.nativeTypes,
       });
       expect((await text()).text).toBe(first.text);
@@ -650,6 +657,43 @@ describe("a capture over the contract file of a 0.30.x server", () => {
          readings: file.upstreamSchemas,
          missing: [],
          withCredential: [],
+         readNow: [],
+         fileHeldAll: true,
+      });
+   });
+
+   it("reads nothing where the connection leads the name to another table than the file holds", async () => {
+      const [input] = (await fileOf(SOURCE)).inputs;
+      // As another environment captured it, whose catalog has another name.
+      const file = contractOf([
+         {
+            ...input!,
+            connectionName: "lake",
+            handle: "old.main.t",
+            schema: {
+               ...(input!.schema as object),
+               connection: "lake",
+               name: "lake:t",
+               tablePath: "old.main.t",
+            },
+         },
+      ]);
+      const on = recordConnectionType(
+         new Proxy(noReads(), {
+            get: (target, key) =>
+               key === "name" ? "lake" : Reflect.get(target, key),
+         }),
+         "ducklake",
+      );
+      const { model, finish } = await capture(
+         "source: s is lake.table('t') extend { except: secret }",
+         on,
+         file,
+      );
+      expect(model).toBeDefined();
+      expect(await finish(noTypes)).toMatchObject({
+         inputs: file.inputs,
+         missing: [],
          readNow: [],
          fileHeldAll: true,
       });
@@ -738,6 +782,54 @@ describe("a capture of a version published before 0.31.0", () => {
    });
 });
 
+describe("the kind of database of a connection", () => {
+   it("stays as the contract that is captured over lists it, with no input on it", () => {
+      const over: VersionContract = {
+         ...contractOf([]),
+         connections: [{ name: "wh", dialect: "duckdb" }],
+      };
+      const { connections } = contractFrom(
+         { inputs: [], nativeTypes: {} },
+         { publisher: "0.33.0" },
+         {
+            over,
+            dialects: new Map([
+               ["db", "duckdb"],
+               ["wh", "snowflake"],
+            ]),
+         },
+      );
+      expect(connections).toEqual([
+         { name: "db", dialect: "duckdb" },
+         { name: "wh", dialect: "duckdb" },
+      ]);
+   });
+
+   it("is the first that a capture read, where the connection becomes another meanwhile", async () => {
+      let on: Connection = connection;
+      const captured = new Capture(async () => on);
+      const compile = (malloy: string) =>
+         modelOver(captured.source, malloy)
+            .getModel()
+            .catch((error: Error) => error.message);
+      expect(await compile(SOURCE)).not.toBeString();
+      on = withSchemas({ dialectName: "snowflake" });
+      const why =
+         "Its connection became another kind of database while the version's inputs were read.";
+      expect(
+         await compile(`source: q is duckdb.sql("SELECT 1 AS one")`),
+      ).toContain(why);
+      const result = await captured.finish([], typesOf(connection), [], true);
+      expect(result.missing).toMatchObject([
+         { asked: "SELECT 1 AS one", reason: "not_finished", detail: why },
+      ]);
+      const text = contractText(result, { publisher: "0.33.0" });
+      expect(decodeContract(JSON.parse(text)).connections).toEqual([
+         { name: "duckdb", dialect: "duckdb" },
+      ]);
+   });
+});
+
 describe("a capture over a contract that 0.30.0 wrote", () => {
    const file = decodeContract(
       JSON.parse(
@@ -786,6 +878,10 @@ describe("a capture over a contract that 0.30.0 wrote", () => {
       expect({ ...text, inputs: inOrder(text.inputs) }).toEqual({
          ...file,
          inputs: inOrder(file.inputs),
+         connections: [
+            { name: "bq", dialect: "standardsql" },
+            { name: "db", dialect: "duckdb" },
+         ],
          upstreamSchemas: READ,
       });
       expect(text.capturedBy.publisher).toBe("0.30.0");

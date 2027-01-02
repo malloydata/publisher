@@ -27,6 +27,7 @@ import {
 } from "bun:test";
 import { logger } from "../../logger";
 import { installSettings } from "../../test_helpers/settings_env";
+import { recordModelCapabilities } from "../../test_helpers/string_capability";
 import { materializationFixture } from "../../test_helpers/materialization_fixture";
 import type { Binding } from "../materialization/domain/binding";
 import { GeneratedFiles } from "../materialization/text/generated_files";
@@ -77,6 +78,7 @@ async function buildModel(originalText: string, storageSQL: string) {
    });
    const plans = {};
    model.setServedCopyContext(files.dir, connMap, plans);
+   await recordModelCapabilities(model);
    return { model, dir: files.dir, connMap, plans };
 }
 

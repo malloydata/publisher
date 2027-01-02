@@ -18,6 +18,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
+import { recordExtractBoundConnection } from "../../connections/connection_type";
 import { unrecordedAudit } from "../../governance/access_record";
 import type { Model } from "../../package/model";
 import { answerTo } from "../../../test_helpers/every_query";
@@ -248,6 +249,70 @@ describe("the asking", () => {
       expect(answers.size).toBe(21);
       expect(answers.get(questions[0]!.key)).toMatchObject({ unread: true });
       expect(most).toBe(8);
+   });
+
+   it("asks an extract-bound connection nothing through its view: its managed connection and its own session answer, and one that does not is asked again", async () => {
+      const db = new DuckDBConnection("credible", ":memory:");
+      try {
+         const question = {
+            key: "k",
+            connection: "credible",
+            dialect: "duckdb",
+            tables: [],
+         };
+         const onView: string[] = [];
+         const viewOf = (session: () => Promise<string>) =>
+            recordExtractBoundConnection(
+               Object.assign(Object.create(db), {
+                  runSQL: async (sql: string) => {
+                     onView.push(sql);
+                     throw new Error("refused");
+                  },
+                  sessionCollation: session,
+               }) as Connection,
+               db,
+               () => undefined,
+            );
+         const told: unknown[] = [];
+         const asked = async (session: () => Promise<string>) =>
+            (
+               await askStrings([question], viewOf(session), {
+                  signal: AbortSignal.timeout(5_000),
+                  onUnplanned: (unplanned) => told.push(unplanned),
+               })
+            ).get("k");
+         const clean = {
+            dialect: "duckdb",
+            noDefaultCollation: true,
+            noCollateDefinitions: true,
+         };
+         expect(await asked(async () => "")).toEqual({
+            of: "connection",
+            said: clean,
+         });
+         expect(await asked(async () => "nocase")).toEqual({
+            of: "connection",
+            said: { ...clean, noDefaultCollation: false },
+         });
+         expect(
+            await asked(async () => {
+               throw new Error("connect ECONNREFUSED");
+            }),
+         ).toEqual({
+            of: "connection",
+            said: { ...clean, noDefaultCollation: false },
+            unread: true,
+         });
+         await db.runSQL("CREATE VIEW v AS SELECT 'a' COLLATE NOCASE AS s");
+         expect(await asked(async () => "")).toEqual({
+            of: "connection",
+            said: { ...clean, noCollateDefinitions: false },
+         });
+         expect(onView).toEqual([]);
+         expect(told).toEqual([]);
+      } finally {
+         await db.close();
+      }
    });
 
    it("says of a connection that refuses every read, or does not answer in time, that it is not known", async () => {
@@ -575,7 +640,13 @@ describe.skipIf(!url)("on Postgres", () => {
       const s = modelDef.contents.s!;
       if (!isSourceDef(s)) throw new Error("no source");
       const strings = await stringReadsOf(
-         { modelPath: "m", name: "s", source: s, reached: new Set(["t"]) },
+         {
+            modelPath: "m",
+            name: "s",
+            source: s,
+            modelDef,
+            reached: new Set(["t"]),
+         },
          { load, givens: {} },
       );
       const asked = stringQuestions([strings!], new Set(["t"]), () => "here");

@@ -208,6 +208,55 @@ copy](#the-served-copy-materialization-v2), under gated sources). A
   rollup holds). A caller's own join into a gated source keeps the query off every rollup too.
   [preaggregation.md](preaggregation.md#rollup-materialization-v2) has the full rule, which v1
   and v2 rollups share.
+- <a id="what-an-access-rule-may-compare"></a>**Under an access rule every condition compares
+  unchanged columns of real tables, or the query is answered live.** An access rule is a gate
+  (`#(access_filter)`, `#(authorize)`), or any expression that reads a protected given, wherever it stands: in a
+  source, a view, a query, a join's `on:` or a measure. A given is protected when it is marked
+  `#(secure)` or when a gate of any file in the package reads it. Stored tables of every kind (a
+  materialized source, view or query, and a rollup) answer such a query only when every condition
+  in it does the same as the rule. That is each gate, `where:`, `having:` and filter of a measure,
+  and the `on:` of each join that the query uses, in the query, in what the caller adds, and in
+  every source and stage it reads. All of them count. A condition may use `and`,
+  `or` and `not`, and each side of a comparison is an expression that reads no field, or a field
+  that is
+  - a column of a database table that holds its values, as its database says when a version is
+    bound and before and after each build:
+    - Postgres: a table, a partitioned table or a materialized view, but no column of a type that
+      an extension adds, such as `citext`;
+    - DuckDB: a table of its own or of a DuckLake, and a data file read by its path;
+    - BigQuery: a whole-number, boolean or string column of a table, a clone or a snapshot. A
+      string column only when it has no collation, and only while the dataset gives none to the
+      stored table;
+    - Snowflake: a whole-number or boolean column of a permanent or transient table that is not
+      dynamic, hybrid or Iceberg.
+
+    A view, `.sql()`, a foreign table, a table of an attached database of another kind and a
+    generated column that is computed as it is read are not, nor is a field inside a record
+    column, nor what the database does not say. **On any other database, and for text on
+    Snowflake, a query with a rule that reads a field is answered live**;
+  - carried unchanged: selected, renamed, grouped by or read through a join, through any number
+    of stages. A cast, a function, arithmetic, an aggregate and a window are not;
+  - compared by value: `=`, `!=`, `<`, `<=`, `>`, `>=`, `in` or a null test. A pattern (`~`), a
+    function, `sql_string()` and the like are not.
+
+  A gate that reads no field, such as `#(authorize) $ROLE = 'admin'`, does not matter here, and a
+  computed value may be shown and grouped by. What no condition reads is free. A
+  query that is kept live reads no stored table at any depth, and its path report says
+  `ROW_LEVEL_GATE`. The package warns of a source like that with `access-rule-answers-live`
+  ([where it is shown](authorize.md#where-the-warnings-of-access-rules-are-shown)),
+  for its own conditions and the joins it declares, and it can name a composite source that is
+  still answered from a table. It does not warn of a condition that only some queries have: a
+  computed filter in a measure or a view of the source, or in what a caller adds. A query with one
+  is answered live too, and only its path report says so. To answer it from its table, store the
+  computed value as a column of the database table the source reads, and compare that column. A
+  given that is not protected is a filter and is not held to
+  this. `given-may-be-access-rule` warns where the `where:` of a source with a table compares one
+  with a computed value, since only its author knows whether it decides who may see a row. It
+  does not warn where one is compared with a plain column, not even a column of a view, of
+  `.sql()` or of a type that is not counted as stored above. Mark the given of every rule
+  `#(secure)`: a query whose rule compares such a column is then answered live. A rule
+  over an `#(extract)` has its own section
+  ([extracts.md](extracts.md#what-an-access-rule-over-an-extract-may-compare)).
 - **The stored rows must compare as live's**, so that a gate filters the stored rows exactly as
   it filters live's. Each condition covers every field the gate reads, every field any `where:`
   reads that scopes the rows (gated or not: the source's own, one it extends, a composite member's,
@@ -228,8 +277,8 @@ copy](#the-served-copy-materialization-v2), under gated sources). A
     A gate over a column the served copy leaves out answers live rather than denying every caller.
   - The stored side is read too, on every table read past a gate or under a scope: a DuckDB
     table answers live, when a gate or scope compares text, if any table, view or macro of its
-    database is defined with a `COLLATE` (its own column altered after the build, or any other), or
-    the definitions cannot be read.
+    database is defined with a `COLLATE` (its own column altered after the build, or any other) or
+    holds text with a collation inside a record, a list or a map, or the definitions cannot be read.
   - A database Postgres table is judged against its source, since it sits in the source's
     own warehouse and its build kept each column's collation. It is read past a gate or under a
     scope when every string the gates and scopes compare, and every stored column they read (by
@@ -1029,7 +1078,7 @@ words and, where a client may branch on it, a `code`:
 | `contract_capture_failed` | The build wrote its table but could not read back its column contract. | yes |
 | `schema_incompatible` | An upstream's stored table is not what the build was planned over. | yes |
 | `definition_changed` | The instruction's source no longer compiles to the address it was dispatched for. | no, until the plan is read again |
-| `instruction_unresolved` | No source in the run's plan resolves to the instruction. | no, until the plan is read again |
+| `instruction_unresolved` | No source in the run's plan resolves to the instruction. | no, until the plan is read again; yes where its file was left out for something that was away |
 | `upstream_connection_unproven` | A stored upstream's entry does not prove it was built on this source's connection. | no (yes when only a digest could not be read) |
 | `table_owned_elsewhere` | The build's `name=` is held by a table this package does not own ([whose table it is](#whose-table-it-is)). | no |
 | `table_ownership_unverified` | Who holds the build's `name=` could not be read. | no |
@@ -1181,8 +1230,8 @@ gate, and a refusal fails only that source. An instruction the run's own plan re
 (its plan, judged against the tables the package has bound since the host read its plan, can
 refuse a source the host's did not) is a failure carrying the plan's reason (`refused: true`,
 `refusalReason`); any other instruction no planned source resolves to fails with
-`SourceFailure.code` `instruction_unresolved`, not `retryable`. A run whose every instruction is
-refused fails.
+`SourceFailure.code` `instruction_unresolved`, `retryable` only where its file was left out for
+something that was away. A run whose every instruction is refused fails.
 
 An extension's own `#(materialize)` table is held to the same rule: one whose build over its
 parent's table does not compile, or cannot be written, is refused at plan as
@@ -1685,7 +1734,14 @@ A materialization run compiles the package, builds every materialized source (an
 
 If the load does not take, the run still settles at `MANIFEST_FILE_READY`, since its tables were built, with `autoLoad: "failed"`, `autoLoadStep` and `autoLoadError` in its `metadata` and its `error` set to "Built, but not served …". What is served then depends on the step that failed: `reload` (the package was not loaded, or its load stopped before the bind), `bind` (none of the run's tables are served, and what was served before still is; or a host owns what the package or version serves, a host manifest bound while the run built included, and the `error` says so) or `timeout` (the load did not finish within ten minutes; what is served is undecided until it does). Unless a host owns what is served, the package's next reload or restart binds this run's manifest from the store; a host-owned package or version binds the host's manifest when it has one, and serves live until the host sends one, so the host sends a manifest that names this run's tables. A hung load holds the package's lock until it returns, as a hung reload always has: queries keep being answered, but that package's reloads, publishes and metadata PATCHes wait. `malloy-pub materialize --wait` prints "built but not served" and exits 2 for such a run (and for a run whose manifest loaded but an item its manifest names is answered live for a reason that is not by design). It exits 1 when any source in a settled run failed to build, read from the run manifest's `failures`: those off the published surface are counted but never named, and an upstream source a `--source` run built along the way counts too. That takes precedence over exit 2 when the manifest also did not load. A refused source does not. The Console shows it as a warning. A stop that lands while the manifest loads does not cut the load short: the run settles at `MANIFEST_FILE_READY` with `stopIgnored: true`. Other loaded versions of the package that share the run's tables are rebound just after. An orchestrated run never loads its manifest (the host distributes it), so for it `MANIFEST_FILE_READY` means built.
 
-**What a run is planned from.** A run of a version builds what the version's load saved, with the column types in its input contract. A run of a package with no version reads the files as they are when it starts, over the table columns of its last load: a reload reads those again. If one of its files reads a table that is not there, the run fails and names both; a run of a published version builds the version's other tables. A load worker makes what the build needs of them, behind any load that waits, so queries are answered meanwhile. If the worker exits, or runs past twice `packageLoad.jobTimeoutMs`, the run settles `FAILED` before it builds anything, with `errorRetryable: true` in its `metadata`: the tables built before stay, and the run can be started again.
+**What a run is planned from.** A run of a version builds what the version's load saved, with the column types in its input contract. A run of a package with no version reads the files as they are when it starts, over the table columns of its last load: a reload reads those again. A load worker makes what the build needs of them, behind any load that waits, so queries are answered meanwhile. If the worker exits, or runs past twice `packageLoad.jobTimeoutMs`, the run settles `FAILED` before it builds anything, with `errorRetryable: true` in its `metadata`: the tables built before stay, and the run can be started again.
+
+**A file that a run cannot use.** A model file whose text does not compile, or that reads a table or a connection that is away, does not stop the others: the run goes without it and builds the rest. The sources in such a file are not known, so the run's `failures` do not name them. The run's `metadata.omittedFiles` lists the file, with `retryable`: `true` when what it reads was away, so that a later run may build it with no edit, and `false` when its text does not compile. The server's log says why (`Not built: files that a run goes without`), and `/status` and the build plan's `omittedFiles` name the file too. A run that ends `MANIFEST_FILE_READY` built everything only when it lists no such file, no `failures` and no refused source.
+
+- A run without instructions keeps the tables that the file declared when they were built, as long as the text of the file and of what it imports is the same. They answer again as soon as the file compiles, with no build. After an edit to the file, or when the last run was of a release before 0.33.0, they are dropped from the run's manifest.
+- When nothing else is built or kept, the run settles `FAILED`, its error names the files, and the manifest before it stays in force. A file that declares no stored table never fails a run.
+- An instruction for a source of such a file fails as `instruction_unresolved`, with a reason that names the file, and the same `retryable`. Once the build plan lists the file in `omittedFiles`, the instruction is refused with a 400 and no run starts: read the plan again.
+- When a database has no free session or cannot be reached, the whole run fails and can be started again. A run of a package with no version whose last reload was refused is refused as before.
 
 A build ignores the package's [published surface](discovery-and-access.md). It builds every materialized source in every model, including one `index.malloy` does not export, so a hidden intermediate can be persisted and an exported source that reads it reads the built table.
 
@@ -1697,7 +1753,7 @@ On demand, via the CLI ([installing it](#manage-it-with-the-cli)):
 malloy-pub materialize --environment <env> --package <pkg> --wait
 ```
 
-`--source <name>` (repeatable) builds only the sources it names. With `--wait` the CLI waits up to 900 seconds (`--timeout <seconds>`) for the run to settle, then prints the package's materialization summary, read from `GET …/packages/{pkg}/status` (`materializationSummary`): one line per item with its state, whether queries are answered from it, and the reason and fix when not. It exits 0 when built and served, 2 when built but not served (the manifest did not load, or an item the run's manifest names, narrowed to `--source` when given, is answered live for a reason other than `unreachable` or `row_level_gate`, which are by design), and 1 when the build failed, any source in the run failed to build, or the wait timed out.
+`--source <name>` (repeatable) builds only the sources it names. With `--wait` the CLI waits up to 900 seconds (`--timeout <seconds>`) for the run to settle, then prints the package's materialization summary, read from `GET …/packages/{pkg}/status` (`materializationSummary`): one line per item with its state, whether queries are answered from it, and the reason and fix when not. It exits 0 when built and served, 2 when built but not served (the manifest did not load, or an item the run's manifest names, narrowed to `--source` when given, is answered live for a reason other than `unreachable` or `row_level_gate`, which are by design), and 1 when the build failed, any source in the run failed to build, the run went without a file (which it names), or the wait timed out.
 
 ### Telling a slow build from a stuck one
 
@@ -2067,7 +2123,7 @@ yesterday reports yesterday. See [Freshness](#freshness-a-window-and-a-fallback)
 - `kind` is `materialized` (a stored source), `rollup`, `view` (a persisted view's table), `query` (a persisted named query's table) or, on `servedBy`, `live` or `extract` (the query read an extract's copy: [the extract path report](extracts.md#the-path-report)). A client treats a kind it does not know as a stored table it cannot name.
 - `considered` lists the tables on the queried source's chain (the source, what it extends or renames, and the source its query reads from), a joined source's table that is expired or lost and so kept the stored tables from answering, and the rollups of a source on the chain: rollups, then database tables nearest first. That is not the order they are tried: the router tries a persisted view or query first, then rollups (coarsest first), then the served copy. A table that was not tried because an earlier one answered is left out.
 - A rollup in `considered`, used or skipped, also carries (since 0.31.0) `queryKind` and `viewCount`, so you can count which kinds of query your rollups answer and which they do not. `queryKind` is the first of these that fits: `through_join` (the rollup is of a source that the query joins, or of one that such a source is built on), `extension` (the query runs on a source built on the rollup's: one that extends it, also with `except:` or in the query's own text, or a query over it; another name with nothing added does not count), `query_measure` (the query defines a measure of its own), `named_views` (it reads named views) or `no_view`. `viewCount` is how many of the source's named views the query reads, nested ones included. A nest that the query writes itself under the name of a view counts as that view, so the count can be too high, and `queryKind` can then say `named_views`. A view run on a source that is extended after `run:` (`run: s extend {} -> v`) is not counted. The [access record](access-record.md) has both. A join that the query does not read lists no rollup. This covers the usual ways to write a query, not every one, so read counts of these as estimates. Neither holds a name or a text of the query.
-- `reason` is one of `NOT_BUILT` (not bound to this package yet), `STALE` (past its freshness bound: `freshness.max`, else twice the window), `ROW_LEVEL_GATE` (the entry point has a row-level gate, which stored data cannot keep yet; every published entry point over the table has one; the source's ungated `where:` reads a column the table does not hold exactly or does not compare as its source does, or an access decision, a gate or a given, would read a table stored as of its build), `COMPARISON_SEMANTICS` (the query's own filters, or a string its result orders or groups by, compare a string the table does not compare as its source does, a collation or a zoned timestamp, or could not be read to tell; or the table is a rollup of text that [reads different spellings as equal](preaggregation.md#what-does-not-route)), `MISSING_FIELD` (the query does not compile against the stored form, or reaches a field a rollup does not carry), `SHAPE_MISMATCH` (the query is not the shape a persisted view's or query's stored result answers: not a call of it, a refined call, or text naming beside the call a name the stored result takes over), `COUNT_SEMANTICS` (a rollup cannot reproduce an aggregate the query computes), `GRAIN_TOO_COARSE` (a rollup's grain does not hold the query's groups, or the query reads the table's source with an argument other than its default), `TIME_ZONE` (built in another time zone), `READ_FAILED` (the stored read failed and the query answered live: the freshness fallback allowed it, or the failure answers live whatever the fallback says, as a stored table changed since the bind (a column or the table gone), DECIMAL arithmetic past what the destination holds, a destination catalog missing on the worker, and a rollup's failed read do), `OPTED_OUT` (the queried source opts out with `#@ -persist`), or one of the seven below. The list is closed, and codes may be added.
+- `reason` is one of `NOT_BUILT` (not bound to this package yet), `STALE` (past its freshness bound: `freshness.max`, else twice the window), `ROW_LEVEL_GATE` (the entry point has a row-level gate, which stored data cannot keep yet; an access rule of the query compares [something else than an unchanged column of a real table](#what-an-access-rule-may-compare); every published entry point over the table has one; the source's ungated `where:` reads a column the table does not hold exactly or does not compare as its source does, or an access decision, a gate or a given, would read a table stored as of its build), `COMPARISON_SEMANTICS` (the query's own filters, or a string its result orders or groups by, compare a string the table does not compare as its source does, a collation or a zoned timestamp, or could not be read to tell; or the table is a rollup of text that [reads different spellings as equal](preaggregation.md#what-does-not-route)), `MISSING_FIELD` (the query does not compile against the stored form, or reaches a field a rollup does not carry), `SHAPE_MISMATCH` (the query is not the shape a persisted view's or query's stored result answers: not a call of it, a refined call, or text naming beside the call a name the stored result takes over), `COUNT_SEMANTICS` (a rollup cannot reproduce an aggregate the query computes), `GRAIN_TOO_COARSE` (a rollup's grain does not hold the query's groups, or the query reads the table's source with an argument other than its default), `TIME_ZONE` (built in another time zone), `READ_FAILED` (the stored read failed and the query answered live: the freshness fallback allowed it, or the failure answers live whatever the fallback says, as a stored table changed since the bind (a column or the table gone), DECIMAL arithmetic past what the destination holds, a destination catalog missing on the worker, and a rollup's failed read do), `OPTED_OUT` (the queried source opts out with `#@ -persist`), or one of the seven below. The list is closed, and codes may be added.
 - Seven more reasons say that the table itself does not serve. `REFUSED` (the package refuses to build or serve it), `UNREACHABLE` (nothing the package publishes reaches it), `CONNECTION_CANNOT_HOLD_TABLE` (its connection creates no tables), `MATERIALIZATION_OFF` (a `#(materialize)` source in a package with no model file a served copy reads), and `INCOMPATIBLE` and `CONTRACT_MISSING` (the bind left the table out against its [column contract](#the-column-contract-and-what-a-bind-checks)) are its serve verdict's reason, in capitals. `SERVED_COPY` is that too, and also a served copy that does not read the table for this one query: it re-roots nothing the query reads, a gate on the queried source cannot be grafted on it, the query's result (through a wildcard such as `select: *`) needs a column the copy leaves out of the table's type, the source exposes a field the compile of record does not classify or carry, or a composite resolves to another member than live. A `#@ persist` table whose verdict is `served_copy` keeps the served copy's own decline on its path report, which says more about the one query; its verdict's `notServedIn` says the same for every query. A query that itself names a column the table leaves out is `MISSING_FIELD`.
 - A verdict replaces what one query alone showed where the router never tried the table, and where the served copy declined it: a source the bind refuses reads `REFUSED`, not `NOT_BUILT`. Any other skip the router reached by trying the table (`MISSING_FIELD`, `SHAPE_MISMATCH`, `GRAIN_TOO_COARSE`, `COUNT_SEMANTICS`) keeps its own reason, and `STALE`, a failed read and `OPTED_OUT` stay as they are, since only the query knows them.
 - A string comparison a stored table does not reproduce also carries `comparison`: `field`, the dotted path of the queried source it compares, as the query names it (absent when the decline is not about one field); `compare`, how that field compares at its source (`unread`, not known; `none`, not byte for byte; `equality`, byte for byte for equality only, so it cannot order); and `why`, from a closed list: `strings_unread` (how its source compares the string could not be read), `collation_mismatch` (its source compares it under a collation the stored table does not keep, such as BigQuery's `und:ci`) or `caller_collate` (the query's own text sets a collation). Such a skip's `detail` names the same field path and why; it never names a table, dataset, project or connection.
@@ -2141,8 +2197,15 @@ table below says it is skipped.
 The collation facts are read from the warehouse once per bind (a load, a reload, a publish or a
 rebuild) and kept with the model, so a query looks them up and never reads the warehouse for them. An
 `ALTER … COLLATE` is seen at the next bind. DuckDB does not say how a column compares, so when any
-table, view or macro of a DuckDB database is defined with a `COLLATE`, or its definitions cannot be
-read, a query over that database that compares, groups or sorts text answers live. `govern()` still proves the gate on whatever answers, routed or live.
+table, view or macro of a DuckDB database is defined with a `COLLATE`, a table holds text with a
+collation inside a record, a list or a map, or its definitions cannot be read, a query over that
+database that compares, groups or sorts text answers live. What a build compared counts too: a stored
+view that groups by text, or a source whose own query filters on it, answers live there. Publisher does
+not read an author's SQL (`.sql()`, a raw SQL expression), a view's or a generated column's, so there
+every query over one, or over a table with a generated column, counts as comparing text, a total
+included. Until these facts are read, or when that read failed, any query over a DuckDB database may
+answer live. A table that DuckDB cannot plan a read of counts as using a
+`COLLATE`, and the bind logs its database, schema and name. `govern()` still proves the gate on whatever answers, routed or live.
 
 ### The `name=` view (materialization v2)
 
@@ -2490,40 +2553,41 @@ Publisher decides what it may build, refresh and serve on a warehouse by one tab
 
 <!-- dialect-evidence:begin (generated by dialect_evidence.spec.ts) -->
 
-| Capability                      | `duckdb`             | `postgres`         | `standardsql` | `snowflake` | `databricks` | `trino` | `presto` | `mysql` | `sqlserver` |
-| ------------------------------- | -------------------- | ------------------ | ------------- | ----------- | ------------ | ------- | -------- | ------- | ----------- |
-| `binary64Types`                 | **2 types**          | **1 type**         | none          | 6 types?    | none         | none    | none     | none    | none        |
-| `bytewiseStringCompare`         | yes?                 | yes?               | yes?          | yes?        | no           | no      | no       | no      | no          |
-| `caseBlindColumnNames`          | **yes**              | no                 | yes?          | no          | yes?         | yes?    | yes?     | yes?    | yes?        |
-| `caseSensitiveCollationNames`   | no                   | **yes**            | no            | no          | no           | no      | no       | no      | no          |
-| `castsToIntegerType`            | **yes**              | **yes**            | yes?          | yes?        | yes?         | **yes** | yes?     | **no**  | yes?        |
-| `catalogHidesTables`            | no                   | no                 | no            | yes?        | no           | no      | no       | **yes** | no          |
-| `containerCatalog`              | **`duckdb_schemas`** | **`pg_namespace`** | `dataset`?    | `schemata`? | none         | none    | none     | none    | none        |
-| `decodedTablePath`              | **yes**              | **yes**            | yes?          | yes?        | no           | no      | no       | no      | no          |
-| `describesWithoutRunning`       | yes?                 | yes?               | yes?          | no          | no           | no      | no       | no      | no          |
-| `driverKeepsBigIntegers`        | **yes**              | no                 | no            | no          | no           | no      | no       | no      | no          |
-| `foldsTableNameCase`            | **yes**              | no                 | no            | no          | yes?         | **yes** | yes?     | no      | yes?        |
-| `incrementalSourceRange`        | **yes**              | **yes**            | yes?          | yes?        | no           | no      | no       | no      | no          |
-| `incrementalTargetDml`          | **yes**              | **yes**            | yes?          | yes?        | no           | no      | no       | no      | no          |
-| `leafBudget`                    | **120**              | **50**             | 120?          | 120?        | 120?         | 50      | 50       | 50      | 115?        |
-| `liveRoundsBigIntegersMeasured` | no                   | **yes**            | no            | no          | no           | no      | no       | no      | no          |
-| `liveWritesFloat4Shortest`      | no                   | **yes**            | no            | no          | no           | no      | no       | no      | no          |
-| `merge`                         | **yes**              | **yes**            | yes?          | yes?        | no           | no      | no       | no      | no          |
-| `mergeGatedByServerVersion`     | no                   | **yes**            | no            | no          | no           | no      | no       | no      | no          |
-| `mixedBigintKeys`               | **yes**              | no                 | no            | no          | no           | no      | no       | no      | no          |
-| `naiveWatermarkExact`           | yes?                 | yes?               | yes?          | yes?        | yes?         | no      | no       | **yes** | yes?        |
-| `needsQualifiedTable`           | no                   | no                 | yes?          | no          | no           | no      | no       | no      | no          |
-| `nestedColumns`                 | **yes**              | no                 | yes?          | no          | no           | no      | no       | no      | no          |
-| `onlyBigIntegerType`            | none                 | none               | `INT64`?      | none        | none         | none    | none     | none    | none        |
-| `passthroughNumericAsDouble`    | no                   | **yes**            | no            | no          | no           | no      | no       | no      | no          |
-| `relationProbe`                 | **yes**              | **yes**            | yes?          | yes?        | yes?         | **yes** | no       | no      | yes?        |
-| `renamesCaseFoldedColumn`       | **yes**              | no                 | no            | no          | no           | no      | no       | no      | no          |
-| `stringCollation`               | **`instance`**       | **`column`**       | `dataset`?    | none        | none         | none    | none     | none    | none        |
-| `tableOwnership`                | **yes**              | **yes**            | yes?          | yes?        | yes?         | **yes** | yes?     | **yes** | yes?        |
-| `transactionalSwap`             | **yes**              | **yes**            | no            | no          | no           | no      | no       | no      | no          |
-| `ungroupableTypes`              | none                 | **11 types**       | 4 types?      | none        | none         | none    | none     | none    | none        |
-| `unprovenKeyGrouping`           | none                 | none               | none          | 1 type?     | none         | none    | none     | none    | none        |
-| `utcSessions`                   | **yes**              | no                 | no            | no          | no           | no      | no       | no      | no          |
+| Capability                      | `duckdb`             | `postgres`         | `standardsql` | `snowflake`      | `databricks` | `trino` | `presto` | `mysql` | `sqlserver` |
+| ------------------------------- | -------------------- | ------------------ | ------------- | ---------------- | ------------ | ------- | -------- | ------- | ----------- |
+| `binary64Types`                 | **2 types**          | **1 type**         | none          | 6 types?         | none         | none    | none     | none    | none        |
+| `bytewiseStringCompare`         | yes?                 | yes?               | yes?          | yes?             | no           | no      | no       | no      | no          |
+| `caseBlindColumnNames`          | **yes**              | no                 | yes?          | no               | yes?         | yes?    | yes?     | yes?    | yes?        |
+| `caseSensitiveCollationNames`   | no                   | **yes**            | no            | no               | no           | no      | no       | no      | no          |
+| `castsToIntegerType`            | **yes**              | **yes**            | yes?          | yes?             | yes?         | **yes** | yes?     | **no**  | yes?        |
+| `catalogHidesTables`            | no                   | no                 | no            | yes?             | no           | no      | no       | **yes** | no          |
+| `containerCatalog`              | **`duckdb_schemas`** | **`pg_namespace`** | `dataset`?    | `schemata`?      | none         | none    | none     | none    | none        |
+| `decodedTablePath`              | **yes**              | **yes**            | yes?          | yes?             | no           | no      | no       | no      | no          |
+| `describesWithoutRunning`       | yes?                 | yes?               | yes?          | no               | no           | no      | no       | no      | no          |
+| `driverKeepsBigIntegers`        | **yes**              | no                 | no            | no               | no           | no      | no       | no      | no          |
+| `foldsTableNameCase`            | **yes**              | no                 | no            | no               | yes?         | **yes** | yes?     | no      | yes?        |
+| `incrementalSourceRange`        | **yes**              | **yes**            | yes?          | yes?             | no           | no      | no       | no      | no          |
+| `incrementalTargetDml`          | **yes**              | **yes**            | yes?          | yes?             | no           | no      | no       | no      | no          |
+| `leafBudget`                    | **120**              | **50**             | 120?          | 120?             | 120?         | 50      | 50       | 50      | 115?        |
+| `liveRoundsBigIntegersMeasured` | no                   | **yes**            | no            | no               | no           | no      | no       | no      | no          |
+| `liveWritesFloat4Shortest`      | no                   | **yes**            | no            | no               | no           | no      | no       | no      | no          |
+| `merge`                         | **yes**              | **yes**            | yes?          | yes?             | no           | no      | no       | no      | no          |
+| `mergeGatedByServerVersion`     | no                   | **yes**            | no            | no               | no           | no      | no       | no      | no          |
+| `mixedBigintKeys`               | **yes**              | no                 | no            | no               | no           | no      | no       | no      | no          |
+| `naiveWatermarkExact`           | yes?                 | yes?               | yes?          | yes?             | yes?         | no      | no       | **yes** | yes?        |
+| `needsQualifiedTable`           | no                   | no                 | yes?          | no               | no           | no      | no       | no      | no          |
+| `nestedColumns`                 | **yes**              | no                 | yes?          | no               | no           | no      | no       | no      | no          |
+| `onlyBigIntegerType`            | none                 | none               | `INT64`?      | none             | none         | none    | none     | none    | none        |
+| `passthroughNumericAsDouble`    | no                   | **yes**            | no            | no               | no           | no      | no       | no      | no          |
+| `realColumns`                   | `read`?              | `read`?            | `read`?       | `text_unproved`? | none         | none    | none     | none    | none        |
+| `relationProbe`                 | **yes**              | **yes**            | yes?          | yes?             | yes?         | **yes** | no       | no      | yes?        |
+| `renamesCaseFoldedColumn`       | **yes**              | no                 | no            | no               | no           | no      | no       | no      | no          |
+| `stringCollation`               | **`instance`**       | **`column`**       | `dataset`?    | none             | none         | none    | none     | none    | none        |
+| `tableOwnership`                | **yes**              | **yes**            | yes?          | yes?             | yes?         | **yes** | yes?     | **yes** | yes?        |
+| `transactionalSwap`             | **yes**              | **yes**            | no            | no               | no           | no      | no       | no      | no          |
+| `ungroupableTypes`              | none                 | **11 types**       | 4 types?      | none             | none         | none    | none     | none    | none        |
+| `unprovenKeyGrouping`           | none                 | none               | none          | 1 type?          | none         | none    | none     | none    | none        |
+| `utcSessions`                   | **yes**              | no                 | no            | no               | no           | no      | no       | no      | no          |
 
 <!-- dialect-evidence:end -->
 

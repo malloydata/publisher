@@ -177,8 +177,15 @@ export const query = [
       type: integer({ min: 1 }),
       default: 1,
       description: "Package-load worker threads.",
-      notes: "How many packages compile at once before the server is ready, each on a worker thread of its own. Afterwards one compiles at a time, so that queries have the other cores. Must be \u2265 1.",
+      notes: "How many packages compile at once before the server is ready, each on a worker thread of its own. Afterwards {packageLoad.jobsAfterReady} says how many, and never more than this. Must be \u2265 1.",
       aliases: { env: ["PACKAGE_LOAD_WORKERS"] },
+   }),
+   setting({
+      key: "packageLoad.jobsAfterReady",
+      type: integer({ min: 1 }),
+      default: 2,
+      description: "Package-load jobs at once after the server is ready.",
+      notes: "How many package-load jobs (a publish, a reload, a watch-mode recompile, the first load of a published version) run at once after the server is ready. The smaller of this and {packageLoad.workers} applies, so raise both to run more; before ready, {packageLoad.workers} alone does. Each further job takes a core from the queries it runs beside, and keeps one more worker alive, with its memory, once that many have run together. `1` leaves queries the most room. Must be \u2265 1.",
    }),
    setting({
       key: "packageLoad.jobTimeoutMs",

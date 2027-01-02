@@ -78,6 +78,30 @@ describe("applyEnvironmentChange: one request's change, and nothing else", () =>
       expect((await repo.getEnvironmentById(envId))!.revision).toBe(changed);
    });
 
+   it("writes tableMoves, moves the revision only where it changes, and reads what it cannot read as refuse", async () => {
+      const env = async () => (await repo.getEnvironmentById(envId))!;
+      expect(await env()).toMatchObject({ tableMoves: "refuse", revision: 1 });
+      await repo.applyEnvironmentChange(envId, { tableMoves: "refuse" });
+      expect((await env()).revision).toBe(1);
+      for (let again = 0; again < 2; again++) {
+         await repo.applyEnvironmentChange(envId, { tableMoves: "follow" });
+         expect(await env()).toMatchObject({
+            tableMoves: "follow",
+            revision: 2,
+         });
+      }
+      // One that does not carry it leaves it.
+      await repo.applyEnvironmentChange(envId, { description: "hello" });
+      expect((await env()).tableMoves).toBe("follow");
+      for (const metadata of ['"follow"', "[]", '{"tableMoves":"Follow"}']) {
+         await db.run("UPDATE environments SET metadata = ? WHERE id = ?", [
+            metadata,
+            envId,
+         ]);
+         expect((await env()).tableMoves).toBe("refuse");
+      }
+   });
+
    it("a list is its desired state: changed rows update, unchanged ones stay as they are, new ones insert, unlisted ones go", async () => {
       await repo.applyEnvironmentChange(envId, {
          connections: [pg("keep", "k"), pg("change", "new"), pg("add", "a")],

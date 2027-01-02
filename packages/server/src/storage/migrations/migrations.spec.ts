@@ -221,6 +221,14 @@ function droppedOnPurpose(release: string, table: string): boolean {
    return false;
 }
 
+/** Tables 0047 empties: the search index makes their rows again, in its own store. */
+const EMPTIED_TABLES = [
+   "catalog_embeddings",
+   "value_embeddings",
+   "dimension_value_reads",
+   "source_summaries",
+];
+
 describe("upgrading a store from each release before the ledger", () => {
    for (const { release } of SCHEMA_ERAS) {
       it(`${release}: reaches today's schema and keeps every row it was not meant to drop`, async () => {
@@ -263,6 +271,10 @@ describe("upgrading a store from each release before the ledger", () => {
                : [];
             if (droppedOnPurpose(release, table)) {
                expect(now).toEqual([]);
+               continue;
+            }
+            if (EMPTIED_TABLES.includes(table)) {
+               expect([table, now]).toEqual([table, []]);
                continue;
             }
             expect(now).toHaveLength(rows.length);
@@ -320,6 +332,68 @@ describe("the ledger", () => {
       await first.close();
       const reopened = await store();
       expect((await migrate(reopened)).applied).toEqual([]);
+   });
+
+   it("names the migration that failed, and what a Postgres drop was refused for", async () => {
+      const db = await store();
+      const checksumOf = (m: Migration) =>
+         m.id > MIGRATIONS.length ? m.name : migrationChecksum(m);
+      const failing = (name: string, error: Error): Migration => ({
+         id: MIGRATIONS.length + 1,
+         name,
+         compatibleWithPrior: true,
+         statements: [],
+         run: async () => {
+            throw error;
+         },
+      });
+      // As the Postgres driver reports a view of the operator's over a table.
+      const refused = Object.assign(
+         new Error(
+            "cannot drop table connections because other objects depend on it",
+         ),
+         {
+            code: "2BP01",
+            detail: "view my_report depends on table connections",
+         },
+      );
+      const drop = failing("drop_a_table", refused);
+      const failure = await migrate(db, [...MIGRATIONS, drop], checksumOf).then(
+         () => undefined,
+         (error: unknown) => error,
+      );
+      // The same error, so its code still decides what a caller does with it.
+      expect(failure).toBe(refused);
+      expect(refused.message).toBe(
+         `Migration ${migrationLabel(drop)} failed: cannot drop table connections because other objects depend on it (view my_report depends on table connections). Drop what depends on it and start again. Create it again afterwards if what it reads is still there`,
+      );
+      // The database's line is redacted like any text an operator reads.
+      const withUrl = Object.assign(new Error("cannot drop table t"), {
+         code: "2BP01",
+         detail:
+            "view v depends on table t at postgres://reader:hunter2secret@db.internal:5432/store",
+      });
+      await expect(
+         migrate(
+            db,
+            [...MIGRATIONS, failing("drop_again", withUrl)],
+            checksumOf,
+         ),
+      ).rejects.toThrow(withUrl);
+      expect(withUrl.message).toContain("view v depends on table t");
+      expect(withUrl.message).not.toContain("hunter2secret");
+      // Any other detail may quote a row, and is left out.
+      const duplicate = Object.assign(new Error("duplicate key value"), {
+         code: "23505",
+         detail: "Key (ref)=(connections/1) already exists.",
+      });
+      const insert = failing("insert_a_row", duplicate);
+      await expect(
+         migrate(db, [...MIGRATIONS, insert], checksumOf),
+      ).rejects.toThrow(duplicate);
+      expect(duplicate.message).toBe(
+         `Migration ${migrationLabel(insert)} failed: duplicate key value`,
+      );
    });
 
    it("rolls a failing migration back with its ledger row, and the next boot applies it", async () => {
@@ -712,12 +786,10 @@ describe("--init", () => {
       const db = await store();
       await initializeSchema(db);
       await db.run(
-         `INSERT INTO dimension_value_reads VALUES ('e', 'p', 's.d', '', 'k', FALSE, '[]', now())`,
+         `INSERT INTO node_questions VALUES ('e', 'p', 's.d', 'i', 'h', 'm', '[]', now())`,
       );
       await initializeSchema(db, true);
-      expect(await db.all("SELECT * FROM dimension_value_reads")).toHaveLength(
-         1,
-      );
+      expect(await db.all("SELECT * FROM node_questions")).toHaveLength(1);
    });
 
    it("drops every table but the retrieval caches, the relics included, and re-records the ledger", async () => {
@@ -727,7 +799,7 @@ describe("--init", () => {
          `INSERT INTO environments (id, name, path, description, metadata, created_at, updated_at) VALUES ('e', 'e', '/e', NULL, NULL, now(), now())`,
       );
       await db.run(
-         `INSERT INTO dimension_value_reads VALUES ('e', 'p', 's.d', '', 'k', FALSE, '[]', now())`,
+         `INSERT INTO node_questions VALUES ('e', 'p', 's.d', 'i', 'h', 'm', '[]', now())`,
       );
       // A relic no release declares any more: a hand-kept drop list missed these.
       await db.run("CREATE TABLE build_manifests (id VARCHAR)");
@@ -735,9 +807,7 @@ describe("--init", () => {
       await initializeSchema(db, true);
 
       expect(await db.all("SELECT * FROM environments")).toEqual([]);
-      expect(await db.all("SELECT * FROM dimension_value_reads")).toHaveLength(
-         1,
-      );
+      expect(await db.all("SELECT * FROM node_questions")).toHaveLength(1);
       expect(
          await db.all(
             "SELECT 1 FROM duckdb_tables() WHERE table_name = 'build_manifests'",

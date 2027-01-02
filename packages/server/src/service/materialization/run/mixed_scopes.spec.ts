@@ -633,6 +633,11 @@ describe("versions that declare different scopes", () => {
          await publish(V2, 2, s2, "explicit", "* * * * *");
          const versions = env.getVersionService()!;
          if (latest !== null) await versions.setLatest(PKG, latest);
+         // One start for both passes. The cold pass arms from the first
+         // pass's runs, which are later than it, so its first tick is never
+         // past a minute they crossed (that tick would rightly catch up, and
+         // the second would fire again).
+         const now = Date.now();
          for (const cold of [false, true]) {
             if (cold) await restart();
             const before = new Set(
@@ -644,9 +649,13 @@ describe("versions that declare different scopes", () => {
                service,
                { tickIntervalMs: 60_000, maxFiresPerTick: 10 },
             );
-            const now = Date.now();
             await sched.tick(now);
-            await sched.tick(now + 120_000);
+            // A run still building would hold back the second tick's, and
+            // hide a due time that fires twice.
+            for (const m of await repo.listMaterializations(ENV_ID, PKG)) {
+               if (!before.has(m.id)) await settled(m.id);
+            }
+            await sched.tick(now + 600_000);
             const runs = await Promise.all(
                (await repo.listMaterializations(ENV_ID, PKG))
                   .filter((m) => !before.has(m.id))
@@ -704,11 +713,7 @@ describe("versions that declare different scopes", () => {
       gate: string,
    ): string => `##! experimental { persistence givens }
 given: GROUPS :: string[]
-source: base is warehouse.sql("""
-  SELECT * FROM (VALUES
-    ('x', 'y', 'z', 1), ('y', 'z', 'x', 2), ('z', 'x', 'y', 3), ('x', 'x', 'x', 4)
-  ) AS t(one, two, three, n)
-""")
+source: base is warehouse.table('gated_rows')
 ${gate}
 #(materialize)
 source: gated is base -> { group_by: one, two, three; aggregate: total is n.sum() }
@@ -771,6 +776,11 @@ source: live is base -> { group_by: one, two, three; aggregate: total is n.sum()
       ],
    ] as const) {
       it(`a ${kind} source: each caller gets what live gives, whichever version built the table`, async () => {
+         // A table: a stored one does not answer a row filter over SQL.
+         await warehouseSQL(
+            "CREATE TABLE gated_rows AS SELECT * FROM (VALUES ('x', 'y', 'z', 1), " +
+               "('y', 'z', 'x', 2), ('z', 'x', 'y', 3), ('x', 'x', 'x', 4)) AS t(one, two, three, n)",
+         );
          for (const [i, [version, scope]] of GATED.entries()) {
             await publish(version, gatedModel(gates[i]), scope, "explicit");
          }

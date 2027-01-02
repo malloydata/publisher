@@ -3,6 +3,7 @@
 
 import type { NextFunction, Request, RequestHandler, Response } from "express";
 import type { TLSSocket } from "tls";
+import { logger } from "../logger";
 
 export const REFUSAL_REASONS = [
    "HOST_NOT_ALLOWED",
@@ -45,15 +46,22 @@ function originOf(url: string): string | null {
    }
 }
 
-/** Whether a bind address (no port; bare IPv6 allowed) is one the guard answers without a list. */
+/** An address in 127.0.0.0/8 written as an IPv4-mapped IPv6 one, as the URL parser spells it. */
+const MAPPED_LOOPBACK = /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/;
+
+/**
+ * Whether a bind address (no port; bare IPv6 allowed) is one the guard answers without a list.
+ * Spaces around it and one trailing dot are not part of the name.
+ */
 export function isLoopbackHost(host: string): boolean {
+   const bare = host.trim().replace(/\.$/, "");
    const name = hostnameOf(
-      host.includes(":") && !host.startsWith("[") ? `[${host}]` : host,
+      bare.includes(":") && !bare.startsWith("[") ? `[${bare}]` : bare,
    );
-   return name !== null && isLoopbackName(name);
+   return name !== null && (isLoopbackName(name) || MAPPED_LOOPBACK.test(name));
 }
 
-/** Whether a request's `Host` names an IPv4 address or a bracketed IPv6 one: a DNS-rebinding page's Host is a name it controls, never a literal. */
+/** Whether a request's `Host` names an IPv4 address or a bracketed IPv6 one: an IP literal is not a name that can be pointed elsewhere. */
 export function isIpLiteralHost(host: string | undefined): boolean {
    const name = host === undefined ? null : hostnameOf(host);
    return (
@@ -73,6 +81,43 @@ export function normalizeAllowedHost(entry: string, setting: string): string {
       );
    }
    return hostname;
+}
+
+/**
+ * For the MCP listener and the main API: while the bind address is loopback, answers only a `Host` that is loopback or an IP literal: a request under any other name is answered 403.
+ * Null, nothing to mount, on any other bind address, where callers use names Publisher cannot know, and with bearer tokens set, which then decide who is answered.
+ * No `Origin` check: CORS answers for the origins these listeners allow.
+ */
+export function loopbackHostGuard(
+   bindHost: string,
+   bearerTokens: readonly string[],
+): RequestHandler | null {
+   if (!isLoopbackHost(bindHost) || bearerTokens.length > 0) return null;
+   return function loopbackHost(req, res, next) {
+      const host = req.headers.host;
+      const name = host === undefined ? null : hostnameOf(host);
+      if (
+         name !== null &&
+         (isLoopbackName(name.replace(/\.$/, "")) || isIpLiteralHost(host))
+      ) {
+         next();
+         return;
+      }
+      logger.warn(
+         "Request refused: its Host is not loopback or an IP address",
+         {
+            method: req.method,
+            path: req.path,
+            status: 403,
+         },
+      );
+      res.status(403).json({
+         code: 403,
+         reason: "HOST_NOT_ALLOWED" satisfies Refusal,
+         message:
+            "The Host header is not allowed: this listener is bound to loopback, so it answers only localhost or an IP address. Behind a proxy, a tunnel or a forwarded port, send Host: localhost, or set auth.bearerTokens (PUBLISHER_AUTH_BEARER_TOKENS). See docs/security-posture.md, the trust boundary.",
+      });
+   };
 }
 
 /**

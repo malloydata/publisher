@@ -50,6 +50,8 @@ import type { RefusedReason } from "../domain/types";
 export interface ReachedTable {
    /** Absent: no source of the model is known to hold it. */
    sourceName?: string;
+   /** Each source that it stores. */
+   sourceIDs?: readonly string[];
    /**
     * `lost`: it is bound, and its connection or destination no longer points to
     * where it was built. `absent`: never built, or left out by the bind.
@@ -86,6 +88,7 @@ export type WholeQueryChoice =
         refused: {
            /** The table's own source, where it is known. */
            sourceName: string | undefined;
+           sourceIDs?: readonly string[];
            code: RefusedCode;
            reason?: ServedCopyProblemReason;
            unplanned?: RefusedReason;
@@ -113,6 +116,7 @@ export function chooseForQuery(
       return {
          refused: {
             sourceName: table.sourceName,
+            ...(table.sourceIDs && { sourceIDs: table.sourceIDs }),
             code,
             ...(reason && { reason }),
             ...(unplanned && { unplanned }),
@@ -157,6 +161,7 @@ export function chooseForQuery(
    if (own) {
       return refused({
          sourceName: own.sourceName,
+         sourceIDs: own.sourceIDs,
          state: "absent",
          refuses: true,
          unplanned: own.ownRefusal ?? undefined,
@@ -177,8 +182,15 @@ export function chooseForQuery(
 export function storedTablesReached(
    pinned: Pinned,
    reached: ReadonlySet<string>,
-   /** The addresses that the form was made without, with why they did not compile. */
-   leftOut: ReadonlyMap<string, ServedCopyProblemReason>,
+   {
+      leftOut,
+      notFound,
+   }: {
+      /** The addresses that the form was made without, with why they did not compile. */
+      leftOut: ReadonlyMap<string, ServedCopyProblemReason>;
+      /** Those that no source of the file was found to read. */
+      notFound: ReadonlySet<string>;
+   },
 ): ReachedTable[] {
    const { snapshot, store } = pinned;
    const out: ReachedTable[] = [];
@@ -197,6 +209,7 @@ export function storedTablesReached(
       const reason = bound ? leftOut.get(at) : undefined;
       out.push({
          sourceName: h.refusing?.sourceName ?? h.bindings[0]?.sourceName,
+         sourceIDs: ids,
          state: !bound
             ? store.unread(h.address)
                ? "unread"
@@ -217,7 +230,7 @@ export function storedTablesReached(
               }),
          ...(at !== h.address && { ownRefusal: h.refusing?.unplanned ?? null }),
          ...(h.refusing?.heldFor && { heldFor: h.refusing.heldFor }),
-         inForm: bindings.length > 0 && !leftOut.has(at),
+         inForm: bindings.length > 0 && !leftOut.has(at) && !notFound.has(at),
       });
    }
    return out;

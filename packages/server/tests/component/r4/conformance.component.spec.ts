@@ -214,7 +214,7 @@ for (const lake of LAKES) {
                   await freshLoadPool();
                   const cutoverLoader = await loadFixture(
                      { ...DATA_FILES, ...renderFiles(shape, variant) },
-                     { lake },
+                     { lake, rowsInFiles: shape.rowsInFiles },
                   );
                   // Live as the cutover package answers before any table is
                   // bound: no composite exists to answer it (with today's

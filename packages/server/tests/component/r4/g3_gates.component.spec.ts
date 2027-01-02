@@ -454,7 +454,9 @@ for (const tier of [DATABASE, PERSIST]) {
          // The plan (and its eligibility) is computed in a load worker, which
          // reads its settings at spawn.
          await freshLoadPool();
-         loader = await loadFixture(filesOf(tier.model));
+         loader = await loadFixture(filesOf(tier.model), {
+            rowsInFiles: ["orders_raw", "customers_raw", "lines_raw"],
+         });
          for (const malloy of [
             ...tier.cases.map((c) => c.malloy),
             ...tier.readAround.map((c) => c.malloy),

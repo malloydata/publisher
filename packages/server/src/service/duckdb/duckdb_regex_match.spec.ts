@@ -13,6 +13,7 @@ import "../connections/connection";
 import {
    duckDBRegexMatches,
    regexMatchRefusal,
+   regexRefusalAdvice,
    regexRewrites,
 } from "./duckdb_regex_match";
 
@@ -223,6 +224,16 @@ describe("a connection that refuses the match", () => {
          return (error as Error).message;
       }
    };
+
+   it("gives what to write back from its own refusal, and from no other text", () => {
+      expect(regexRefusalAdvice(refusal("SELECT a ~ 'b' FROM t")!)).toBe(
+         "Write `regexp_full_match(text, pattern)` for that, or `regexp_matches(text, pattern)` to match any part",
+      );
+      expect(regexRefusalAdvice(refusal("SELECT a !~* 'b' FROM t")!)).toBe(
+         "Write `NOT regexp_full_match(text, pattern, 'i')` for that, or `NOT regexp_matches(text, pattern, 'i')` to match any part",
+      );
+      expect(regexRefusalAdvice("Parser Error: syntax error")).toBeUndefined();
+   });
 
    it("refuses it in SQL a function runs from a string", async () => {
       for (const sql of [

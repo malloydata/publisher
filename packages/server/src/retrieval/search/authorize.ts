@@ -213,7 +213,7 @@ function unreadyAnswer(
          {
             message: `The fcj search index for this package could not be built: ${state.message}`,
             suggestions: [
-               "Ask again in a minute; the build is retried by the next question after a short cool-down.",
+               "Ask again in a few minutes; the server tries the build again by itself.",
                "The operator should read the server log.",
             ],
          },

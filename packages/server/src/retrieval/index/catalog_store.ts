@@ -7,10 +7,7 @@
  * table holds a copy of it (#2850).
  */
 
-import type {
-   DuckDBConnection,
-   TransactionQueries,
-} from "../../storage/duckdb/DuckDBConnection";
+import type { TransactionQueries } from "../../storage/duckdb/DuckDBConnection";
 import {
    JOIN_WALK_MAX_HOPS,
    JOIN_WALK_MAX_PATHS,
@@ -18,8 +15,12 @@ import {
 } from "../model/catalog";
 
 /**
- * Every table the engine writes per package (schema.ts createCatalogTables).
- * A table the engine starts writing is added here, so the delete covers it.
+ * Every table of the records' database that holds a package's rows for
+ * retrieval, for the delete that clears them. This release writes only the
+ * first two (llm_cache.ts); the rest of what a build keeps is in the derived
+ * store (storage/derived_store.ts). Migration 0047 emptied the others, and a
+ * server rolled back to 0.32.x writes them again, warehouse values among
+ * them, so a delete still clears them.
  */
 export const ENGINE_TABLES = [
    "doc_parts",
@@ -27,29 +28,13 @@ export const ENGINE_TABLES = [
    "catalog_embeddings",
    "value_embeddings",
    "dimension_value_reads",
+   "source_summaries",
 ] as const;
 
 /**
  * Remove a deleted package's rows (or, with no `packageName`, a deleted
- * environment's) from every engine table, in one transaction: a failure
- * part-way removes none of them, never the derived rows without the stored
- * values beside them. `dimension_value_reads` and `value_embeddings` hold
- * warehouse values, so a delete must not leave them.
- */
-export async function deleteEngineRows(
-   db: DuckDBConnection,
-   environmentName: string,
-   packageName?: string,
-): Promise<void> {
-   await db.transaction((tx) =>
-      deleteEngineRowsIn(tx, environmentName, packageName),
-   );
-}
-
-/**
- * {@link deleteEngineRows} on a transaction the caller already holds, for a
- * delete that removes more than the engine's rows in one commit. The
- * connection does not nest transactions, so one cannot call the other.
+ * environment's) from every engine table, on a transaction the caller holds:
+ * a failure part-way removes none of them.
  */
 export async function deleteEngineRowsIn(
    tx: Pick<TransactionQueries, "run">,

@@ -158,8 +158,10 @@ import type { PackageWorkflowsWire } from "../../skills/package_workflows";
  * 27: no job compiles a served copy: each is read from what a version saved.
  *
  * 28: a {@link ForgetSchemasMessage} with no `keys`.
+ *
+ * 29: a {@link MakeSavesRequest} whose `job` has a `listing` lists a version.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 28;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 29;
 
 /**
  * What a load does about a published version's input contracts
@@ -551,7 +553,7 @@ export interface LoadPackageResult {
    refreshedSchemaKeys?: string[];
    /**
     * The sha256 of every `file:` text this load's compiles read, failed
-    * compiles' included, by normalized URL (`job_files.ts` `urlKey`). A
+    * compiles' included, by normalized URL (`overlay_key.ts` `fileKey`). A
     * reload keeps a file's last good model only when every file that model
     * read is unchanged since it compiled, so a recompile that fails on an
     * author's edit is never mistaken for one that failed on a dropped table.
@@ -742,6 +744,8 @@ export interface SerializedError {
    isManifestError?: boolean;
    /** A `PackageManifestError`'s status when it is not the default 424. */
    manifestStatus?: 400;
+   /** Set when a `PackageManifestError` is about a file, not the manifest's text. */
+   manifestFile?: true;
    /**
     * Set when the error originated as a plain `BadRequestError` (a load
     * refusal of the package's text, such as a gate with no condition), so it
@@ -939,7 +943,10 @@ export interface MakeSavesRequest {
    type: "make-saves";
    requestId: string;
    packagePath: string;
-   /** With `workflows`, a walk of the package's skills and workflows in its place (package_metadata.ts). */
+   /**
+    * With `workflows`, a walk of the package's skills and workflows in its place
+    * (package_metadata.ts); with `listing`, a version's listing (version_listing.ts).
+    */
    job: unknown;
 }
 

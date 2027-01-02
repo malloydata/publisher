@@ -16,18 +16,31 @@ import type {
    Connection,
    LookupConnection,
    ModelDef,
+   URLReader,
 } from "@malloydata/malloy";
+import { compileURL } from "../../core/compile_root";
 import {
+   type KeptVerdicts,
+   LIVE_CHECK,
+   type LiveSides,
+   mismatchIn,
+} from "../../extracts/extract_live_check";
+import {
+   compiledModel,
    compileOwnQuery,
+   compileSides,
    type ExtractOwnQueries,
    type ExtractOwnQuery,
    failureTextOf,
    ownTextModel,
    type OwnQueryCompiled,
    readsOwnTarget,
+   writtenFile,
 } from "../../extracts/own_query";
 import { extractTargetTableOf } from "../../extracts/extract_scan";
 import { modelDefOfModel } from "../../model/ir/compiled_model";
+import type { SavesJob } from "./make_saves";
+import type { RecordedExtracts } from "./version_file";
 import {
    GivenSchemas,
    type GivenInput,
@@ -43,29 +56,109 @@ import {
 type CompileOver = <T>(
    compile: (schemas: LookupConnection<Connection>) => Promise<T>,
 ) => Promise<T>;
+type WrittenFile = { model: ModelDef } | { error: string };
 type MissingTable = Extract<MissingInput, { kind: "table" }>;
 
 /**
- * `read`, which is asked for an extract's target only with its query compiled
- * (`MissingInput.compiled`). What the query lacks is read first, and marked
- * `forExtract`. `inputs` and `connections`: what is known from the start.
+ * The extracts of a job, over its `read`. `inputs` and `connections`: what is known
+ * from the start. Undefined: it has none.
  */
-export function withExtractTargets(
+export function extractTargetsOf(
    {
       extracts,
       inputs,
       connections,
    }: ReadInputs & { extracts?: ExtractOwnQueries },
    read: Read<ReadInputs>,
-): Read<ReadInputs> {
-   if (!extracts || extracts.queries.length === 0) return read;
-   const targets = new ExtractTargets(
+): ExtractTargets | undefined {
+   if (!extracts || extracts.queries.length === 0) return undefined;
+   return new ExtractTargets(
       extracts,
       { inputs: [...inputs], connections: [...connections] },
       read,
    );
-   return (missing) => targets.read(missing);
 }
+
+/** `read`, for a job whose files alone are asked for: see {@link ExtractTargets.read}. */
+export const withExtractTargets = (
+   job: Parameters<typeof extractTargetsOf>[0],
+   read: Read<ReadInputs>,
+): Read<ReadInputs> => extractTargetsOf(job, read)?.read ?? read;
+
+/** An extract that a job compared, by {@link ComparedQuery.id}. */
+export interface ComparedSides extends LiveSides {
+   id: string;
+}
+
+/**
+ * The verdicts on the extracts of `job`, from what it answered. One that it could not
+ * compare has none: a load compares it. Without an answer, those that it was given.
+ */
+export function verdictsOf(
+   { extracts, verdicts }: Pick<SavesJob, "extracts" | "verdicts">,
+   sides: readonly ComparedSides[],
+): KeptVerdicts | undefined {
+   const declared = new Map(
+      (extracts?.queries ?? []).flatMap(({ compared }) =>
+         compared ? [[compared.id, compared.declared] as const] : [],
+      ),
+   );
+   if (declared.size === 0) return verdicts;
+   const found = sides.map(({ id, ...each }) => {
+      const d = declared.get(id);
+      if (!d)
+         throw new Error("A job compared an extract that it was not given.");
+      const mismatch = mismatchIn(d, each);
+      return { id, ...(mismatch && { mismatch }) };
+   });
+   return {
+      check: LIVE_CHECK,
+      verdicts: found.sort((a, b) => (a.id < b.id ? -1 : 1)),
+   };
+}
+
+/** What the version file keeps of the extracts of `job`, whose saves were made over `inputs`. */
+export function recordedExtracts(
+   { extracts, storedTables }: Pick<SavesJob, "extracts" | "storedTables">,
+   inputs: readonly GivenInput[],
+): RecordedExtracts | undefined {
+   if (!extracts) return undefined;
+   const targets = new Set(
+      extracts.queries.map((one) => nameOf(one.connection, one.target)),
+   );
+   // In one order everywhere: a folder is listed in another one on another disk.
+   const byPath = <T extends { modelPath: string }>(files: readonly T[]) =>
+      [...files].sort((a, b) => (a.modelPath < b.modelPath ? -1 : 1));
+   return {
+      job: {
+         ...extracts,
+         // A later job has the verdicts, and compares nothing.
+         queries: extracts.queries.map(({ compared: _, ...query }) => query),
+         bound: byPath(extracts.bound),
+         rewrites: byPath(extracts.rewrites),
+      },
+      targets: inputs.flatMap((input): GivenInput[] => {
+         const target =
+            input.kind === "table"
+               ? extractTargetTableOf(input.connection, input.name)
+               : undefined;
+         if (
+            target === undefined ||
+            !targets.has(nameOf(input.connection, target))
+         ) {
+            return [];
+         }
+         // Environments share the file, so it holds only what is the same for all of them.
+         return input.schema !== null
+            ? [input]
+            : [{ ...input, refused: NO_COLUMNS }];
+      }),
+      readerStored: storedTables?.extractReaderStored ?? [],
+   };
+}
+
+const NO_COLUMNS =
+   "its extract's query gave no columns when the version was made";
 
 class ExtractTargets {
    /** By connection and target. */
@@ -74,6 +167,8 @@ class ExtractTargets {
    private readonly definitions: readonly string[];
    /** The definitions that compiled, by their place: each query that follows them extends them. */
    private readonly models = new Map<number, ModelDef>();
+   /** The files that declare them, by path, as their authors wrote them. */
+   private readonly written = new Map<string, WrittenFile>();
    /** The SQL texts that a query asked for, until the job has them. */
    private texts: GivenInput[] = [];
 
@@ -89,12 +184,65 @@ class ExtractTargets {
       );
    }
 
-   async read(missing: readonly MissingInput[]): Promise<ReadInputs> {
+   /**
+    * `Read` for the job's files: an extract's target is asked for only with its query
+    * compiled (`MissingInput.compiled`). What the query lacks is read first, and
+    * marked `forExtract`.
+    */
+   readonly read = async (
+      missing: readonly MissingInput[],
+   ): Promise<ReadInputs> => {
       const answer = await this.readAll(missing, []);
       const asked = new Set(answer.inputs.map(textOf));
       const texts = this.texts.filter((input) => !asked.has(textOf(input)));
       this.texts = [];
       return { ...answer, inputs: [...answer.inputs, ...texts] };
+   };
+
+   /**
+    * Each extract that is to be compared, both sides compiled over the inputs. `files`
+    * reads the package's files as their authors wrote them. Ask once the files'
+    * saves are made: what is read here is for no key. One that does not compile, or
+    * whose input cannot be read, is left out.
+    */
+   async compare(files: URLReader): Promise<ComparedSides[]> {
+      const sides: ComparedSides[] = [];
+      for (const query of this.queries.values()) {
+         const { compared } = query;
+         if (!compared) continue;
+         const file = await this.writtenOf(compared.modelPath, files, query);
+         if ("error" in file) continue;
+         const each = await this.whole([query], false, async (over) => {
+            const definitions = await this.definitionsOf(compared, over);
+            return over((schemas) =>
+               compileSides(
+                  ownTextModel(schemas, compared.text, definitions),
+                  query.name,
+                  compiledModel(schemas, file.model),
+                  compared.expression,
+               ),
+            );
+         });
+         if (!("error" in each)) sides.push({ id: compared.id, ...each });
+      }
+      return sides;
+   }
+
+   /** The file that declares `query`, compiled once for all its extracts, or once found not to. */
+   private async writtenOf(
+      modelPath: string,
+      files: URLReader,
+      query: ExtractOwnQuery,
+   ): Promise<WrittenFile> {
+      const known = this.written.get(modelPath);
+      if (known) return known;
+      const file = await this.whole([query], false, (over) =>
+         over(async (schemas) => ({
+            model: await writtenFile(schemas, files, compileURL(modelPath)),
+         })),
+      );
+      this.written.set(modelPath, file);
+      return file;
    }
 
    /** `within`: the queries whose compiles wait for this read, the outermost first. */
@@ -166,10 +314,31 @@ class ExtractTargets {
       return compiled;
    }
 
-   private async compile(
+   private compile(
       query: ExtractOwnQuery,
       within: readonly ExtractOwnQuery[],
    ): Promise<OwnQueryCompiled> {
+      return this.whole(within, true, async (over) => {
+         const definitions = await this.definitionsOf(query, over);
+         return over(async (schemas) => {
+            const { sql, connectionName, fields } = await compileOwnQuery(
+               ownTextModel(schemas, query.text, definitions),
+               query.name,
+            );
+            return { sql, connectionName, fields };
+         });
+      });
+   }
+
+   /**
+    * What `work` gives once it lacks nothing, or why it cannot be. `keepsTexts`:
+    * the SQL texts that it asked for are inputs of the version.
+    */
+   private async whole<T extends object>(
+      within: readonly ExtractOwnQuery[],
+      keepsTexts: boolean,
+      work: (over: CompileOver) => Promise<T>,
+   ): Promise<T | { error: string; isUnread?: true }> {
       // Each turn puts all that the last one lacked into `known`, or returns.
       for (;;) {
          const { inputs, connections } = this.known;
@@ -188,14 +357,7 @@ class ExtractTargets {
                }
             }, held);
          try {
-            const definitions = await this.definitionsOf(query, over);
-            return await over(async (schemas) => {
-               const { sql, connectionName, fields } = await compileOwnQuery(
-                  ownTextModel(schemas, query.text, definitions),
-                  query.name,
-               );
-               return { sql, connectionName, fields };
-            });
+            return await work(over);
          } catch (error) {
             if (!(error instanceof InputsNotWholeError)) {
                const isUnread =
@@ -208,11 +370,12 @@ class ExtractTargets {
             }
             const { missing } = error;
             const answer = await this.readAll(missing, within);
-            this.texts.push(
-               ...answer.inputs.filter(
-                  ({ kind, schema }) => kind === "sql" && schema !== null,
-               ),
-            );
+            if (keepsTexts)
+               this.texts.push(
+                  ...answer.inputs.filter(
+                     ({ kind, schema }) => kind === "sql" && schema !== null,
+                  ),
+               );
             const answered = new Set([
                ...answer.inputs.map(textOf),
                ...answer.connections
@@ -229,7 +392,7 @@ class ExtractTargets {
 
    /** Kept only once `over` found that they lack nothing: a query that extends them asks for none of it. */
    private async definitionsOf(
-      { follows }: ExtractOwnQuery,
+      { follows }: Pick<ExtractOwnQuery, "follows">,
       over: CompileOver,
    ): Promise<ModelDef | undefined> {
       if (follows === undefined) return undefined;

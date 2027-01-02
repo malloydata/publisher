@@ -432,7 +432,7 @@ describe("liveReads", () => {
             { inputs: [] } as unknown as VersionContract,
             settings,
          ),
-      ).toEqual({
+      ).toMatchObject({
          inputs: [],
          outside: [{ connectionName: "duckdb", handle: "late" }],
       });

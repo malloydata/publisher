@@ -29,16 +29,23 @@ function packageOver(said: {
    last?: PlannedExtract[];
    planUndecided?: boolean;
    failed?: boolean;
+   /** Its text is not scanned yet, and a table name of it leads elsewhere. */
+   isUnscanned?: boolean;
 }) {
    const config = {};
    let replanned = 0;
    registerExtractRerooter(config, {
       planByText: () => said.byText,
       planUndecided: said.planUndecided ?? false,
+      tablesAskedFor: () => (said.isUnscanned ? undefined : []),
    } as never);
    const pkg = Object.create(Package.prototype) as Package;
    Object.assign(pkg, {
       malloyConfig: config,
+      fit: {
+         askedFor: (table?: object) =>
+            said.isUnscanned && !table ? { now: "q.d.t" } : undefined,
+      },
       allMaterialization: {
          plan: {
             lastExtractPlan: said.last,
@@ -61,7 +68,7 @@ describe("why a package withholds an extract's copy", () => {
             last: [refused(undecided)],
             byText: [],
          });
-         expect(pkg.storedUpstreamRefusal("credible.t")).toEqual(
+         expect(pkg.storedUpstreamRefusals()("credible.t")).toEqual(
             refused(undecided).refusal,
          );
       }
@@ -70,21 +77,31 @@ describe("why a package withholds an extract's copy", () => {
          byText: [refused("read")],
       });
       // Not built, and its copy still read.
-      expect(pkg.storedUpstreamRefusal("credible.t")).toBeUndefined();
+      expect(pkg.storedUpstreamRefusals()("credible.t")).toBeUndefined();
    });
 
    it("is read from the text before a first plan lands, or when it failed: undecided, unless found before", () => {
       const waits = packageOver({ byText: [refused("read")], failed: true });
-      expect(waits.pkg.storedUpstreamRefusal("credible.t")?.undecided).toBe(
+      expect(waits.pkg.storedUpstreamRefusals()("credible.t")?.undecided).toBe(
          "read",
       );
       expect(waits.replanned()).toBe(1);
       const found = packageOver({ byText: [refused()] });
-      expect(found.pkg.storedUpstreamRefusal("credible.t")).toEqual(
+      expect(found.pkg.storedUpstreamRefusals()("credible.t")).toEqual(
          refused().refusal,
       );
       const other = packageOver({ byText: [refused("read")] });
-      expect(other.pkg.storedUpstreamRefusal("credible.u")).toBeUndefined();
+      expect(other.pkg.storedUpstreamRefusals()("credible.u")).toBeUndefined();
+   });
+
+   it("is, before a scan too, that a table name leads elsewhere", () => {
+      const { pkg } = packageOver({ isUnscanned: true });
+      expect(pkg.storedUpstreamRefusals()("credible.t")).toMatchObject({
+         code: "load-table-resolves-elsewhere",
+      });
+      expect(
+         packageOver({}).pkg.storedUpstreamRefusals()("credible.t"),
+      ).toBeUndefined();
    });
 
    it("is no empty plan where none could be made: a run would drop each copy", () => {

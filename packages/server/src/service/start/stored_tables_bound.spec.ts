@@ -396,6 +396,7 @@ it("learns at the bind how the connection compares strings, or at a later one", 
             dialect: "duckdb",
             noDefaultCollation: true,
             noCollateDefinitions: true,
+            realTables: new Map([["orders", expect.arrayContaining(["id"])]]),
          },
       ],
    ];
@@ -464,28 +465,32 @@ it("goes on from what a bind read only for a while, for the same tables and the 
 }, 60_000);
 
 it("waits once for a connection that does not say how it compares strings, with all that ask it", async () => {
-   const away = new Away(50);
-   const hang = (signal: AbortSignal) =>
-      new Promise<string>((resolve) =>
+   const away = new Away(1_000);
+   const signals: AbortSignal[] = [];
+   const hang = (signal: AbortSignal) => {
+      signals.push(signal);
+      return new Promise<string>((resolve) =>
          signal.addEventListener("abort", () => resolve("ended")),
       );
+   };
    const name = JSON.stringify(["e1", "warehouse"]);
-   const began = performance.now();
    const first = away.strings(name, hang);
-   await Bun.sleep(40);
+   await Bun.sleep(10);
    expect(await Promise.all([first, away.strings(name, hang)])).toEqual([
       "ended",
       "ended",
    ]);
-   expect(performance.now() - began).toBeLessThan(85);
+   // One wait: the second has no time of its own.
+   expect(signals[1]).toBe(signals[0]!);
    const asked = mock(async () => "said");
    expect(await away.strings(name, asked)).toBeUndefined();
    expect(asked).not.toHaveBeenCalled();
    // One after the other they have no more time than at once.
    const third = `["e1","third"]`;
-   for (const _ of [1, 2]) await away.strings(third, () => Bun.sleep(20));
+   for (const _ of [1, 2]) await away.strings(third, () => Bun.sleep(300));
+   const began = performance.now();
    expect(await away.strings(third, hang)).toBe("ended");
-   expect(performance.now() - began).toBeLessThan(200);
+   expect(performance.now() - began).toBeLessThan(800);
    // Its tables are read all the same, and so is another connection.
    expect(away.has(name)).toBe(false);
    expect(await away.strings(`["e1","other"]`, asked)).toBe("said");

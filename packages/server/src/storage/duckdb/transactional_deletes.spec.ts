@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { deletePackageEmbeddings } from "../../retrieval/index/purge";
+import { deleteEngineRowsIn } from "../../retrieval/index/catalog_store";
 import { failNthWrite } from "../../test_helpers/write_failure";
 import { ConnectionRepository } from "./ConnectionRepository";
 import { DuckDBConnection } from "./DuckDBConnection";
@@ -141,8 +141,8 @@ describe("deleting a package's row and retrieval's rows for it", () => {
       await seedRetrievalRows("env", "pkg");
       return { id: pkg.id, envId: env.id };
    }
-   const purgeOf = (tx: Parameters<typeof deletePackageEmbeddings>[3]) =>
-      deletePackageEmbeddings(db, "env", "pkg", tx);
+   const purgeOf = (tx: Parameters<typeof deleteEngineRowsIn>[0]) =>
+      deleteEngineRowsIn(tx, "env", "pkg");
 
    it("commits both together", async () => {
       const { id } = await seedPackage();

@@ -100,9 +100,28 @@ source: orders is pg.table('public.orders') -> {
 
 The gates sit on `orders`, outside the copied `-> { … }` part, so the extract is built for no
 caller and is not refused. They apply per caller over the copy: `#(authorize)` admits only an
-analyst, and `#(access_filter)` keeps each caller to their tenants' rows, as strictly as live. The
-same gates inside the copied part, on a source the query reads, would refuse the extract
+analyst, and `#(access_filter)` keeps each caller to their tenants' rows. What a rule may compare
+for that is [below](#what-an-access-rule-over-an-extract-may-compare). The same gates inside the copied part, on a source the query reads, would refuse the extract
 (`extract-caller-dependent`).
+
+### What an access rule over an extract may compare
+
+A gate over an extract, or a `where:` that reads a `#(secure)` given or one a gate reads, is
+applied to the extract's copy. Write it over plain, stored columns of real tables that the
+extract's query selects as they are (renamed, grouped by or joined, too), and compare them by
+value: `=`, `!=`, `<`, `<=`, `>`, `>=`, `in` or a null test. So `tenant = $TENANT`, not
+`lower(tenant) = $TENANT`. Write every other condition and join of the source, and of the
+extract's own query, the same way. The rule for
+[stored tables](materialization.md#what-an-access-rule-may-compare) is the same.
+
+The package warns with `access-rule-over-extract` where one is written another way, naming the
+source and the extract. The warning matters for access control: change what it names before you
+rely on the rule. It covers the conditions and joins that the source and the extract's query
+declare. Hold conditions in measures, views and callers' queries to the same rule, and mark a
+given that decides access `#(secure)`.
+
+[Where this warning is shown](authorize.md#where-the-warnings-of-access-rules-are-shown) is the same as for the
+others of access rules.
 
 ### Joining extracts from two connections
 
@@ -452,7 +471,9 @@ source](#targets-and-running-them)), but a new upstream starts no build of it ei
 - **Under a host**, which extracts build, and when, is the host's choice. Each manifest entry's
   `extract.upstreams` records the upstream generation or stored table its build read, and its
   `dataAsOf` the oldest of theirs, so a host can compare them with what is bound now. Publisher
-  reports them; it does not act on them.
+  reports them; it does not act on them. Within one run the order of the instructions does not
+  matter: an extract is built after every extract and stored table of that run that it reads, and
+  reads the generation that run built.
 
 ## Declaring how a column compares
 
@@ -493,8 +514,9 @@ joined source's gate counts, at any depth.
 
 A gate or a given on the target source itself, or in its extension (written outside the copied
 `-> { … }` part), does not refuse the extract: it is enforced at query time, per caller, over the
-copy. The copy holds the same rows the query part selects, so an `#(authorize)` or an
-`#(access_filter)` evaluated over it is as strict as it is live. A stored table's build keeps a
+copy. The copy holds the rows the query part selects. Write a rule that reads a
+field over [plain, stored columns](#what-an-access-rule-over-an-extract-may-compare); the package
+warns where one is written another way. A stored table's build keeps a
 source's own given-reading `where:` and applies it at read; the copied query part reads no given at
 all. Readers' own gates apply when they read the extract.
 
@@ -841,7 +863,7 @@ fingerprinter reads:
 | MySQL | host, port, database |
 | SQL Server | server and port, or instance; database |
 | MotherDuck | unsupported (see `extract-origin-unsupported`) |
-| DuckLake | data path, metadata schema, the catalog database's host, port and name. DuckLake is an origin only for a chained extract, read from its upstream's copy; the upstream's generation is not in the address (`extract.upstreams` records it) |
+| DuckLake | data path, metadata schema, the catalog database's host, port and name. DuckLake is an origin only for a chained extract, read from its upstream's copy. A chained extract's address also takes in the address of each extract it reads, so it moves when any extract under it moves. The upstream's generation is not in the address (`extract.upstreams` records it) |
 | DuckDB | its name, and each attachment's identity in its `attachedDatabases` (an Azure attachment's host, container and path, its SAS dropped); none when it has any `setupSQL`, which is not read for an identity yet, so an extract that reads it is refused (`extract-connection-identity-incomplete`), even when the `setupSQL` is only filler such as `SELECT 1` for a connection that reads files or URLs; read such data through the package's built-in `duckdb` connection, attach it with `attachedDatabases`, or extract from another connection; a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches, read once per package load (immutable within a version, so cached per version; an unversioned package's edited file is read again at its next reload, which watch mode runs on a save, and a build that reads a file edited since the load writes nothing and fails, asking for a reload, since its table's address names the file as the load read it); a file read by URL (a `file://` URL stays refused as an absolute path) as a warehouse table is by its name: a URL that `new URL()` cannot parse, or one with a query string or a fragment, is refused (`extract-origin-unsupported`); an `http` or `https` URL's identity is `new URL(url)` with its username and password cleared, serialized by `toString()`; a URL of any scheme is refused when its text contains whitespace or a control character (`new URL()` drops them, so two keys could collide), or when the text after `scheme://` and any userinfo contains `%` or has a `/`-segment equal to `.` or `..`, never rewritten into another key; a URL of any other scheme is also refused when it carries userinfo (in `abfss://container@account` the userinfo is the container, so it is neither kept nor cleared), and otherwise its identity is `new URL(url).toString()`, which lower-cases the scheme and percent-encodes, since a query can carry a credential (a presigned signature) or name the content (a version), which cannot be told apart: the ETag a build reads is recorded on the build as provenance, never in the address, so a remote update is new data for the next refresh and a load needs no network request |
 | `publisher` proxy | the remote's configured base URL, plus the remote environment and connection names, as written in the proxy's connection config (the parts of its `connectionUri`; its `accessToken` never). Read from the config alone, with no network call at load |
 | Other | its whole configuration, every secret field dropped |
@@ -851,7 +873,26 @@ Never a password, key, token or SAS, so rotating a credential keeps the table. N
 and the next build writes what a new principal sees, under the same address; row visibility per
 caller is the reader's gates' business. Not compute or billing (a warehouse, a billing project, a
 BigQuery location), and not `setupSQL`, which can carry a secret. Pointing a connection at another
-host, database or project changes the address, and the next build writes a new one.
+host, database or project changes the address, and the next build writes a new one. A host's run
+that names the earlier address is refused when it is created, with 409 `EXTRACT_ORIGIN_CHANGED`: no
+run starts, and the build plan is made again, so the host reads it and instructs the address it
+names. A run that such an edit overtakes fails, and writes none of the other database's rows, even
+when the connection was set back before it ended. A standalone or scheduled run makes the plan again
+itself, then builds the new address. Once the plan is made again, instructions that still name the
+earlier address answer 400 `BUILD_INSTRUCTIONS_INVALID`. After that 400, the 409, or a run that failed
+with `extract-origin-changed`, the host reads the build plan again. While it cannot be made, because a database
+does not answer, the build plan keeps the earlier address, and each run that names it answers 409
+and tries to make the plan again.
+
+Where the edit also sends a table name that the extract reads to another table (another default project on
+BigQuery, or another storage destination), no build of it runs until the connection is set back, or a new
+version is published (a package with no version is reloaded instead): each fails with `load-table-resolves-elsewhere`
+([When a connection no longer fits a version](inputs.md#when-a-connection-no-longer-fits-a-version)). Its readers, and
+those of each extract that copies it, answer 409 `SOURCE_REFUSED` with that code too, also where another version of the
+package built a copy at the address. So do they where the server cannot tell which table the extract reads, while another name on the connection leads elsewhere. The exception
+is a contract that holds the name under two projects ([One name under two projects](inputs.md#when-a-connection-no-longer-fits-a-version)). An environment
+whose `tableMoves` is `follow` has the extract planned for the new project instead: a build writes a copy of the table there
+([When the versions follow a BigQuery project](inputs.md#when-the-versions-follow-a-bigquery-project)).
 
 A new address starts with no generation. Whatever moved it (an edit to the query or to a
 definition it reads, its `into=`, or a connection's dataset), its readers answer 409
@@ -1229,7 +1270,12 @@ replaces the previous manifest, every target reports `awaiting_build`, and reade
 **One address per target.** A version declares one extract query per target
 (`extract-target-duplicate`), so it plans one `address` per target; a changed query has a new
 address only in a new version. Two entries for one target, two generations or two addresses
-alike, bind neither: Publisher never picks one.
+alike, bind neither: Publisher never picks one. The address changes too when the connection the
+extract reads is edited to lead to another database, so bind only entries whose `address` the
+version's current build plan has. A run leaves an entry whose target has moved to another address
+out of its manifest, whether it was bound or named in `referenceManifest`; a manifest from an
+earlier release can still hold both. So after an edit to another database, a run and an edit back,
+the target waits for a build.
 
 **`dataAsOf` is an instant.** It is read as RFC 3339 and compared by time, to the millisecond,
 never byte for byte, so the same instant echoed at another precision or offset is the same.
@@ -1416,9 +1462,10 @@ manifest's):
 | the origin's state: `extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported` | that extract alone is refused: its readers fail `SOURCE_REFUSED` (its own `extract-*` finding), `/status` reports it `refused` with its `finding`, and the rest of the package serves | it holds: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming the finding. What its next build does depends on the finding. One its load's column prediction makes (from Malloy's own result types, or its incremental settings: `extract-type-unmapped`, `extract-watermark-unsupported`) marks it refused in the build plan, so no build is attempted: a standalone run skips it, and a host's run whose instructions name it is refused when created (400 `build_instructions_invalid`). Any other leaves its build to run, and one whose origin still cannot be reached or described fails. Under a host's run, whose manifest keeps naming that generation, neither changes what serves. A standalone run of every source that does not build it (it skips it, or its build fails) writes a manifest with no entry for the extract, so once that manifest binds it has no generation bound (a run that wrote no entry at all and failed a build fails instead, and the manifest bound before stays): it is refused (409 `SOURCE_REFUSED` (its own `extract-*` finding)) while a check still finds the finding, and awaits its build (409 `SOURCE_REFUSED` (`load-table-unbuilt`)) once one no longer does. An extract whose query cannot be compiled now (a table or SQL that it reads is missing, its database gives no answer, or its text does not compile) keeps its entry: the run fails for it (`source_refused`, with the reason), its readers are answered from the copy that it has, and the next run after the table is back builds it. A standalone run of named sources carries forward the entry of each extract it does not build, so the extract keeps serving that generation (until its `freshness.max=`, if any, passes) unless the run attempts to build it and that build fails |
 | `extract-upstream-refused` | that extract alone is refused, as above | that extract alone is refused: it reads a stored table the build plan refused, and is never built from the origin's raw rows; or it reads a column whose type no database gives |
 
-**An extract is compared with its live query.** Each load compiles an extract's query as its build
-reads it and as a live query does, both without stored tables, and compares the SQL, exactly, and the
-connection read. An extract whose two forms differ is refused alone, whatever is bound: it is never
+**An extract is compared with its live query.** The compile of a version, and the
+load of a package that has none, compiles an extract's query as its build reads it and as a live query
+does, both without stored tables, and compares the SQL, exactly, and the connection read.
+An extract whose two forms differ is refused alone, whatever is bound: it is never
 built, its readers fail 409 `SOURCE_REFUSED`, `/status` reports it `refused`, and an `extract-refused`
 package warning says what to change. An extract that copies it, by name or by table, is refused with
 it, with the same code. The code is `extract-invalid` or `extract-caller-dependent`; here neither fails
@@ -1426,6 +1473,9 @@ the load. Make the change, publish a new version and build it.
 
 The comparison is of text, not of rows: two queries written differently that return the same rows
 differ too.
+
+Only the extract's own query is compared. The rest of its file may compile only over copies, as a
+source that joins the extract to a table of its destination does: that refuses nothing.
 
 **An extract that could not be compared is not built.** This is so while its database is down or does
 not answer in time, and where a table it reads is missing or may not be read; its warning says which.
@@ -1586,7 +1636,7 @@ unconstrained numeric (a bare `numeric`, `avg`, column arithmetic) is
 A refused extract appears in `BuildPlan.refusedSources` with `reason` `extract_finding` (v0) or
 `EXTRACT_FINDING` (v1), the finding as `extractFinding`, and `neverLive` once it is emitted.
 
-**Build failures.** Four more codes are never decided at load: they fail one build, reported as its `SourceFailure` (v0 `code` `extract_finding`, with the message as `reason`; v1 `reason` `EXTRACT_FINDING`, with it as `message`), the finding as `extractFinding` with `fix: []`. `extract-merge-key-not-unique`, `extract-merge-key-null` and `extract-generation-unconfirmed` are never retryable (v0 `retryable: false`); `extract-build-conflict` is retryable (v0 `retryable: true`). As for any failed build, under a host's run the previous generation keeps serving, and in a standalone run the extract awaits a build. `extract-precision-lost`, above, is the fifth build failure (a timestamp with a digit past the microsecond, a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold, an integer outside the signed 64-bit range the copy's `BIGINT` holds, an infinite date or timestamp, or a Snowflake `TIMESTAMP_TZ` instant outside years 1 to 9999), reported the same way. A value the build cannot cast to its column's declared type (a boolean the origin returns as `'Y'`, an integer past 38 digits) fails the build too, with no code and not retryable (v0 `retryable: false`): the copy holds its declared types or no generation is written.
+**Build failures.** Five more codes are never decided at load: they fail one build, reported as its `SourceFailure` (v0 `code` `extract_finding`, with the message as `reason`; v1 `reason` `EXTRACT_FINDING`, with it as `message`), the finding as `extractFinding` with `fix: []`. `extract-merge-key-not-unique`, `extract-merge-key-null`, `extract-generation-unconfirmed` and `extract-origin-changed` are never retryable (v0 `retryable: false`); `extract-build-conflict` is retryable (v0 `retryable: true`). As for any failed build, under a host's run the previous generation keeps serving, and in a standalone run the extract awaits a build. `extract-precision-lost`, above, is the sixth build failure (a timestamp with a digit past the microsecond, a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold, an integer outside the signed 64-bit range the copy's `BIGINT` holds, an infinite date or timestamp, or a Snowflake `TIMESTAMP_TZ` instant outside years 1 to 9999), reported the same way. A value the build cannot cast to its column's declared type (a boolean the origin returns as `'Y'`, an integer past 38 digits) fails the build too, with no code and not retryable (v0 `retryable: false`): the copy holds its declared types or no generation is written.
 
 | Code | Class | Message | What the host does |
 |---|---|---|---|
@@ -1594,6 +1644,7 @@ A refused extract appears in `BuildPlan.refusedSources` with `reason` `extract_f
 | `extract-merge-key-null` | build failure | `<q>'s merge_key="<column>" is null in the delta of generation <n>: a merge needs a key that is non-null and unique within each delta, so <n> was not written` | reseeds with a full generation. In `auto` mode Publisher does so in the same run and reports no failure |
 | `extract-generation-unconfirmed` | build failure | `generation <n> of <address> committed, but its snapshot could not be confirmed: build generation <n+1> next, and never build <n> again` | builds the next generation; never retries generation N, which may exist |
 | `extract-build-conflict` | build failure | `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again` | builds again: nothing was written, and the build that committed first holds the address's head |
+| `extract-origin-changed` | build failure | `connection <c> was edited to lead to another database since <address> was named, so generation <n> was not written: build again from a plan made since that edit` | reads the plan again, and builds the address it names |
 
 **Refused stored sources.** One reason refuses a stored source, not an extract, and never fails
 the load: the annotation is valid, but the table cannot be built, so only that source is refused

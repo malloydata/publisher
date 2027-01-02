@@ -235,6 +235,8 @@ with the same build, drop and key check.
 | Module                   | Responsibility                                                                                       |
 | ------------------------ | ---------------------------------------------------------------------------------------------------- |
 | `manifest_committer.ts`  | A run's manifest, from commit to serving                                                             |
+| `omitted_in_run.ts`      | What a run's `metadata` lists of the files it went without and the sources its plan lost             |
+| `left_out.ts`            | The model files a run goes without: who declares each table, and the tables kept for them            |
 | `manifest_loader.ts`     | A fetched build manifest split by tier, read from a file, GCS or S3 location within its bound        |
 | `target_checkpoints.ts`  | The run's `materialization_targets` rows: planned, then each phase written before its warehouse step |
 | `target_repair.ts`       | What an interrupted run left in its warehouse, settled from its targets before its reclaim           |
@@ -250,12 +252,13 @@ with the same build, drop and key check.
 
 #### Shared leaves
 
-| Module                    | Responsibility                                                                                |
-| ------------------------- | --------------------------------------------------------------------------------------------- |
-| `warehouse_sql.ts`        | Dispatches dialect-specific SQL text to the dialect rows in `sql/`                            |
-| `run_telemetry.ts`        | Every run and build event and counter (lint rule H7: no other run module imports the metrics) |
-| `build_failure_class.ts`  | Whether retrying a failed build could succeed                                                 |
-| `connection_redaction.ts` | An error message with its connections' credential values removed                              |
+| Module                    | Responsibility                                                                                           |
+| ------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `warehouse_sql.ts`        | Dispatches dialect-specific SQL text to the dialect rows in `sql/`                                       |
+| `run_telemetry.ts`        | Every run and build event and counter (lint rule H7: no other run module imports the metrics)            |
+| `build_failure_class.ts`  | Whether retrying a failed build could succeed                                                            |
+| `real_columns_record.ts`  | Records with a build which columns of the tables it read are stored columns, as read before and after it |
+| `connection_redaction.ts` | An error message with its connections' credential values removed                                         |
 
 ### Subdirectories
 

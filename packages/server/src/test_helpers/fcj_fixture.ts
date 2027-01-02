@@ -24,6 +24,7 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { DerivedStore } from "../storage/derived_store";
 import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import type { PackageIndex } from "../retrieval/model/types";
 import {
@@ -32,7 +33,7 @@ import {
 } from "../service/package/package_retrieval_settings";
 import { getPackageIndex } from "../retrieval/model/package_entities";
 import {
-   buildCatalog,
+   buildReadableCatalog,
    withCatalogInput,
    type Catalog,
 } from "../retrieval/model/catalog";
@@ -243,14 +244,21 @@ source: promotion_summary is duckdb.sql("select 1 as id, 3.0 as lift") extend {
 /** A throwaway DuckDB file, with `create` run on it, and its cleanup. */
 export async function openTempDb(
    create: (db: DuckDBConnection) => Promise<void>,
-): Promise<{ db: DuckDBConnection; close: () => Promise<void> }> {
+): Promise<{
+   db: DuckDBConnection;
+   derived: DerivedStore;
+   close: () => Promise<void>;
+}> {
    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fcj-spec-"));
    const db = new DuckDBConnection(path.join(dir, "test.db"));
    await db.initialize();
    await create(db);
+   const derived = await DerivedStore.open(db);
    return {
       db,
+      derived,
       close: async () => {
+         await derived.close();
          await db.close();
          fs.rmSync(dir, { recursive: true, force: true });
       },
@@ -342,6 +350,6 @@ export async function compileFcjFixture(
       FCJ_ENVIRONMENT,
       FCJ_PACKAGE,
    );
-   const catalog = await withCatalogInput(pkgIndex, buildCatalog);
+   const catalog = await withCatalogInput(pkgIndex, buildReadableCatalog);
    return { pkg, pkgIndex, catalog };
 }

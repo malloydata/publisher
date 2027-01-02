@@ -33,10 +33,20 @@ import {
    type TableCollations,
 } from "./collation";
 import { columnNamed, diffColumns, namesOf } from "./column_diff";
-import { capabilitiesOf, STORAGE_DIALECT } from "./dialect";
+import {
+   capabilitiesOf,
+   readsCollationsPerDataset,
+   STORAGE_DIALECT,
+} from "./dialect";
 import { integerReadAsFloat, losslessWidening } from "./lossless_widening";
 import { releaseSpelling, withLimits } from "./native_synonyms";
 import { spelledNative } from "./native_type";
+import {
+   parseRealColumns,
+   type RealColumns,
+   TEXT_IS_PROVED,
+   isTextUnproved,
+} from "./real_tables";
 
 /** The contract shape this release writes and reads. */
 const CONTRACT_VERSION = 1;
@@ -89,6 +99,26 @@ export function mergesSpellings({ dialect, columns }: ColumnContract): boolean {
       const string = compare === "none" || declaredType === "string";
       return string && !EXACT_POSTGRES_TYPE.test(nativeType);
    });
+}
+
+/**
+ * What the builds of `contracts` recorded of real columns, for `areReal`. A build of a
+ * release before this record recorded nothing: then the database's word of today stands,
+ * unless the table's text may compare in another way than what it was built from.
+ */
+export function recordedRealColumns(
+   contracts: Iterable<ColumnContract>,
+): (Record<string, RealColumns> | "unknown")[] {
+   return [...contracts].flatMap<Record<string, RealColumns> | "unknown">(
+      (contract) => {
+         if (contract.realColumns) return [contract.realColumns];
+         const { dialect } = contract;
+         const isUnknown = isTextUnproved(dialect)
+            ? TEXT_IS_PROVED
+            : readsCollationsPerDataset(dialect) && mergesSpellings(contract);
+         return isUnknown ? ["unknown"] : [];
+      },
+   );
 }
 
 /** One column a build recorded. */
@@ -299,6 +329,11 @@ export type ColumnContract = {
    defaultCollation?: string;
    columns: ContractColumn[];
    keys?: Record<string, ContractKeyCheck>;
+   /**
+    * By the name of each table its build read, the columns that were real both before
+    * and after (`real_tables.ts`). Absent: an older build, or one that did not look.
+    */
+   realColumns?: Record<string, RealColumns>;
 };
 
 const COMPARES: ReadonlySet<string> = new Set(["exact", "equality", "none"]);
@@ -361,6 +396,7 @@ export function parseContract(raw: unknown): ColumnContract | undefined {
          };
       }
    }
+   const realColumns = parseRealColumns(value.realColumns);
    return {
       v: value.v,
       ...(typeof value.producer === "string"
@@ -372,6 +408,7 @@ export function parseContract(raw: unknown): ColumnContract | undefined {
          : {}),
       columns,
       ...(Object.keys(keys).length > 0 ? { keys } : {}),
+      ...(realColumns ? { realColumns } : {}),
    };
 }
 
@@ -534,6 +571,7 @@ export function deriveContract(args: {
    producer?: string;
    /** The Malloy type the build source declares for each column, by name. */
    declared?: readonly { name: string; type: string }[];
+   realColumns?: Record<string, RealColumns>;
 }): ColumnContract {
    const { stored } = args;
    const columns = stored.columns.map((c): ContractColumn => {
@@ -565,6 +603,7 @@ export function deriveContract(args: {
       ...(args.keys && Object.keys(args.keys).length > 0
          ? { keys: args.keys }
          : {}),
+      ...(args.realColumns ? { realColumns: args.realColumns } : {}),
    };
 }
 

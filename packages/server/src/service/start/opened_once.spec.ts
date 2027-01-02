@@ -34,9 +34,10 @@ it("does not wait again for one that did not answer", async () => {
          return connectionThat(() => new Promise(() => {}));
       });
    await expect(open()).rejects.toThrow();
-   const before = performance.now();
-   await expect(open()).rejects.toThrow();
-   expect(performance.now() - before).toBeLessThan(20);
+   // At once: before any timer fires.
+   const timer = new Promise((resolve) => setTimeout(resolve, 0, "waited"));
+   const again = open().catch(() => "refused");
+   expect(await Promise.race([again, timer])).toBe("refused");
    expect(opens).toBe(1);
 });
 

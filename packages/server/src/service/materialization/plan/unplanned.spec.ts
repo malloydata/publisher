@@ -48,6 +48,7 @@ source: own is asked_of extend {
    #(materialize) ${keys("live")}
    view: u is { group_by: id; aggregate: cnt }
 }
+source: far is s -> { group_by: id }
 `;
 
 const packages = tempBuildPlanPackages();
@@ -65,8 +66,8 @@ afterAll(() => packages.cleanup());
 
 const nameOf = (sourceID: string) => sourceID.split("@")[0]!;
 
-/** What is held once the plan has lost what is named so, or every table of the file, for `reason`. */
-function heldWithout(
+/** The plan once it has lost what is named so, or every table of the file, for `reason`. */
+function planWithout(
    lost: string | { fileOf: string },
    reason: OmittedSourceReason,
    packageFallback?: "refuse",
@@ -81,7 +82,7 @@ function heldWithout(
    const omission: Omission = isFile
       ? { file, reason }
       : { sourceID: sourceID!, reason };
-   const { unplanned } = derivePackagePlan(
+   return derivePackagePlan(
       {
          ...compiled,
          tables: Object.fromEntries(
@@ -102,8 +103,11 @@ function heldWithout(
          ? { freshness: { window: "1h", fallback: packageFallback } }
          : null,
    );
-   return unplanned?.refusing.map(({ name }) => name);
 }
+
+/** What is held then. */
+const heldWithout = (...lost: Parameters<typeof planWithout>) =>
+   planWithout(...lost).unplanned?.refusing.map(({ name }) => name);
 
 describe("what a plan leaves out", () => {
    it("is all planned here at first, and nothing is held", () => {
@@ -140,6 +144,16 @@ describe("what a plan leaves out", () => {
          expect(heldWithout("unstored__rollup", reason)).toEqual(["unstored"]);
       });
    }
+
+   it("keeps what another file writes over it, which it holds too", () => {
+      const { sourceBases } = planWithout({ fileOf: "s" }, "model_refused");
+      expect(
+         Object.entries(sourceBases).map(([sourceID, steps]) => [
+            nameOf(sourceID),
+            steps.map(({ base }) => nameOf(base)),
+         ]),
+      ).toContainEqual(["far", ["s"]]);
+   });
 
    it("says what a source is held for, where it does not refuse itself", () => {
       const { unplanned } = derivePackagePlan(

@@ -17,6 +17,7 @@
 import { redactSecrets } from "../../../redaction";
 import { settings } from "../../../settings";
 import {
+   dialectsNamed,
    savesAnswerOf,
    type SavesJob,
    type WantedInput,
@@ -25,7 +26,6 @@ import {
 import type { GivenInput } from "./given_schemas";
 import { causeOfFile, causeOfInput, refusesEach } from "./publish_causes";
 import { within } from "../../core/deadline";
-import { namesExtractAddress } from "../../materialization/domain/extract_generation";
 import {
    type UpstreamSchemaReadings,
    upstreamTableKey,
@@ -60,6 +60,7 @@ import {
 import {
    connectionRefused,
    inputRefused,
+   refusedFindings,
    throwIfBusy,
    NOT_FINISHED,
 } from "../../inputs/missing_inputs";
@@ -287,7 +288,7 @@ export async function captureVersion(
       /** The hash of the file that `capture` is over, where the version's host named it. */
       namedFile?: string;
    },
-): Promise<VersionCapture | { refused: FindingDraft[] }> {
+): Promise<VersionCapture | RefusedCapture> {
    const { capture, types, published } = request;
    const isNewPublish = published === "now";
    const needsTypes = published !== "before";
@@ -319,8 +320,7 @@ export async function captureVersion(
    const found = await capture.finish(
       columns,
       types,
-      // No build writes an extract's address, so it has no types.
-      saves.askedTables.filter(({ table }) => !namesExtractAddress(table)),
+      saves.askedTables.filter(({ ofExtract }) => !ofExtract),
       needsTypes,
    );
    const { inputs, nativeTypes, fileHeldAll, readNow } = found;
@@ -333,8 +333,7 @@ export async function captureVersion(
    // What Publisher itself refuses, it refuses of every publish (`captureNew`).
    if (isNewPublish && !isRefusedOutright({ saves, missing })) {
       throwIfBusy(missing);
-      const refused = [
-         ...missing.map(inputRefused),
+      const others = [
          ...found.withCredential.map(inputRefused),
          ...connectionsRefused(saves),
          ...saves.made.flatMap(({ path, state }) =>
@@ -342,14 +341,29 @@ export async function captureVersion(
          ),
          ...virtual.values(),
       ];
-      if (refused.length > 0) return { refused };
+      const refused = [...refusedFindings(missing), ...others];
+      const files = filesByTable(saves);
+      const withFiles = [
+         ...refusedFindings(
+            missing.map((input) => ({
+               ...input,
+               files: files.get(
+                  readKey(input.connectionName, input.kind, input.asked),
+               ),
+            })),
+         ),
+         ...others,
+      ];
+      if (refused.length > 0) {
+         return { refused, ...(files.size > 0 && { withFiles }) };
+      }
    }
    const isWhole =
       missing.length === 0 && saves.made.every((f) => f.state === "saved");
    const contractOf = [
       { inputs, nativeTypes },
       currentRelease(),
-      { needsTypes, over: capture.file },
+      { needsTypes, over: capture.file, dialects: dialectsNamed(saves) },
    ] as const;
    const knownText = contractText(...contractOf);
    const planned = await plannedOver(request, first, nativeTypes);
@@ -447,6 +461,27 @@ function readingOf(
    return { input: { connectionName, kind: "table", asked: handle }, reading };
 }
 
+/** Why a new publish is refused. */
+export interface RefusedCapture {
+   refused: readonly FindingDraft[];
+   /** The same, naming the files that read each missing table, where any does. */
+   withFiles?: readonly FindingDraft[];
+}
+
+/** The files that name each table that could not be read, by its `readKey`. */
+function filesByTable({ made }: WholeSaves): Map<string, string[]> {
+   const files = new Map<string, string[]>();
+   for (const { path, unreadTables = [] } of made) {
+      const keys = unreadTables.map(({ connection, name }) =>
+         readKey(connection, "table", name),
+      );
+      for (const key of new Set(keys)) {
+         files.set(key, [...(files.get(key) ?? []), path].sort());
+      }
+   }
+   return files;
+}
+
 /** Why files are refused for want of a connection's dialect: it did not open. */
 function connectionsRefused({ made, connections }: WholeSaves): FindingDraft[] {
    const why = new Map(connections.map((c) => [c.name, c.refused]));
@@ -480,6 +515,19 @@ export const connectionsLacked = (
            )
          : [],
    );
+
+/** Those that are configured and did not open, with why. No credential is in it. */
+export function connectionsNotOpened({
+   made,
+   connections,
+}: WholeSaves): { connectionName: string; detail: string }[] {
+   const lacked = connectionsLacked(made);
+   return connections.flatMap(({ name, refused }) =>
+      refused !== undefined && lacked.includes(name)
+         ? { connectionName: name, detail: refused }
+         : [],
+   );
+}
 
 /** Its compile was cut short, and may not be its text's fault. */
 const notCompiled = (path: string): FindingDraft =>

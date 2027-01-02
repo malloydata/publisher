@@ -23,8 +23,7 @@ import {
 } from "../inputs/contract_location";
 import {
    ContractFormatNewerError,
-   uncheckedTypeIn,
-   sameContractInputs,
+   unusableIn,
    type SkippedContractInput,
    type UnreadContract,
 } from "../inputs/contract";
@@ -34,6 +33,7 @@ import {
    type HeldContract,
 } from "../inputs/kept_contract";
 import { holderForSpecs } from "./holder_for_specs";
+import { requestedTableMoves } from "../core/table_moves";
 import {
    connectionRefused,
    inputRefused,
@@ -50,7 +50,10 @@ import {
    type ReadContract,
    type NamedContract,
 } from "../inputs/named_contract";
-import type { CheckedConnections } from "../inputs/live_checks";
+import {
+   type CheckedConnections,
+   ConnectionFit,
+} from "../inputs/connection_fit";
 import type { JudgedBy } from "../inputs/version_permits";
 import {
    finishFinding,
@@ -65,6 +68,7 @@ import type {
    ReadOutcome,
    ResourceRepository,
    StoredVersionContract,
+   TableMoves,
    Version,
    VersionBindingStore,
    VersionContractStore,
@@ -225,6 +229,7 @@ import {
 import {
    type BindFrom,
    type PackageMaterialization,
+   columnsCarried,
    SimulationCache,
    simulateBuild,
    simulationNoteMessage,
@@ -238,7 +243,11 @@ import {
 } from "../package/package";
 import { applyLoadGates } from "../package/package_load_gates";
 import { readPackageManifest } from "../core/package_manifest";
-import type { ExtractEnvironment } from "../extracts/extract_binding";
+import {
+   destinationMoveBySettings,
+   type ExtractEnvironment,
+} from "../extracts/extract_binding";
+import { PackageSandboxEras } from "./package_sandbox_eras";
 import { unlessAborted } from "../core/unless_aborted";
 import type { BoundTables } from "../extracts/extract_places";
 import { describeExtractColumns } from "../extracts/describe_extract";
@@ -714,7 +723,12 @@ const STATUS_VERSIONS_RETRIES_BEFORE_ERROR = 8;
 export type PackageListingOptions = {
    includeLoading?: boolean;
    operational?: boolean;
+   /** `--check` alone: each entry's warnings hold those of its access rules. */
+   accessRuleWarnings?: boolean;
 };
+
+/** Of all environments, so that one that replaces another has numbers of its own. */
+let settingsEdits = 0;
 
 /**
  * The connection names an edit changed: added, removed, or with a different
@@ -872,6 +886,7 @@ interface DeletePackageOptions {
 /** What an environment request changed: an absent field was not carried. */
 export interface EnvironmentUpdate {
    readme?: string;
+   tableMoves?: TableMoves;
    /** The connection list's new state, credentials merged in. */
    connections?: ApiConnection[];
    /** The storage destination list's new state. */
@@ -936,6 +951,7 @@ export type UnusableContract =
 /** See {@link Environment.atStart}. */
 export interface StartingEnvironment {
    environmentName: string;
+   tableMoves(): TableMoves;
    /** Every version in service whose package is not served from a watched folder. */
    versions(): Promise<Version[]>;
    /**
@@ -1017,6 +1033,8 @@ export interface HeldVersion {
     * has none, or has not all of one yet. Rejects for one that cannot be read.
     */
    contract(): Promise<VersionContract | undefined>;
+   /** The contract in the store, where the version goes by another (`tableMoves: follow`). */
+   storedContract?(): Promise<VersionContract | undefined>;
    /** Where that contract comes from. Absent without a record. */
    contractStanding?: JudgedBy["contract"];
    /** Its files were compiled when it was loaded: they were not found saved. */
@@ -1269,6 +1287,8 @@ interface UnreadTables {
    secret?: true;
    /** The version has no whole contract yet, and `message` says all of it: `transient` where a database may answer later. */
    awaitsCapture?: { transient: boolean };
+   /** A connection no longer fits what the package was loaded for, and `message` says all of it. */
+   changed?: true;
    message: string;
    failedAt: string;
    /** Whether another of its files answers. */
@@ -1417,6 +1437,8 @@ export class Environment {
    private readonly loadsInFlight = new PackageLoadTracker();
    /** What `GET /status` answers from; see {@link describeForStatus}. */
    private readonly statusSnapshot: StatusSnapshot;
+   /** Drawn anew at each edit of a connection or a storage destination: {@link CheckedConnections.edits}. */
+   private settingsEdit = ++settingsEdits;
    /** Bumped by every connection edit that can move content addresses. */
    private connectionGeneration = 0;
    /**
@@ -1443,6 +1465,7 @@ export class Environment {
    private apiConnections: ApiConnection[];
    /** When each connection was last edited, for those edited since this environment was registered. */
    private readonly connectionEdits = new Map<string, Date>();
+   private destinationsEditedAt = new Date();
    private readonly registeredAt = new Date();
    /**
     * Warehouses materialization builds write to and serve from. A separate
@@ -1574,6 +1597,7 @@ export class Environment {
    // Called with each package the moment it enters `this.packages`. Set by
    // EnvironmentStore (see setPackageLoadedHook); null means nobody listens.
    private packageLoadedHook: ((pkg: Package) => void) | null = null;
+   private packageServingHook: ((pkg: Package) => Promise<void>) | null = null;
    /** Writes a package's row after a request added or changed it (EnvironmentStore). */
    private packageRowHook: ((packageName: string) => Promise<void>) | null =
       null;
@@ -1617,6 +1641,66 @@ export class Environment {
          this.liveRoots.set(packageName, path.resolve(sourceDirectory));
          throw error;
       }
+   }
+
+   /** What {@link logAccessRuleWarnings} last wrote for each version, so that it writes a set once. */
+   private readonly loggedAccessRuleWarnings = new Map<string, string>();
+
+   /**
+    * Writes the warnings of `pkg`'s access rules to the server's log, one
+    * line for each code and source, for whoever runs the server: no read of
+    * the package carries them. Called at each load, after each bind and
+    * when an extract plan lands after the load, it writes a version's
+    * warnings once, and again only when they changed (a bind may be the
+    * first to learn from the database what a rule compares).
+    */
+   public logAccessRuleWarnings(pkg: Package): void {
+      const packageName = pkg.getPackageName();
+      const versionId = pkg.getVersionId();
+      const warnings = pkg.accessRuleWarnings();
+      const key = versionKey(packageName, versionId ?? "");
+      const set = JSON.stringify(
+         warnings.map(({ code, model, subject }) => [code, model, subject]),
+      );
+      const earlier = this.loggedAccessRuleWarnings.get(key) ?? "[]";
+      if (earlier === set) return;
+      // Those over an extract come with its plan: one still being made takes
+      // none of them back.
+      if (pkg.isPlanningExtracts()) {
+         const before = new Set(
+            (JSON.parse(earlier) as unknown[]).map((w) => JSON.stringify(w)),
+         );
+         const isLogged = (JSON.parse(set) as unknown[]).every((w) =>
+            before.has(JSON.stringify(w)),
+         );
+         if (isLogged) return;
+      }
+      this.loggedAccessRuleWarnings.set(key, set);
+      for (const { code, model, subject, message } of warnings) {
+         logger.warn("A warning of an access rule of a package", {
+            environmentName: this.environmentName,
+            packageName,
+            ...(versionId !== undefined && { versionId }),
+            code,
+            model,
+            subject,
+            warning: message,
+         });
+      }
+   }
+
+   /**
+    * `pkg`'s metadata as a read answers it. The warnings of its access rules
+    * are for its author and its operator: they are in it only for a package
+    * that watch mode serves from its source directory, whose reader is its
+    * author, or where `forAuthor` says that the caller published or bound it.
+    * Watch mode is chosen at launch, so two reads never differ by what is
+    * loaded.
+    */
+   public metadataForRead(pkg: Package, forAuthor = false): ApiPackage {
+      return pkg.getPackageMetadata({
+         accessRuleWarnings: forAuthor || this.isLive(pkg.getPackageName()),
+      });
    }
 
    /** Whether `packageName` is served from its source directory (watch mode). */
@@ -1698,6 +1782,7 @@ export class Environment {
          resource: environmentResource(this.environmentName),
          name: this.environmentName,
          location: this.environmentPath,
+         tableMoves: "refuse",
       };
       this.metadataLoaded = this.reloadEnvironmentMetadata();
    }
@@ -1779,6 +1864,7 @@ export class Environment {
       } = {},
    ) {
       const payloadConnections = payload.connections;
+      const tableMoves = requestedTableMoves(payload.tableMoves);
       if (payloadConnections || payload.storageDestinations !== undefined) {
          await this.runConnectionUpdateExclusive(async () => {
             // Resolved under the lock so a keep reference reads the previous update's result; refused before anything changes.
@@ -1849,6 +1935,7 @@ export class Environment {
                           ...(payload.readme !== undefined
                              ? { readme: payload.readme }
                              : {}),
+                          ...(tableMoves ? { tableMoves } : {}),
                           ...(nextMalloyConfig
                              ? { connections: nextMalloyConfig.apiConnections }
                              : {}),
@@ -1870,6 +1957,8 @@ export class Environment {
                   .catch(() => undefined);
                throw error;
             }
+            // Before the connections, so that their edit is judged by it.
+            if (tableMoves) this.setTableMoves(tableMoves);
             if (nextDestinations) {
                this.applyStorageDestinations(nextDestinations);
             }
@@ -1891,7 +1980,11 @@ export class Environment {
             }
             if (refusal) options.onMoveRefused?.(refusal);
          });
-      } else if (payload.readme !== undefined || options.persist) {
+      } else if (
+         payload.readme !== undefined ||
+         tableMoves ||
+         options.persist
+      ) {
          const readme = payload.readme;
          // Under the same lock as a PATCH that carries lists, so two PATCHes
          // cannot leave the file, the store and memory with different readmes.
@@ -1899,13 +1992,43 @@ export class Environment {
          // request may carry syncs.
          await this.runConnectionUpdateExclusive(async () => {
             await this.writeReadmeThenPersist(readme, async () => {
-               await options.persist?.(readme === undefined ? {} : { readme });
+               await options.persist?.({
+                  ...(readme !== undefined && { readme }),
+                  ...(tableMoves && { tableMoves }),
+               });
             });
             if (readme !== undefined) this.metadata.readme = readme;
+            if (tableMoves) this.setTableMoves(tableMoves);
          });
       }
 
       return this;
+   }
+
+   /** What a published version does when an edit leads a table name to another project. */
+   public tableMoves(): TableMoves {
+      return this.metadata.tableMoves ?? "refuse";
+   }
+
+   /** A change counts as an edit of each connection that it is about. */
+   public setTableMoves(next: TableMoves): void {
+      const before = this.tableMoves();
+      this.metadata.tableMoves = next;
+      if (next === before) return;
+      logger.info("The environment's tableMoves changed", {
+         environmentName: this.environmentName,
+         from: before,
+         to: next,
+      });
+      this.settingsEdit = ++settingsEdits;
+      this.noteConnectionChanges(
+         new Set(
+            this.apiConnections.flatMap(({ name, type }) =>
+               name && type === "bigquery" ? [name] : [],
+            ),
+         ),
+         new Set(),
+      );
    }
 
    /** The connections as they stand, built again over `destinations`: each attaches afresh, so it sees the schemas its catalog holds now. */
@@ -2215,10 +2338,17 @@ export class Environment {
       return this.apiConnections;
    }
 
+   /** For its packages that have no permits, as those with no version. */
+   private readonly connectionFit = new ConnectionFit(() =>
+      this.checkedConnections(),
+   );
+
    /** The connections as a check of a version's inputs reads them: by the settings of the moment. */
    public checkedConnections(): CheckedConnections & { names(): string[] } {
       return {
          names: () => this.apiConnections.flatMap(({ name }) => name ?? []),
+         edits: () => this.settingsEdit,
+         tableMoves: () => this.tableMoves(),
          settings: (connectionName) => {
             const config = this.apiConnections.find(
                ({ name }) => name === connectionName,
@@ -2227,12 +2357,16 @@ export class Environment {
                config && {
                   config,
                   destinations: this.destinations,
+                  movesTo: () =>
+                     destinationMoveBySettings(config, this.destinations),
                   editedAt:
                      this.connectionEdits.get(connectionName) ??
                      this.registeredAt,
                }
             );
          },
+         openedDialect: (connectionName) =>
+            this.malloyConfig.dialectNow(connectionName),
          open: (connectionName) => this.getMalloyConnection(connectionName),
       };
    }
@@ -2458,6 +2592,8 @@ export class Environment {
    private applyStorageDestinations(next: ApiConnection[]): void {
       const previous = this.destinations;
       this.destinations = next;
+      this.destinationsEditedAt = new Date();
+      this.settingsEdit = ++settingsEdits;
       this.destinationsAuthoritative = true;
       this.warnOnDestinationOverlap();
       this.forgetUnlandedPairs();
@@ -2656,18 +2792,23 @@ export class Environment {
       return new Set(this.apiConnections.flatMap((c) => c.name ?? []));
    }
 
-   /**
-    * Whether an edit after `start` pointed a connection `pkg` builds from
-    * elsewhere, or deleted it (created again since or not).
-    */
-   public connectionsMovedSince(start: ConnectionsAt, pkg: Package): boolean {
+   /** Each connection an edit after `start` pointed elsewhere or deleted, set back since or not. */
+   public movedConnectionsSince(start: ConnectionsAt): ReadonlySet<string> {
       const now = this.connectionNames();
-      const moved = new Set([
+      return new Set([
          ...[...start.names].filter((name) => !now.has(name)),
          ...[...this.lastMoves]
             .filter(([, at]) => at > start.generation)
             .map(([name]) => name),
       ]);
+   }
+
+   /**
+    * Whether an edit after `start` pointed a connection `pkg` builds from
+    * elsewhere, or deleted it (created again since or not).
+    */
+   public connectionsMovedSince(start: ConnectionsAt, pkg: Package): boolean {
+      const moved = this.movedConnectionsSince(start);
       if (moved.size === 0) return false;
       return (
          planUsesAny(pkg, moved) ||
@@ -2737,6 +2878,7 @@ export class Environment {
    public extractEnvironment(): ExtractEnvironment {
       return {
          environmentName: this.environmentName,
+         sandboxEra: (packageFolder) => this.sandboxEras.of(packageFolder),
          destinations: () => this.namedDestinations(),
          connections: () => this.apiConnections,
          describe: describeExtractColumns,
@@ -2746,6 +2888,7 @@ export class Environment {
          placesOf: (packageName, versionId) =>
             this.stateSlot(packageName, versionId).extractPlaces,
          root: this.environmentPath,
+         columnsCarried,
          snapshotsChangingTables,
       };
    }
@@ -2838,6 +2981,9 @@ export class Environment {
       return this.connectionMutex.run(fn);
    }
 
+   /** Which packages, one after another, hold each folder's in-memory DuckDB. */
+   private readonly sandboxEras = new PackageSandboxEras();
+
    private retireConnectionGeneration(
       label: string,
       releaseConnections: () => Promise<void>,
@@ -2857,6 +3003,36 @@ export class Environment {
          }
       ).unref?.();
       this.retiredConnectionGenerations.add(generation);
+   }
+
+   /**
+    * {@link retireConnectionGeneration} for a copy of a package that another may
+    * serve in place of: that one, read when the drain ends, first joins the sandbox
+    * (Package.keepSandboxOf), or the tables stored in it would go with this copy.
+    * Not once the package was unloaded or deleted: what serves then is another.
+    */
+   private retireReplacedCopy(
+      label: string,
+      copy: Package,
+      serving: () => Package | undefined,
+   ): void {
+      const folder = copy.getPackagePath();
+      const era = this.sandboxEras.of(folder);
+      this.retireConnectionGeneration(label, async () => {
+         try {
+            const ended = this.closed || this.sandboxEras.of(folder) !== era;
+            const next = ended ? undefined : serving();
+            if (next !== undefined && next !== copy) {
+               await next.keepSandboxOf(copy);
+            }
+         } catch (error) {
+            logger.warn(
+               "A replaced copy's DuckDB sandbox could not be kept; tables stored in it are gone until they are built again",
+               { retired: label, error: errMessage(error) },
+            );
+         }
+         await copy.releaseConnections();
+      });
    }
 
    private async releaseRetiredConnectionGeneration(
@@ -3078,8 +3254,14 @@ export class Environment {
             // listVersionEntries), so it skips loading the latest.
             if (options.operational) return undefined;
             if (!load)
-               return await this.listedUnloadedVersionedPackage(packageName);
-            return await this.listedVersionedPackage(packageName);
+               return await this.listedUnloadedVersionedPackage(
+                  packageName,
+                  options.accessRuleWarnings,
+               );
+            return await this.listedVersionedPackage(
+               packageName,
+               options.accessRuleWarnings,
+            );
          }
          // A slim `/status` entry reads only the binding, so it skips
          // the package's metadata and the warnings computed with it.
@@ -3090,7 +3272,10 @@ export class Environment {
          if (resident !== undefined) {
             loaded = resident;
             if (slim) return this.statusEntry(packageName, loaded);
-            metadata = resident.getPackageMetadata();
+            metadata = this.metadataForRead(
+               resident,
+               options.accessRuleWarnings,
+            );
          } else if (this.loadsInFlight.has(packageName)) {
             if (!options.includeLoading) {
                return undefined;
@@ -3129,7 +3314,7 @@ export class Environment {
                false,
             );
             if (slim) return this.statusEntry(packageName, loaded);
-            metadata = loaded.getPackageMetadata();
+            metadata = this.metadataForRead(loaded, options.accessRuleWarnings);
          }
          metadata.name = packageName;
          if (options.operational || notResident) {
@@ -4384,6 +4569,29 @@ export class Environment {
    }
 
    /**
+    * Attach (or detach with `null`) a callback awaited before a copy that
+    * requests with no version reach starts to serve, once it is bound.
+    */
+   public setPackageServingHook(
+      hook: ((pkg: Package) => Promise<void>) | null,
+   ): void {
+      this.packageServingHook = hook;
+   }
+
+   /** A failure is logged and swallowed: it must never fail the load. */
+   private async beforeServing(pkg: Package): Promise<void> {
+      try {
+         await this.packageServingHook?.(pkg);
+      } catch (error) {
+         logger.warn("Package-serving hook failed", {
+            environmentName: this.environmentName,
+            packageName: pkg.getPackageName(),
+            error: errMessage(error),
+         });
+      }
+   }
+
+   /**
     * Called straight after each `this.packages.set`. A throwing hook is
     * logged and swallowed: an observer must never fail the load.
     */
@@ -4610,8 +4818,8 @@ export class Environment {
          const held = this.pendingUnversionedReleases.get(packageName) ?? [];
          this.pendingUnversionedReleases.delete(packageName);
          for (const copy of held) {
-            this.retireConnectionGeneration(`package ${packageName}`, () =>
-               copy.releaseConnections(),
+            this.retireReplacedCopy(`package ${packageName}`, copy, () =>
+               this.resident(packageName),
             );
          }
       };
@@ -4632,8 +4840,8 @@ export class Environment {
       copy: Package,
    ): void {
       if (!this.unversionedBuilds.has(packageName)) {
-         this.retireConnectionGeneration(`package ${packageName}`, () =>
-            copy.releaseConnections(),
+         this.retireReplacedCopy(`package ${packageName}`, copy, () =>
+            this.resident(packageName),
          );
          return;
       }
@@ -4664,9 +4872,10 @@ export class Environment {
          // takeOutOfService): the build is done with them now.
          const retired = slot.copies.retired.splice(0);
          for (const copy of retired) {
-            this.retireConnectionGeneration(
+            this.retireReplacedCopy(
                `package ${packageName} version ${versionId}`,
-               () => copy.releaseConnections(),
+               copy,
+               () => this.peekVersion(packageName, versionId),
             );
          }
          // A reclaim of a deleted version waits for its builds to settle.
@@ -4923,8 +5132,15 @@ export class Environment {
     * description is the package's own when a request set one (the version's
     * publisher.json description otherwise).
     */
-   public async describePackage(pkg: Package): Promise<ApiPackage> {
-      const metadata = pkg.getPackageMetadata();
+   public async describePackage(
+      pkg: Package,
+      /** `forAuthor`: the answer to a publish or a bind, or what `--check` lists. */
+      { forAuthor = false }: { forAuthor?: boolean } = {},
+   ): Promise<ApiPackage> {
+      // A bind may be the first to learn from the database what a rule
+      // compares: what its answer carries is in the log too.
+      if (forAuthor) this.logAccessRuleWarnings(pkg);
+      const metadata = this.metadataForRead(pkg, forAuthor);
       const versionId = metadata.versionId;
       if (!this.versionService || !versionId) {
          return metadata;
@@ -4947,6 +5163,7 @@ export class Environment {
     */
    private async listedVersionedPackage(
       packageName: string,
+      forAuthor = false,
    ): Promise<ApiPackage> {
       const latest = await this.versionService!.latestOf(packageName);
       if (latest === null) {
@@ -4964,7 +5181,10 @@ export class Environment {
             versionId: VersionRef.parse(latest),
          },
       );
-      return { ...(await this.describePackage(loaded)), name: packageName };
+      return {
+         ...(await this.describePackage(loaded, { forAuthor })),
+         name: packageName,
+      };
    }
 
    /**
@@ -4974,11 +5194,12 @@ export class Environment {
     */
    private async listedUnloadedVersionedPackage(
       packageName: string,
+      forAuthor = false,
    ): Promise<ApiPackage> {
       const loaded = this.versionService!.peekLatestLoaded(packageName);
       if (loaded !== undefined) {
          return {
-            ...(await this.describePackage(loaded)),
+            ...(await this.describePackage(loaded, { forAuthor })),
             name: packageName,
          };
       }
@@ -5573,8 +5794,13 @@ export class Environment {
             publishRolledBack: (packageName, versionId) => {
                this.forgetHostMark(packageName, versionId);
             },
+            endVersionSandbox: (folder) => this.sandboxEras.end(folder),
             onVersionDeleted: (packageName, versionId) => {
                this.releaseHeld(packageName, versionId);
+               // Published again, it is logged again.
+               this.loggedAccessRuleWarnings.delete(
+                  versionKey(packageName, versionId),
+               );
                this.forgetVersionTransientFailures(
                   this.versionTransientFailures(packageName, versionId),
                );
@@ -5677,50 +5903,6 @@ export class Environment {
                this.checkBindingRecord(packageName, versionId, record, loaded),
             discardBindingRecord: (packageName, versionId) =>
                this.forgetBindingRecord(packageName, versionId),
-            // Read once, here: the contract a copy loaded already is
-            // compared with (VersionHost.recordContractLocation).
-            recordContractLocation: async (packageName, version, location) => {
-               const contract = await this.readContractLocationFor(location);
-               // With no store to record it in, nothing puts back the
-               // verdicts a load in the request keeps (a bind's load in
-               // place of the copy served): the restore does, here.
-               const storeless =
-                  !this.contractStore || this.boundEnvironmentId === null;
-               const verdictsBefore = this.peekSlot(
-                  packageName,
-                  version.versionId,
-               )?.inputs.lastVerdicts;
-               const restoreRow = await this.recordVersionContractLocation(
-                  packageName,
-                  version,
-                  location,
-                  true,
-               );
-               return {
-                  restore: async () => {
-                     await restoreRow();
-                     if (!storeless) return;
-                     const slot = verdictsBefore
-                        ? this.stateSlot(packageName, version.versionId)
-                        : this.peekSlot(packageName, version.versionId);
-                     if (slot) slot.inputs.lastVerdicts = verdictsBefore;
-                  },
-                  sameContract: (loaded) => {
-                     // Only contracts read whole, on both sides: one that
-                     // left an input out (or a later format) loads, so a
-                     // copy's check never stands in for what it could not
-                     // read, and its warning for one never outlives it.
-                     const own = loaded.getInputContract();
-                     return (
-                        own !== undefined &&
-                        !loaded.leftContractInputsOut() &&
-                        contract.contract !== undefined &&
-                        contract.skipped.length === 0 &&
-                        sameContractInputs(own, contract.contract)
-                     );
-                  },
-               };
-            },
             packageRemoved: (packageName, purgeAttempted) => {
                this.forgetPackageHostMarks(packageName);
                this.clearPackageLoadFailure(packageName);
@@ -5729,6 +5911,7 @@ export class Environment {
             },
             recordsChanged: (packageName) =>
                this.refreshStatusVersions(packageName),
+            beforeServing: (loaded) => this.beforeServing(loaded),
             versionFindable: (loaded) => this.applyHostRecord(loaded),
             onVersionCached: (_packageName, _versionId, loaded) => {
                const earlier = this.failuresBeforeLoad.get(loaded);
@@ -5754,6 +5937,10 @@ export class Environment {
                   this.clearPackageLoadFailure(packageName);
                   this.notifyPackageLoaded(loaded);
                }
+               // For its operator: no read of the version carries them. After
+               // the hook: this reads the copy, and a bind made while it was
+               // prepared is told at its first read, to what the hook set up.
+               this.logAccessRuleWarnings(loaded);
             },
          },
       );
@@ -6265,8 +6452,9 @@ export class Environment {
       const at = new Date();
       const verdicts = recordVerdicts(
          record,
-         targets[0]?.getInputContract(),
+         targets[0]?.getStoredContract(),
          at,
+         targets[0] && ((input) => targets[0].placesOfInput(input)),
       );
       let appliedTo: Package | undefined;
       for (const target of targets) {
@@ -6359,7 +6547,9 @@ export class Environment {
       if (applied !== undefined && record.generation <= applied) return;
       // Passed over by the apply as well (applyBindingRecord).
       if (loaded.getInputContract() === undefined) return;
-      recordVerdicts(record, loaded.getInputContract(), new Date());
+      recordVerdicts(record, loaded.getStoredContract(), new Date(), (input) =>
+         loaded.placesOfInput(input),
+      );
    }
 
    /**
@@ -6483,75 +6673,6 @@ export class Environment {
       );
       this.bindEntryFoundAt = since;
       return reported;
-   }
-
-   /**
-    * Record where a version's host keeps its input contract, named on a bind
-    * or a reload (docs/inputs.md, §2): read now, so a location that does not
-    * hold a contract is refused, and read in place of capturing at the
-    * version's next load. A server with no store keeps none. Returns what
-    * puts the version's row back as it was, for a caller whose request fails
-    * after the location is recorded.
-    */
-   public async recordVersionContractLocation(
-      packageName: string,
-      version: { versionId: string; contentHash: string },
-      location: string,
-      /** Already checked and read by the caller, which need not be again. */
-      validated = false,
-   ): Promise<() => Promise<void>> {
-      if (!validated) {
-         await this.readContractLocationFor(location);
-      }
-      const store = this.contractStore;
-      const environmentId = this.boundEnvironmentId;
-      if (!store || environmentId === null) return async () => {};
-      const previous = await store.getVersionContract(
-         environmentId,
-         packageName,
-         version.versionId,
-      );
-      // The verdicts kept for the location in force: a load against this
-      // one replaces them, and a restore puts them back with it.
-      const previousVerdicts = this.peekSlot(packageName, version.versionId)
-         ?.inputs.lastVerdicts;
-      await store.setVersionContractLocation(
-         environmentId,
-         packageName,
-         version.versionId,
-         location,
-         version.contentHash,
-      );
-      // Restores only what this request wrote: a row that names another
-      // location now holds a newer write, which is never undone, and a row a
-      // capture filled since keeps its contract.
-      return async () => {
-         const current = await store.getVersionContract(
-            environmentId,
-            packageName,
-            version.versionId,
-         );
-         if (!current || current.contractLocation !== location) return;
-         const slot = previousVerdicts
-            ? this.stateSlot(packageName, version.versionId)
-            : this.peekSlot(packageName, version.versionId);
-         if (slot) slot.inputs.lastVerdicts = previousVerdicts;
-         if (previous === null && current.contract === null) {
-            await store.deleteVersionContract(
-               environmentId,
-               packageName,
-               version.versionId,
-            );
-            return;
-         }
-         await store.setVersionContractLocation(
-            environmentId,
-            packageName,
-            version.versionId,
-            previous?.contractLocation ?? null,
-            previous?.contentHash ?? version.contentHash,
-         );
-      };
    }
 
    /**
@@ -6849,6 +6970,7 @@ export class Environment {
    public atStart(): StartingEnvironment {
       return {
          environmentName: this.environmentName,
+         tableMoves: () => this.tableMoves(),
          versions: async () =>
             ((await this.versionService?.activeVersions()) ?? []).filter(
                ({ packageName }) => !this.isLive(packageName),
@@ -7096,8 +7218,10 @@ export class Environment {
             ? undefined
             : decodeVersionFiles(held.row.fileManifest),
          connections: () => this.malloyConfig.malloyConfig,
+         fit: this.connectionFit,
          dryRun,
          contract,
+         storedContract: await held.storedContract?.(),
          needsTypes: asPublished({}, requests ?? null).isNewPublish,
          lacksContract:
             !isUnversioned &&
@@ -7134,6 +7258,18 @@ export class Environment {
          ...this.versionHolder.served(held),
       });
       this.recordsOf.set(loaded, held.record);
+      // An extract plan that lands after the load may add to the warnings
+      // of its access rules, which no read carries: they are logged then.
+      if (!dryRun) {
+         loaded.extractPlanLanded = () => {
+            // A copy that is not yet served is logged once it is; one that
+            // was deleted or replaced has nothing more to say.
+            const served = isUnversioned
+               ? this.packages.get(packageKeyOf(packageName))
+               : this.peekVersion(packageName, held.row.versionId);
+            if (served === loaded) this.logAccessRuleWarnings(loaded);
+         };
+      }
       await this.readKeptTables(loaded);
       if (isUnversioned) {
          this.attachDeploymentFacts(loaded);
@@ -7769,7 +7905,7 @@ export class Environment {
                : unusable === "not_found"
                  ? "nothing is at the location its host recorded"
                  : unusable
-                   ? (uncheckedTypeIn((error as { cause?: unknown }).cause) ??
+                   ? (unusableIn((error as { cause?: unknown }).cause) ??
                      "the file at the location its host recorded is no contract that this release can read")
                    : "the location its host recorded could not be read";
             logger.warn("A version's recorded contract could not be read", {
@@ -7822,7 +7958,7 @@ export class Environment {
                load: {
                   capture: false,
                   unreadable:
-                     uncheckedTypeIn(error) ??
+                     unusableIn(error) ??
                      "the contract this server stored is not one that this release can read",
                },
                ...(error instanceof ContractFormatNewerError
@@ -8001,6 +8137,12 @@ export class Environment {
                onlyIfMoved: options.onlyIfMoved,
                keepsServing: options.keepServingOnTransient,
             });
+            // A bind may be the first to ask the database what a rule
+            // compares: logged again only when the warnings changed.
+            if (error === undefined) {
+               const bound = this.peekVersion(packageName, versionId);
+               if (bound) this.logAccessRuleWarnings(bound);
+            }
             return error !== undefined;
          },
       );
@@ -8028,9 +8170,10 @@ export class Environment {
          if (!held.includes(loaded)) held.push(loaded);
          return;
       }
-      this.retireConnectionGeneration(
+      this.retireReplacedCopy(
          `package ${packageName} version ${versionId}`,
-         () => loaded.releaseConnections(),
+         loaded,
+         () => this.peekVersion(packageName, versionId),
       );
    }
 
@@ -8568,6 +8711,15 @@ export class Environment {
                "Its files were changed since it was loaded. Reload the package.",
             );
          }
+         const expectConnectionsFit = async () => {
+            // One that does not open fails the load, which says why.
+            const changed = await before.changedConnectionsOnceOpen();
+            if (changed.length === 0) return;
+            throw new Error(
+               "A connection changed since it was loaded. Set the connection back, or reload the package.",
+            );
+         };
+         await expectConnectionsFit();
          const folder = this.packageRoot(packageName);
          const { location } = before.getPackageMetadata();
          const loaded = await this.trackPackageLoad(packageName, () =>
@@ -8576,6 +8728,8 @@ export class Environment {
                const copy = await this.unversionedCopy(packageName, folder, {
                   refreshSchemas: true,
                });
+               // An edit can have come while it loaded.
+               await expectConnectionsFit();
                copy.updateStoredMetadata({ location });
                await this.commitLoadedPackage(packageName, copy, {
                   replaces: before,
@@ -8694,6 +8848,7 @@ export class Environment {
          await pkg.releaseConnections().catch(() => {});
          throw this.wrongSpelling(packageName, holder.getPackageName());
       }
+      await this.beforeServing(pkg);
       // The load commits here, just before the copy serves: a cancelled
       // one (its deadline passed during the binds, say) changes nothing and
       // its copy is released. An install binds and commits at the end of its
@@ -8719,6 +8874,9 @@ export class Environment {
       // The deprecated forms its warnings name.
       recordDeprecatedFindings(pkg.getPackageMetadata().warnings);
       this.notifyPackageLoaded(pkg);
+      // For its operator: no read of the package carries them. After the
+      // hook, as for a version.
+      this.logAccessRuleWarnings(pkg);
       // Serving, and a package that failed earlier is fixed without a restart.
       this.transition(packageName, { type: "loaded" });
    }
@@ -10343,7 +10501,7 @@ export class Environment {
          loaded.getLastCompile(),
          loaded,
       );
-      return loaded.getPackageMetadata();
+      return this.metadataForRead(loaded);
    }
 
    /** Apply a metadata PATCH to a loaded package. Caller holds the package mutex. */
@@ -10472,7 +10630,7 @@ export class Environment {
          _package.getLastCompile(),
          _package,
       );
-      return _package.getPackageMetadata();
+      return this.metadataForRead(_package);
    }
 
    /**
@@ -10938,6 +11096,7 @@ export class Environment {
       return [
          ...this.secretsUnreadable(),
          ...this.unversionedUnread(),
+         ...this.changedSinceLoad(),
          ...this.awaitingCapture(),
       ];
    }
@@ -10995,6 +11154,33 @@ export class Environment {
                message: [...said].join("\n"),
                failedAt: loadedAt.toISOString(),
                serving: !loaded.servesNothing(),
+            },
+         ];
+      });
+   }
+
+   private changedSinceLoad(): UnreadTables[] {
+      return [...this.packages.values()].flatMap((loaded) => {
+         const changed = loaded.changedConnections();
+         if (changed.length === 0) return [];
+         const at = changed.map(
+            (name) =>
+               this.connectionEdits.get(name) ?? this.destinationsEditedAt,
+         );
+         return [
+            {
+               packageName: loaded.getPackageName(),
+               changed: true as const,
+               message: changed
+                  .map(
+                     (name) =>
+                        `Connection ${JSON.stringify(name)} changed since the package was loaded, so sources that read through it are refused. Set the connection back, and they answer again with no reload. Or change the package's files where they do not fit, and reload the package.`,
+                  )
+                  .join("\n"),
+               failedAt: new Date(
+                  Math.max(...at.map((each) => each.getTime())),
+               ).toISOString(),
+               serving: true,
             },
          ];
       });
@@ -11168,8 +11354,10 @@ export class Environment {
 
    /** Stop serving the unversioned copy under exactly `name`, if any. */
    private dropResident(name: string): void {
-      if (!this.hasResident(name)) return;
+      const dropped = this.resident(name);
+      if (!dropped) return;
       this.packages.delete(packageKeyOf(name));
+      this.sandboxEras.end(dropped.getPackagePath());
       if (this.unversionedHeld.delete(packageKeyOf(name))) {
          this.releaseHeld(name, UNVERSIONED);
       }
@@ -11524,6 +11712,9 @@ export class Environment {
                   // version published again under one of these ids binds this
                   // server's run store and starts its backoff afresh.
                   this.applyToVersionSlots(packageName, { type: "delete" });
+                  this.sandboxEras.endVersions(
+                     path.join(this.environmentPath, packageName),
+                  );
                   this.forgetPackageHostMarks(packageName);
                   // Its rows went with removeRecords (or before this was called).
                   // Until this read lands, /status still lists the versions, as
@@ -11612,6 +11803,10 @@ export class Environment {
       this.liveRoots.delete(packageName);
       // The delete is committed; cleaning up must not turn it into a failure.
       for (const versionId of deletedVersions) {
+         // Published again, its warnings are logged again.
+         this.loggedAccessRuleWarnings.delete(
+            versionKey(packageName, versionId),
+         );
          try {
             this.versionDeletedHook?.(packageName, versionId);
          } catch (error) {
@@ -11783,6 +11978,7 @@ export class Environment {
       this.malloyConfig = malloyConfig;
       const previousConnections = this.apiConnections;
       this.apiConnections = malloyConfig.apiConnections;
+      this.settingsEdit = ++settingsEdits;
       for (const name of changedConnectionNames(
          previousConnections,
          this.apiConnections,

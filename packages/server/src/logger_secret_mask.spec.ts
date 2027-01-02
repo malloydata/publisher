@@ -8,7 +8,7 @@
  * logger's format in both its modes, the readable line and JSON.
  */
 
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, mock } from "bun:test";
 import { Writable } from "stream";
 import winston from "winston";
 import {
@@ -157,12 +157,14 @@ describe("maskedForLog", () => {
       expect(err.message).toBe(SIGNED);
    });
 
-   it("returns binary data as itself, at once", () => {
-      const buf = Buffer.alloc(1 << 20);
-      const started = performance.now();
-      expect(maskedForLog(buf)).toBe(buf);
-      expect(maskedForLog(new Uint8Array(8))).toBeInstanceOf(Uint8Array);
-      expect(performance.now() - started).toBeLessThan(50);
+   it("returns binary data as itself, unwalked", () => {
+      for (const data of [Buffer.alloc(8), new Uint8Array(8)]) {
+         // A walk reads every field, so also this one.
+         const field = mock(() => 1);
+         Object.defineProperty(data, "field", { enumerable: true, get: field });
+         expect(maskedForLog(data)).toBe(data);
+         expect(field).not.toHaveBeenCalled();
+      }
    });
 
    it("masks the server's own logger too", () => {

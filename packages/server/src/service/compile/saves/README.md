@@ -128,7 +128,8 @@ The server answers each version that it holds from these files: `service/start/`
   the store. `makeKeptVersions` makes those that lack a file or a save, on a full
   disk after deleting what nothing lists, and gives a reason fit for callers for
   each that has none. `deleteUnlisted` deletes the files that nothing lists, only
-  while no job makes a save.
+  while no job makes a save. A version file that was written just now (`written`)
+  is not read again.
 
 - [`version_capture.ts`](./version_capture.ts): `captureVersion`, the one compile
   of a version that may read its databases. The load worker makes the saves, a
@@ -149,7 +150,7 @@ The server answers each version that it holds from these files: `service/start/`
   that it names in memory until its work ends.
 
 - [`version_file.ts`](./version_file.ts): `VersionFiles(directory)`, one file for each
-  version: `put(key, version)`, and `get(key)`, which also says whose saves are
+  version: `put(key, version)`, which answers what it read back, and `get(key)`, which also says whose saves are
   `gone`. Its `store` lists and deletes them. `writeVersionFile` (`whole_saves.ts`)
   writes one after its saves, on the main thread, where DuckDB parses the authors'
   SQL. A version with an `unsaved` file gets none, and is made again at the next
@@ -197,6 +198,36 @@ What a caller must know:
 - **One object gives the schemas and makes the keys.** Whoever saves makes its
   `ModelKeys` from the `inputs` of the `GivenSchemas` that it compiles over, never
   from another list.
+- **A job that makes a version's keys again is given what they were made from**: the
+  contract's inputs, and from the version file the SQL texts that could not be read
+  (`refusedSql`) and what was worked out for its extracts (`extracts`), which no
+  contract holds. The extract texts are read from the file when a job needs them, not
+  kept with the held version. A refused text says its connection's
+  dialect only where neither the contract nor the connection as it is now does. The job still compares
+  the key, and saves nothing over stored tables where it is another. That finds a wrong
+  record of the texts or of the targets' columns. The extracts' own queries are in no
+  key, so a wrong one shows only where it gives other columns, or fails the job: then
+  `madeAgain` makes the version as one that has no file.
+- **The version file says where each table is read** (`readAt`), for each name that asks
+  for it, **and the dialect of each connection** (`dialects`). The tables that only an
+  extract's own query reads are among them, from the contract; an extract's target is
+  not, for its address is another in each package. Environments share a version file,
+  so its key holds both lists: what the inputs do not say, which only the contract has,
+  is in the inputs hash beside them. A file without the lists counts as missing.
+- **A lost save can get another key.** `madeAgain` (`kept_versions.ts`) then makes the
+  version as one that has no file. Where a query asked for the save, its `make` throws
+  `LoadedAnewError`: the version is loaded under its new key, and the caller asks again.
+  Where that load fails, `HeldVersions.bindEvery` tries it again in rounds, and no query does.
+- **An extract's origin is not opened to write its texts.** The extract's query compiles
+  over the contract's columns, on a stand-in with the dialect that the contract says
+  (`ExtractEnvironment.standIn`). So the texts, and the keys, are the same whether the
+  origin opens or not: they have the query's labels, and a named query's order. Where
+  the contract lacks what the query reads, no file with that extract answers until it is
+  captured; the version is not loaded before where the origin's dialect is not known either.
+- **A new shape of `extracts` needs a new key.** Only a job that makes saves falls back
+  on a job without the record. A run, and a write over stored tables, fail over a record
+  that this release cannot use. So whoever changes the shape changes
+  `VERSION_OUTPUT` too.
 - **`pathOf` goes by the package's folder on disk**, never by how a URL is
   spelled. An import that names a version's own folder (`../1.0.0/base.malloy`) is
   refused in every version: in 1.0.0 for naming its own folder, in 2.0.0 for

@@ -53,6 +53,7 @@ import {
    parseSourceID,
    sourceNameIn,
 } from "../core/source_identity";
+import { rewrittenFileOf } from "../core/variant_copy";
 import {
    isJoined,
    isSourceDef,
@@ -204,9 +205,8 @@ function isDocumentLocation(v: unknown): boolean {
 // Keyed on IR objects, which are never mutated in place (every graft clones first); an in-place edit would leave stale JSON.
 const strippedJsonCache = new WeakMap<object, string>();
 
-/** Structural equality ignoring metadata keys. Name-keyed records are compared
- *  in sorted key order; any other key-order mismatch reads as "different",
- *  which fails closed, so it is not chased. */
+/** Structural equality ignoring metadata keys and the order of keys: a model read
+ *  back from its save may hold them in another order than one just compiled. */
 function deepEqualIgnoring(a: unknown, b: unknown): boolean {
    return strippedJson(a) === strippedJson(b);
 }
@@ -229,7 +229,7 @@ function strip(value: unknown): unknown {
       const obj = value as Record<string, unknown>;
       const mintedName = hasMintedQuerySourceName(obj);
       const out: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(obj)) {
+      for (const [k, v] of Object.entries(obj).sort(byKey)) {
          if (
             NAME_KEYED_RECORD_KEYS.has(k) ||
             (k === "kids" && obj.node === "recordLiteral")
@@ -238,10 +238,9 @@ function strip(value: unknown): unknown {
                string,
                unknown
             >;
-            // Sorted: argument order is not meaning (`f(a is 1, b is 2)`).
             out[k] = Object.fromEntries(
                Object.entries(record)
-                  .sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))
+                  .sort(byKey)
                   .map(([rk, rv]) => [rk, strip(rv)]),
             );
             continue;
@@ -254,6 +253,10 @@ function strip(value: unknown): unknown {
       return out;
    }
    return value;
+}
+
+function byKey([x]: [string, unknown], [y]: [string, unknown]): number {
+   return x < y ? -1 : x > y ? 1 : 0;
 }
 
 type JoinedLike = Record<string, unknown>;
@@ -862,8 +865,7 @@ function noteWriter(
       ownLevelNotes(value.annotations).includes(note),
    );
    if (isThisCompilesFile(at.url, modelDef)) return local;
-   const sibling = resolveSibling?.(canonicalUrl(at.url));
-   if (sibling) {
+   if (resolveSibling?.(canonicalUrl(at.url))) {
       const writer = findSiblingAnnotationDeclaringSource(note, resolveSibling);
       if (writer) {
          // This compile's own copy of the writer, when it imported it.
@@ -874,7 +876,7 @@ function noteWriter(
       // That file's compile holds no note here: this compile read another
       // text of it (a served copy's or a rollup's rewrite). The writer is
       // read from the local holder's namesake there.
-      return local ? namesakeWriter(local, note, sibling) : undefined;
+      return local ? namesakeWriter(local, note, resolveSibling) : undefined;
    }
    // No compile of that file (a Model outside a Package): the earliest local
    // holder, only when it provably did not take the note from its base.
@@ -883,22 +885,26 @@ function noteWriter(
 
 /**
  * The writer of `note` for a holder in a rewritten text of its file, where
- * positions no longer line up: `struct`'s namesake in `fileModelDef` (that
- * file's own compile, where every source the file declares is present), and
- * the earliest source there holding the namesake's note of the same text.
- * `struct` itself when that is the namesake; undefined when there is no
+ * positions no longer line up. `struct`'s namesake is read from the own compile of
+ * the file that declares it, which its `sourceID` names and its `location` may not: a
+ * plain rename (`source: here is again`) keeps the location of what it renames, in
+ * whatever file that is. The namesake's note of the same text says where it was
+ * written, and the writer is the earliest source that holds it in the own compile of
+ * that file. `struct` itself when that is the namesake; undefined when there is no
  * namesake or no such note.
  */
 function namesakeWriter(
    struct: SourceDef,
    note: NoteLike,
-   fileModelDef: ModelDef,
+   resolveSibling: SiblingModelDefResolver,
 ): SourceDef | undefined {
    // By the name the source was DECLARED under in its own file, never the
    // key this compile holds it under: an importer may alias a derivation to
    // the name of the source that wrote its filter.
-   const name = declaredName(struct);
-   const twin = name === undefined ? undefined : fileModelDef.contents[name];
+   const declared = parseSourceID(struct.sourceID);
+   const twin =
+      declared &&
+      resolveSibling(canonicalUrl(declared.url))?.contents[declared.name];
    if (
       !twin ||
       !isSourceDef(twin) ||
@@ -907,41 +913,18 @@ function namesakeWriter(
    ) {
       return undefined;
    }
-   const url = canonicalUrl(twin.location.url);
-   const same = ownLevelNotes(twin.annotations).filter(
-      (own) => own.text === note.text,
-   );
-   if (same.length === 0) {
-      // The rewrite wrote on its source a note the namesake only inherits
-      // (a rollup variant writes every entry-point gate on the source it
-      // redeclares): its writer is the source the namesake inherits it from,
-      // in that file's compile, as live resolves it.
-      const inherited = allAnnotationNotes(twin.annotations).filter(
-         (n) => n.text === note.text,
-      );
-      const at = inherited.length === 1 ? inherited[0].at : undefined;
-      if (!at) return undefined;
-      return earliestSource(fileModelDef, canonicalUrl(at.url), (value) =>
-         ownLevelNotes(value.annotations).includes(inherited[0]),
-      );
-   }
+   const ofText = (notes: NoteLike[]) =>
+      notes.filter(({ text }) => text === note.text);
+   const own = ofText(ownLevelNotes(twin.annotations));
+   // None: the rewrite wrote on its source a note the namesake only inherits
+   // (a rollup variant writes every entry-point gate on the source it
+   // redeclares). Its writer is the source the namesake inherits it from.
+   const same =
+      own.length > 0 ? own : ofText(allAnnotationNotes(twin.annotations));
    // Two notes of the same text on one source cannot be told apart.
    if (same.length !== 1) return undefined;
-   const writer = earliestSource(fileModelDef, url, (value) =>
-      ownLevelNotes(value.annotations).includes(same[0]),
-   );
+   const writer = findSiblingAnnotationDeclaringSource(same[0], resolveSibling);
    return writer === twin ? struct : writer;
-}
-
-/**
- * The name `struct` was declared under in its own file, read from its
- * `sourceID` (`name@url`); undefined when it carries none.
- */
-function declaredName(struct: SourceDef): string | undefined {
-   const id = struct.sourceID;
-   const url = struct.location?.url;
-   if (!id || !url) return undefined;
-   return sourceNameIn(id, url) || undefined;
 }
 
 /**
@@ -1912,6 +1895,11 @@ type AnchorHop = { kind: "base" } | { kind: "join"; name: string };
 interface Anchor {
    declaration: SourceDef;
    hops: readonly AnchorHop[];
+   /**
+    * The struct is from a generated copy of the declaration's file, which has no
+    * compile of its own: it is compared with the declaration's, never taken as equal.
+    */
+   copied?: boolean;
 }
 
 /**
@@ -1948,12 +1936,34 @@ function anchorOf(
    unresolved: SourceDef | undefined,
    modelDef: ModelDef | undefined,
    parent: Anchor | undefined,
+   resolveSibling: SiblingModelDefResolver | undefined,
 ): Anchor | undefined {
-   const declaration = declarationOf(
-      isComposite(unresolved) ? unresolved! : struct,
-      modelDef,
-   );
+   const at = isComposite(unresolved) ? unresolved! : struct;
+   const author = authorsDeclarationOf(at, resolveSibling);
+   if (author) return { declaration: author, hops: [], copied: true };
+   const declaration = declarationOf(at, modelDef);
    return declaration ? { declaration, hops: [] } : parent;
+}
+
+/**
+ * The declaration that `struct`, of a generated copy of an author's file
+ * ({@link rewrittenFileOf}), is a copy of: the one of its name in the compile of that
+ * file. Undefined for any other struct, and where the file is not found.
+ */
+function authorsDeclarationOf(
+   struct: SourceDef,
+   resolveSibling: SiblingModelDefResolver | undefined,
+): SourceDef | undefined {
+   const copy = parseSourceID(struct.sourceID);
+   const url = copy && rewrittenFileOf(copy.url);
+   if (!url) return undefined;
+   const own = resolveSibling?.(canonicalUrl(url))?.contents[copy.name];
+   if (!own || !isSourceDef(own)) return undefined;
+   const declared = parseSourceID(own.sourceID);
+   return declared?.name === copy.name &&
+      canonicalUrl(declared.url) === canonicalUrl(url)
+      ? own
+      : undefined;
 }
 
 /**
@@ -1993,7 +2003,13 @@ export function assertInheritedSourceFiltersBind(
       );
    }
    visited.add(struct);
-   const anchor = anchorOf(struct, unresolved, modelDef, parent);
+   const anchor = anchorOf(
+      struct,
+      unresolved,
+      modelDef,
+      parent,
+      resolveSibling,
+   );
    for (const condition of struct.filterList ?? []) {
       // A grafted condition's location is where the graft compiled it, so
       // this walk cannot classify it; the caller already proved it
@@ -2029,7 +2045,7 @@ export function assertInheritedSourceFiltersBind(
          nextUnresolved,
          undefined,
          anchor && hop
-            ? { declaration: anchor.declaration, hops: [...anchor.hops, hop] }
+            ? { ...anchor, hops: [...anchor.hops, hop] }
             : hop && inlineExtendChildAnchor(struct, next, hop, modelDef),
          memo,
       );
@@ -2188,12 +2204,17 @@ function assertInheritedConditionBinds(
          // compile when it is a declaration, else through `struct`'s anchor,
          // else through another holder here (a declaration in the request
          // text has no compile of its own).
-         const declaration = declarationOf(prove, proof.modelDef);
-         const target = declaration ? { declaration, hops: [] } : anchor;
+         const target = anchorOf(
+            prove,
+            undefined,
+            proof.modelDef,
+            anchor,
+            proof.resolveSibling,
+         );
          if (!(target && ownCompileOf(target, proof))) {
             if (proveThroughHolder(struct, condition, proof)) return;
          }
-         assertProvenInOwnCompile(target, condition, proof);
+         assertProvenInOwnCompile(struct, target, condition, proof);
          return;
       }
       // An inline `X extend` keeps X's location, so its span proves nothing
@@ -2207,7 +2228,7 @@ function assertInheritedConditionBinds(
          anchor &&
          ownCompileOf(anchor, proof)
       ) {
-         assertProvenInOwnCompile(anchor, condition, proof);
+         assertProvenInOwnCompile(struct, anchor, condition, proof);
          return;
       }
       if (
@@ -2237,12 +2258,12 @@ function assertInheritedConditionBinds(
          return;
       }
       if (anchor && ownCompileOf(anchor, proof)) {
-         assertProvenInOwnCompile(anchor, condition, proof);
+         assertProvenInOwnCompile(struct, anchor, condition, proof);
          return;
       }
       if (proveThroughHolder(struct, condition, proof)) return;
       if (anchor && proof.resolveSibling) {
-         assertProvenInOwnCompile(anchor, condition, proof);
+         assertProvenInOwnCompile(struct, anchor, condition, proof);
          return;
       }
       declaring = undefined;
@@ -2308,6 +2329,7 @@ function proveThroughHolder(
          );
          if (!declares(holder, at, modelDef)) {
             assertProvenInOwnCompile(
+               holder,
                { declaration: holder, hops: [] },
                condition,
                proof,
@@ -2331,10 +2353,13 @@ function proveThroughHolder(
  * declaration is found there by its sourceID (`name@url`), the struct by the
  * same hops, and its copies of the condition by code. That compile is one of
  * the package's own, so its positions match its siblings' and the proof there
- * is `trusted`. THROWS when the compile, the declaration, the struct or a
- * copy of the condition cannot be found, on a cycle, or past the walk bound.
+ * is `trusted`. Only a `struct` of a generated copy of the file is compared with
+ * the one found there, by the fields the condition reads. THROWS when the
+ * compile, the declaration, the struct or a copy of the condition cannot be
+ * found, on a cycle, or past the walk bound.
  */
 function assertProvenInOwnCompile(
+   struct: SourceDef,
    anchor: Anchor | undefined,
    condition: FilterCondition,
    proof: ConditionProof,
@@ -2355,6 +2380,16 @@ function assertProvenInOwnCompile(
       throw new Error(
          "a row-security filter's declaring source could not be resolved",
       );
+   }
+   if (anchor!.copied) {
+      for (const copy of copies) {
+         assertFilterConditionBindsToDeclaringSource(
+            held.struct,
+            struct,
+            copy,
+            proof.unresolved,
+         );
+      }
    }
    const key = JSON.stringify([sourceID, anchor!.hops, condition.code]);
    const seen = proof.memo.get(key);

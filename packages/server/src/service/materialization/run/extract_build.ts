@@ -75,6 +75,7 @@ import { refusedInputFields } from "./build_failure_class";
 import type { BuildEnvironment } from "./build_upstreams";
 import {
    ExtractBuildRefusedError,
+   ExtractOriginChangedBuildError,
    ExtractReseedError,
    extractFailureOf,
 } from "./extract_build_errors";
@@ -168,6 +169,13 @@ export interface ExtractBuildContext {
     * asked once its build has read them. Absent: nothing is checked.
     */
    packageFilesChanged?(planned: PlannedExtract): Promise<string | undefined>;
+   /**
+    * The first connection an extract reads that leads, or led since the run
+    * started, to another database than its address names. Asked before its
+    * build reads, and in its transaction before it claims the generation.
+    * Absent: nothing is checked.
+    */
+   originChanged?(planned: PlannedExtract): Promise<string | undefined>;
    /**
     * Why `planned` is not built, as the run knows before its turn: an input
     * refused before the run claimed a table, or one that stopped the build of
@@ -330,6 +338,7 @@ export function extractBuilder(
          }
          const refusedBefore = context.refusedBefore?.(planned);
          if (refusedBefore) throw refusedBefore;
+         await assertOriginHolds(order, context);
          // Over stored tables, it reads their tables, never the origin's raw
          // rows.
          const stored = (planned.storedUpstreams ?? []).length
@@ -368,6 +377,7 @@ export function extractBuilder(
          const build = (o: ExtractBuildOrder) =>
             withClaimCheck(
                async () => {
+                  await assertOriginHolds(o, context);
                   await checkFiles();
                   await assertInputsHold();
                },
@@ -457,6 +467,20 @@ export function extractBuilder(
       entries: () => entries,
       failures: () => failures,
    };
+}
+
+/** See {@link ExtractBuildContext.originChanged}. */
+async function assertOriginHolds(
+   { planned, generation }: ExtractBuildOrder,
+   context: ExtractBuildContext,
+): Promise<void> {
+   const changed = await context.originChanged?.(planned);
+   if (changed === undefined) return;
+   throw new ExtractOriginChangedBuildError(
+      changed,
+      planned.address,
+      generation,
+   );
 }
 
 /**

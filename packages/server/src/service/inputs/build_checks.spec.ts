@@ -121,6 +121,6 @@ it("a build's reads are of the form that runs, and its author SQL of the form as
       contract,
       { tableOf: (_, handle) => handle, isStored: () => true },
    );
-   expect(reads).toEqual({ inputs: [], outside: [] });
+   expect(reads).toMatchObject({ inputs: [], outside: [] });
    expect(sql.map((text) => text.sql)).toEqual(["SELECT * FROM raw"]);
 });

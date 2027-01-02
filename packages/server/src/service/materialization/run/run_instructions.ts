@@ -1609,7 +1609,8 @@ export function validateInstructions(
    for (const instruction of instructions) {
       if (!plannedSourceEntityIds.has(instruction.sourceEntityId)) {
          throw new BuildInstructionsInvalidError(
-            `Instruction references unknown sourceEntityId '${instruction.sourceEntityId}'`,
+            `Instruction references unknown sourceEntityId '${instruction.sourceEntityId}': the package's build plan does not hold it, so no run was started. ` +
+               `The plan may have changed since it was read. Read it again, and instruct the sources it holds; its omittedSources and omittedFiles name what it could not plan.`,
          );
       }
       if (

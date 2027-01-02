@@ -302,6 +302,10 @@ export type ErrorReason =
    // 409: the package's build plan could not be derived at load; a reload
    // derives it again, a retry does not.
    | "BUILD_PLAN_UNAVAILABLE"
+   // 409: a run's instruction names an extract's table for the database its
+   // connection led to before an edit. The plan is made again by then, so
+   // the caller reads it and instructs from it.
+   | "EXTRACT_ORIGIN_CHANGED"
    // 409: the package's skill sets and workflows could not be read at load; a
    // reload reads them again, a retry does not.
    | "SKILL_SETS_UNAVAILABLE"
@@ -1302,6 +1306,24 @@ export class BuildPlanUnavailableError extends Error {
    constructor(message: string) {
       super(message);
       this.name = "BuildPlanUnavailableError";
+   }
+}
+
+/**
+ * A run's instructions name extracts' tables as a plan from before a
+ * connection edit named them, for the database the connection led to then.
+ * The plan was made again before this is thrown.
+ */
+export class ExtractOriginChangedError extends Error {
+   get kind(): "extract_origin_changed" {
+      return "extract_origin_changed";
+   }
+
+   constructor(addresses: readonly string[]) {
+      super(
+         `buildInstructions name ${addresses.join(", ")}, made for a database that a connection no longer leads to. Nothing was started. Read the build plan again and instruct the addresses it names.`,
+      );
+      this.name = "ExtractOriginChangedError";
    }
 }
 
@@ -2590,6 +2612,12 @@ export class PackageManifestError extends Error {
    constructor(
       message: string,
       readonly status: 400 | 424 = 424,
+      /**
+       * `text`: what publisher.json says. Trying again does not cure it: a new
+       * version does, or for a setting that needs an LLM, a server with one.
+       * `file`: the state of it or of a file it names on this disk, which may pass.
+       */
+      readonly about: "text" | "file" = "text",
    ) {
       super(message);
       this.name = "PackageManifestError";
@@ -2623,6 +2651,9 @@ export class MaterializationEligibilityError extends Error {
     * the FAILED run records as `metadata.refusedSources`.
     */
    runRefused?: Record<string, object>;
+
+   /** The files that the run went without, for its `metadata`. */
+   runOmitted?: object;
 
    constructor(error: { message: string; reason?: EligibilityRefusalReason }) {
       super(error.message);
@@ -3379,7 +3410,7 @@ function sourceRefusalMessage(
 ): string {
    const subject =
       sourceName === undefined ? "This query" : `Source ${sourceName}`;
-   return `${subject} is refused: ${refusalClause(finding.code, readThrough)} ${finding.why}`;
+   return `${subject} is refused: ${refusalClause(finding, readThrough)} ${finding.why}`;
 }
 
 /**
@@ -3460,7 +3491,24 @@ export class InputsRefusedError extends Error {
       );
       this.name = "InputsRefusedError";
    }
+
+   /**
+    * Of a new publish: the same refusal, naming the model files that read each
+    * missing table. Only the answer to the publish, or to its dry run, gives it
+    * ({@link answerToPublish}). What is kept, logged or told elsewhere is this error.
+    */
+   get withFiles(): InputsRefusedError | undefined {
+      return this.#withFiles;
+   }
+   set withFiles(error: InputsRefusedError) {
+      this.#withFiles = error;
+   }
+   #withFiles?: InputsRefusedError;
 }
+
+/** `error` as the answer to a publish gives it: with the files that it can name. */
+export const answerToPublish = (error: unknown): unknown =>
+   (error instanceof InputsRefusedError && error.withFiles) || error;
 
 /**
  * A host's binding-record push no newer than the generation the version has
@@ -4298,6 +4346,66 @@ function driverMessageOf(message: string): string {
    return driverMessage;
 }
 
+/**
+ * A login that a database, or an SSH tunnel, rejected, in each driver's own
+ * opening words. A reading keeps the driver's message and no error code, and
+ * the message may quote the model's SQL after those words, so only its start
+ * is read: an SQL text that holds `token` and `expired` is no login.
+ */
+const REFUSED_LOGIN = new RegExp(
+   "^(?:\\d+: )?(?:" +
+      [
+         "password authentication failed\\b",
+         "login failed\\b",
+         // Not `… to database 'd'`, which is a right the login lacks.
+         "access denied for user [^\\n]*\\(using password\\b",
+         "incorrect username or password\\b",
+         "authentication failed\\b",
+         "all configured authentication methods failed\\b",
+         "invalid_grant\\b",
+         "invalid (?:access )?(?:token|credentials?|password)\\b",
+         "(?:the )?(?:[a-z]+ ){0,2}(?:token|credentials?|password) (?:has |have |is |are )?(?:been )?(?:expired|invalid)\\b",
+      ].join("|") +
+      ")",
+   "i",
+);
+
+/**
+ * What this server's own MySQL session guard puts in front of the driver's
+ * words when a session does not open (mysql_session_guard.ts).
+ */
+const MYSQL_SESSION_NOT_OPENED =
+   /^MySQL connection "[^"\n]*" could not open a session: /;
+
+const FETCHING_SCHEMA = "Error fetching schema for ";
+
+/**
+ * Whether `message`, a schema read's error or a driver's own, starts with a
+ * driver's words for a login it rejected. Where the start does not say so, it
+ * is not a login failure.
+ *
+ * `tablePath` is the table that the read asked for, where it is known. A
+ * table's read is prefixed with its path, which may hold any words (`"x: login
+ * failed"`), so the prefix is then cut by the path itself, and a prefix that
+ * names another path settles nothing.
+ */
+export function saysLoginRefused(message: string, tablePath?: string): boolean {
+   let said = message;
+   if (tablePath !== undefined && said.startsWith(FETCHING_SCHEMA)) {
+      const prefix = [tablePath, redactSecrets(tablePath)]
+         .flatMap((path) => [
+            `${FETCHING_SCHEMA}${path}: `,
+            `${FETCHING_SCHEMA}table ${path}: `,
+         ])
+         .find((known) => said.startsWith(known));
+      if (prefix === undefined) return false;
+      said = said.slice(prefix.length);
+   }
+   return REFUSED_LOGIN.test(
+      driverMessageOf(said).replace(MYSQL_SESSION_NOT_OPENED, ""),
+   );
+}
+
 /** The marker `message` carries when its database was busy, or undefined. */
 export function databaseBusyMarker(
    message: string | undefined,
@@ -4478,7 +4586,9 @@ export class PackageLoadTimeoutError extends Error {
       super(
          setting === "packageLoad.timeoutMs"
             ? `Package ${packageName} did not load within packageLoad.timeoutMs (${limitMs} ms): it was ${phase} when the deadline passed, so the load was cancelled and ${committed}. Raise PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS if the package needs longer. [package-load-timeout]`
-            : `Package ${packageName} did not load: its compile ran past twice packageLoad.jobTimeoutMs (${limitMs} ms in all), so its package-load worker was stopped, the load was cancelled and ${committed}. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]`,
+            : phase === "compiling"
+              ? `Package ${packageName} did not load: its compile ran past twice packageLoad.jobTimeoutMs (${limitMs} ms in all), so its package-load worker was stopped, the load was cancelled and ${committed}. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer to compile. [package-load-timeout]`
+              : `Package ${packageName} did not load: ${phase} ran past twice packageLoad.jobTimeoutMs (${limitMs} ms in all), so its package-load worker was stopped, the load was cancelled and ${committed}. Raise PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS if the package needs longer. [package-load-timeout]`,
       );
       this.name = "PackageLoadTimeoutError";
    }
@@ -4562,6 +4672,7 @@ type PayloadTooLargeKind =
 /** Each kind's error type: a class of this module, or a foreign error the mappers recognize. */
 interface ErrorByKind {
    package_version: PackageVersionError;
+   extract_origin_changed: ExtractOriginChangedError;
    build_plan_unavailable: BuildPlanUnavailableError;
    skill_sets_unavailable: SkillSetsUnavailableError;
    build_plan_refreshing: BuildPlanRefreshingError;
@@ -4712,6 +4823,7 @@ const ERROR_CLASSES: {
       : never;
 } = {
    package_version: PackageVersionError,
+   extract_origin_changed: ExtractOriginChangedError,
    build_plan_unavailable: BuildPlanUnavailableError,
    skill_sets_unavailable: SkillSetsUnavailableError,
    build_plan_refreshing: BuildPlanRefreshingError,
@@ -5511,6 +5623,13 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       scope: "all",
       status: 404,
       reason: "TABLE_NOT_FOUND",
+      mcp: { advice: "internal" },
+   },
+   extract_origin_changed: {
+      retry: "none",
+      scope: "copy",
+      status: 409,
+      reason: "EXTRACT_ORIGIN_CHANGED",
       mcp: { advice: "internal" },
    },
    build_plan_unavailable: {

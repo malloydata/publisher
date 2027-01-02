@@ -20,6 +20,7 @@ import {
    fullModelIndex,
    type FullModelIndex,
 } from "./surface_view";
+import { fileKey } from "../core/overlay_key";
 import type { QueryBoundaryPolicy } from "../model/model_policy";
 import {
    GivenValue,
@@ -2045,6 +2046,32 @@ export class QueryGovernor {
    }
 
    /**
+    * The compiled conditions of the gates on `runnable`'s entry point, whose fields
+    * are that source's. Undefined where one is not known, or filters what the source
+    * is derived from.
+    */
+   public async entryPointConditions(
+      runnable: QueryMaterializer,
+   ): Promise<FilterCondition[] | undefined> {
+      if (!this.hasAnyAuthorizeNote()) return [];
+      const gates = await this.entryPointGatesInForce(runnable);
+      const { modelDef } = await this.resolveRunTargetStruct(runnable);
+      if (!gates || !modelDef) return undefined;
+      const conditions: FilterCondition[] = [];
+      for (const gate of gates) {
+         const found = await this.resolveGateShape(
+            gate,
+            modelDef,
+            this.defaultGraftScope(),
+         );
+         if (found.shape === "rejected") return undefined;
+         if (found.shape === "row_level" && gate.baseHops > 0) return undefined;
+         conditions.push(found.condition);
+      }
+      return conditions;
+   }
+
+   /**
     * Deny a request that enters a gated source through a derivation the
     * REQUEST ITSELF declared, when the entry-point walk collected no gate for
     * the entry point actually being run.
@@ -2699,6 +2726,8 @@ export class QueryGovernor {
             if (url) urls.add(url);
          }
       }
+      // The model writes an import's URL decoded, and a location's as it is read.
+      for (const url of [...urls]) urls.add(fileKey(url));
       this.authorUrlsMemo = urls;
       return urls;
    }

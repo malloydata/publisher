@@ -258,23 +258,30 @@ function extractsBeside(
       const answers = async (plain: State) => {
          const served = await serve({ plain, strict: "good" }, rows);
          const out: Record<string, string> = {};
-         const from = new Set<string>();
+         const from: Record<string, string> = {};
          for (const [name, query] of Object.entries(QUERIES)) {
             for (const who of ["a", "b", "nobody"]) {
                const { answer } = await ask(served, query, who);
                const space = answer.indexOf(" ");
                const denied = answer.startsWith("AccessDeniedError");
-               if (!denied) from.add(answer.slice(0, space));
+               if (!denied) from[name] = answer.slice(0, space);
                out[`${name} ${who}`] = denied
                   ? "denied"
                   : answer.slice(space + 1);
             }
          }
-         return { from: [...from], out };
+         return { from, out };
       };
       const stored = await answers("good");
       expect(stored).toEqual({
-         from: ["database"],
+         from: {
+            filtered: "database",
+            gated: "database",
+            on_plain: "database",
+            // Here the copy is a table of the same database.
+            on_copy: "database",
+            by_given: "database",
+         },
          out: {
             "filtered a": '[{"p":2,"c":1}]',
             "filtered b": '[{"p":1,"c":1}]',
@@ -294,7 +301,9 @@ function extractsBeside(
          },
       });
       for (const state of ["expired", "lost"] as const) {
-         expect(await answers(state)).toEqual({ ...stored, from: ["live"] });
+         const { from, out } = await answers(state);
+         expect(new Set(Object.values(from))).toEqual(new Set(["live"]));
+         expect(out).toEqual(stored.out);
       }
    }, 180_000);
 }

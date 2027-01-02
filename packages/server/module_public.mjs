@@ -79,6 +79,7 @@ export const MODULE_PUBLIC = {
       "describe_extract",
       "extract_types",
       "extract_binding",
+      "extract_live_check",
       "extract_scan",
       "extract_places",
       "glob_re",
@@ -107,6 +108,10 @@ export const MODULE_PUBLIC = {
       "input_type_changes",
       "untyped_reads",
       "live_checks",
+      "connection_fit",
+      "asked_names",
+      "contract_at_settings",
+      "package_fit",
       "version_permits",
       "input_state",
       "kept_contract",
@@ -125,8 +130,10 @@ export const MODULE_PUBLIC = {
       "connection",
       "connection_config",
       "connection_type",
+      "databricks_driver",
       "managed_catalog_scope",
       "query_metadata",
+      "real_columns",
       "types",
       "unreadable_secret",
    ],
@@ -155,8 +162,10 @@ export const MODULE_PUBLIC = {
       "DatabaseInterface",
       "StorageManager",
       "catalog_driver",
+      "derived_store",
       "root_disk_metrics",
       "sealed_values",
+      "store_directory",
       "mappers/",
    ],
    settings: [
@@ -275,18 +284,12 @@ export const MODULE_PUBLIC_ALLOWLIST = {
    "retrieval/index/index_build.ts -> storage/duckdb/DuckDBConnection": "reorg",
    "retrieval/index/purge.ts -> storage/duckdb/DuckDBConnection": "reorg",
    "retrieval/index/questions.ts -> storage/duckdb/DuckDBConnection": "reorg",
-   "retrieval/index/row_diff.ts -> storage/duckdb/DuckDBConnection": "reorg",
    "retrieval/index/schema_index.ts -> service/connections/record_column_type":
       "reorg",
    "retrieval/index/source_summaries.ts -> service/package/package_retrieval_settings":
       "reorg",
-   "retrieval/index/source_summaries.ts -> storage/duckdb/DuckDBConnection":
-      "reorg",
    "retrieval/index/values_index.ts -> service/duckdb/package_sandbox_use":
       "reorg",
-   "retrieval/index/values_index.ts -> storage/duckdb/DuckDBConnection":
-      "reorg",
-   "retrieval/index/vectors.ts -> storage/duckdb/DuckDBConnection": "reorg",
    "retrieval/llm/embedding_http.ts -> settings/registry/retrieval_defaults":
       "reorg",
    "retrieval/llm/llm_cache.ts -> storage/duckdb/DuckDBConnection": "reorg",

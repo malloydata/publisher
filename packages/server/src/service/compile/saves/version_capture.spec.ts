@@ -46,6 +46,7 @@ import {
 } from "../../inputs/capture_requests";
 import {
    captureVersion,
+   connectionsNotOpened,
    savesOver,
    type VersionCapture,
 } from "./version_capture";
@@ -406,6 +407,52 @@ it("plans the stored tables a second time only where the first plan asks for typ
    expect(stored.askedTables).toEqual([{ connectionName: "wh", table: "t" }]);
 });
 
+it("adds nothing to a contract whose connection is another kind of database now", async () => {
+   const first = await captured({ "t.malloy": BOTH["t.malloy"] });
+   const file = fileOf(first);
+   expect(file.connections).toEqual([{ name: "wh", dialect: "duckdb" }]);
+   const reads: string[] = [];
+   const now = new Proxy(
+      reading((path, real) => (reads.push(path), real())),
+      {
+         get: (on, key) =>
+            key === "dialectName" ? "snowflake" : Reflect.get(on, key, on),
+      },
+   );
+   const files = {
+      "t.malloy": BOTH["t.malloy"],
+      "u.malloy": "source: o is wh.table('u')\n",
+      "sql.malloy": `source: q is wh.sql("SELECT id FROM u")\n`,
+   };
+   const result = await captured(files, { on: now, file });
+   expect(reads).toEqual([]);
+   expect(result.contract).toBeUndefined();
+   expect(result.knownText).toBe(first.contract!);
+   expect(
+      result.missing.map(({ asked, lacks, reason, detail }) => [
+         asked,
+         lacks,
+         reason,
+         detail,
+      ]),
+   ).toEqual(
+      ["SELECT id FROM u", "u"].map((asked) => [
+         asked,
+         "schema",
+         "not_finished",
+         "Its connection is another kind of database now than the contract says.",
+      ]),
+   );
+   expect(statesOf(result)).toMatchObject({
+      "u.malloy": "refused",
+      "sql.malloy": "refused",
+   });
+   // The old kind again: it is completed.
+   const { missing, contract } = await captured(files, { file });
+   expect(missing).toEqual([]);
+   expect(contract).toBeDefined();
+});
+
 it("says which file of its host a contract completes", async () => {
    const { requests } = await captured(BOTH, { namedFile: "hash of it" });
    expect(completedFileHash(requests)).toBe("hash of it");
@@ -450,13 +497,14 @@ describe("a new publish", () => {
    const refusedOf = async (files: Record<string, string>) => {
       const result = await capture(files, { published: "now" });
       if (!("refused" in result)) throw new Error("It was not refused.");
+      const { refused, withFiles = refused, ...others } = result;
       // Nothing to write: no contract, and not what was asked for.
-      expect(Object.keys(result)).toEqual(["refused"]);
-      return result.refused;
+      expect(others).toEqual({});
+      return { refused, withFiles };
    };
 
    it("is refused for a table that is not there, by its name", async () => {
-      const refused = await refusedOf({
+      const { refused } = await refusedOf({
          ...BOTH,
          "gone.malloy": "source: g is wh.table('gone')\n",
       });
@@ -469,13 +517,71 @@ describe("a new publish", () => {
       ]);
    });
 
+   it("is refused once for a connection whose login the database rejected, and still by name for a table that is gone", async () => {
+      const on = reading(async (tablePath, real) =>
+         tablePath === "gone"
+            ? real()
+            : {
+                 schemas: {},
+                 errors: {
+                    [`wh:${tablePath}`]:
+                       'password authentication failed for user "reader"',
+                 },
+              },
+      );
+      const result = await capture(
+         {
+            "t.malloy": "source: s is wh.table('t')\n",
+            "u.malloy": "source: o is wh.table('u')\n",
+            "gone.malloy": "source: g is wh.table('gone')\n",
+         },
+         { on, published: "now" },
+      );
+      if (!("refused" in result)) throw new Error("It was not refused.");
+      expect(result.refused).toMatchObject([
+         {
+            code: "load-table-missing",
+            message:
+               'Table "gone" on connection wh is gone or could not be read.',
+            detail: { connection: "wh", table: "gone" },
+         },
+         {
+            code: "load-table-missing",
+            severity: "error",
+            cause: "connection",
+            message:
+               "Connection wh could not sign in to its database, which rejected its login.",
+            why: '2 inputs read through it were not read. Check the credentials of the connection, and publish again. The database said: password authentication failed for user "reader"',
+            detail: { connection: "wh" },
+         },
+      ]);
+      expect(result.refused).toHaveLength(2);
+   });
+
+   it("names each file whose own text reads the table, and none that only imports one", async () => {
+      const { refused, withFiles } = await refusedOf({
+         ...BOTH,
+         "gone.malloy": "source: g is wh.table('gone')\n",
+         "again.malloy": `import "gone.malloy"
+source: h is wh.table('gone')
+source: i is wh.table('gone_too')
+`,
+         "importer.malloy": 'import "gone.malloy"\nsource: j is g\n',
+      });
+      expect(JSON.stringify(refused)).not.toContain(".malloy");
+      expect(withFiles.map(({ message }) => message).sort()).toEqual([
+         'Table "gone" on connection wh, which again.malloy, gone.malloy read, is gone or could not be read.',
+         'Table "gone_too" on connection wh, which again.malloy reads, is gone or could not be read.',
+      ]);
+   });
+
    it("is refused for a virtual source that an author wrote", async () => {
       const said = async (more: string) => {
          const text = `##! experimental.virtual_source
 type: rows is { id::number }
 source: v is wh.virtual('v')::rows
 `;
-         const refused = await refusedOf({ "v.malloy": text + more });
+         const { refused } = await refusedOf({ "v.malloy": text + more });
          return refused.map(({ code, message }) => [code, message]);
       };
       const code = "load-virtual-source";
@@ -492,7 +598,7 @@ source: v is wh.virtual('v')::rows
       ["SQL text", `source: x is wh.sql("SELECT * FROM '${SIGNED}'")\n`],
    ]) {
       it(`is refused for a credential in a ${what}, before anything reads it`, async () => {
-         const refused = await refusedOf({ "x.malloy": text });
+         const { refused } = await refusedOf({ "x.malloy": text });
          expect(refused).toHaveLength(1);
          expect(JSON.stringify(refused)).not.toContain("abc");
          expect(refused[0].why).toContain("copy the file into the package");
@@ -627,4 +733,23 @@ source: j is wh.sql("SELECT 1 AS id") extend {
          expect(keepsUntyped("1.0.0", asPublished(load, requests))).toBe(true);
       }
    });
+});
+
+it("takes no connection that opened for one that did not, though a refused file waits for it", () => {
+   const waitsFor = (path: string, connection: string) => ({
+      path,
+      key: "k",
+      state: "refused" as const,
+      inputs: [{ kind: "connection" as const, connection }],
+   });
+   expect(
+      connectionsNotOpened({
+         made: [waitsFor("a.malloy", "open"), waitsFor("b.malloy", "shut")],
+         connections: [
+            { name: "open", dialect: "duckdb" },
+            { name: "shut", refused: "no login" },
+            { name: "unread", refused: "no login" },
+         ],
+      } as unknown as Parameters<typeof connectionsNotOpened>[0]),
+   ).toEqual([{ connectionName: "shut", detail: "no login" }]);
 });

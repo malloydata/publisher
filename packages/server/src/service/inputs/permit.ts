@@ -19,6 +19,7 @@ import {
    forbiddenSqlRefusal,
 } from "./forbidden_schemas";
 import type { Permit, Unread } from "./permit_proof";
+import { refusesAlways } from "./policy";
 import type { LiveReads } from "./query_reads";
 
 /** Why SQL may not run. Its facts are the operator's; what a caller hears is made from them. */
@@ -46,7 +47,7 @@ export interface PermitRequest {
    /** When the version was loaded. */
    loadedAt: Date;
    /** `liveReads` of the query that will run. */
-   reads: LiveReads;
+   reads: Omit<LiveReads, "reached">;
    /** The author SQL reached (`sqlReached`). */
    sql: AuthorSqlInventory["byConnection"];
    /**
@@ -56,9 +57,19 @@ export interface PermitRequest {
    facts: readonly AuthorSqlFact[];
    /** Of each connection in `sql` and `facts`, by the settings of the moment it is called. */
    scopes: () => ConnectionScopes | Promise<ConnectionScopes>;
+   /**
+    * What it reaches that the connections no longer fit, by the settings of the moment it
+    * is called. It refuses whatever is only reported. `waiting`: the dialect of one of
+    * them is not known, which {@link learnDialects} opens it for.
+    */
+   misfit?: () =>
+      | Extract<PermitRefusal, { kind: "input" }>
+      | "waiting"
+      | undefined;
+   learnDialects?: () => Promise<void>;
    /** Whether the query will run; a compile that only shows its SQL does not. */
    runs: boolean;
-   /** Whether a broken input is reported only, and refuses nothing. */
+   /** Whether a broken input is reported only, but for one that {@link refusesAlways}. */
    reportsBreaks?: boolean;
    /**
     * What the query reads of an input, asked once one is broken by its columns:
@@ -82,10 +93,21 @@ export async function askPermit(
    request: PermitRequest,
 ): Promise<PermitAnswer> {
    const { environmentId, reads, loadedAt, sql, facts, scopes, runs } = request;
-   const { reportsBreaks, asRead } = request;
+   const { reportsBreaks, asRead, misfit, learnDialects } = request;
+   const unfit = (): PermitAnswer | undefined => {
+      const refused = misfit?.();
+      if (refused !== "waiting") return refused && { refused };
+      // SQL that is only shown is sent to no database.
+      return runs ? { waiting: true, unread: "input" } : undefined;
+   };
    const forbidden = async (): Promise<PermitAnswer | undefined> => {
+      // First, since it seldom opens a connection.
+      if (runs && misfit?.() === "waiting") await learnDialects?.();
+      const first = unfit();
+      if (first) return first;
       const why = await forbiddenSqlRefusal(facts, sql, await scopes());
-      if (!why) return undefined;
+      // An edit can come while the connections open.
+      if (!why) return unfit();
       return "away" in why
          ? { waiting: true, unread: "input" }
          : { refused: { kind: "sql", detail: why.refused } };
@@ -119,7 +141,10 @@ export async function askPermit(
    let oldest: Date | undefined;
    for (const [index, state] of states.entries()) {
       const { verdict, unfinished, overdue, checkedAt } = state;
-      if (verdict.state === "broken" && !reportsBreaks) {
+      if (
+         verdict.state === "broken" &&
+         (!reportsBreaks || refusesAlways(verdict.finding))
+      ) {
          const { finding } = verdict;
          return { refused: { kind: "input", input: inputs[index], finding } };
       }

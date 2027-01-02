@@ -9,15 +9,27 @@
  * one, whose dialect the settings do not say.
  */
 
-import { ExtractDeclarationsRefusedError } from "../../errors";
+import type { InfoConnection } from "@malloydata/malloy";
+import {
+   ExtractDeclarationsRefusedError,
+   PackageManifestError,
+} from "../../errors";
 import { logger } from "../../logger";
 import { callerVisibleText } from "../../package_relative_text";
 import { redactSecrets } from "../../redaction";
-import type { Version } from "../../storage/DatabaseInterface";
+import type {
+   InputsHashChange,
+   Version,
+} from "../../storage/DatabaseInterface";
 import { errMessage } from "../../utils";
 import { compiledVersionKey } from "../address/compiled_model_key";
 import { VERSION_OUTPUT } from "../address/compiler_output";
 import { type KeptVersion, NotMadeError } from "../compile/saves/kept_versions";
+import {
+   type RecordedExtracts,
+   type VersionFile,
+   VersionFiles,
+} from "../compile/saves/version_file";
 import {
    readsOfContract,
    type UsableConnection,
@@ -29,7 +41,7 @@ import {
    connectionAsConfigured,
 } from "../connections/connection_type";
 import type { VersionToMake } from "../compile/saves/version_maker";
-import { toList } from "../compile/saves/version_to_list";
+import { listingJob } from "../compile/saves/version_to_list";
 import type {
    StartingEnvironment,
    UnusableContract,
@@ -52,7 +64,9 @@ import {
    ContractUnreadableError,
    skippedInputsForCallers,
    skippedInputsText,
-   uncheckedTypeIn,
+   MENDS_CONTRACT,
+   unusableIn,
+   dialectsOf,
 } from "../inputs/contract";
 import {
    ContractLocationNotAllowedError,
@@ -60,7 +74,13 @@ import {
 } from "../../errors";
 import { ExtractConnectionAwayError, Package } from "../package/package";
 import type { HeldChecks } from "./live_checks";
-import { keptPart } from "../inputs/capture_requests";
+import { keptPart, withInputsHash } from "../inputs/capture_requests";
+import {
+   type ContractNow,
+   contractAtSettings,
+   withoutLeft,
+} from "../inputs/contract_at_settings";
+import type { ConnectionNow } from "../inputs/asked_names";
 import { versionFolder } from "./version_folder";
 
 /** A version that a start can make. */
@@ -76,6 +96,8 @@ export interface VersionAtStart extends KeptVersion {
    refusedBefore: Refusals;
    /** Its contract is whole for some of its files alone, and was kept as such. */
    part?: KeptPart;
+   /** `contract` is not the one in the store: names are read elsewhere by now. */
+   moved?: MovedContract;
    /**
     * Keeps the inputs hash of what was made, so that the next start finds its file.
     * Not while the contract lacks what was asked for: the answer is what it lacks.
@@ -85,6 +107,12 @@ export interface VersionAtStart extends KeptVersion {
       inputsHash: string;
       untyped: readonly UpstreamTable[];
    }): Promise<readonly MissingInput[]>;
+}
+
+interface MovedContract extends ContractNow {
+   stored: VersionContract;
+   /** Of `stored`. What it lacks then, no capture can read. */
+   isWhole: boolean;
 }
 
 /** `missing`: what the others read, as far as it is known. */
@@ -142,13 +170,52 @@ export async function versionAtStart(
    environment: StartingEnvironment,
    directory: string,
    row: Version,
+   /** False: by its contract in the store, wherever its names lead now. */
+   { follows = true } = {},
 ): Promise<VersionAtStart | NoContract> {
    const known = await knownContract(environment, row);
    const part = await partOf(environment, row, known);
-   if (part) return atStart(environment, directory, row, part);
-   return "state" in known
-      ? known
-      : atStart(environment, directory, row, known);
+   const found = part ?? known;
+   return "state" in found
+      ? found
+      : atStart(
+           environment,
+           directory,
+           row,
+           follows ? atSettings(environment, row, found) : found,
+        );
+}
+
+/**
+ * `known` by the settings of now, where the environment follows its table names. What
+ * is made of it has no key in the store, whose contract stays as it is.
+ */
+function atSettings(
+   environment: StartingEnvironment,
+   { versionId }: Version,
+   known: KnownContract,
+): KnownContract {
+   if (environment.tableMoves() !== "follow" || versionId === UNVERSIONED) {
+      return known;
+   }
+   const on = withProject(environment);
+   if (on.size === 0) return known;
+   let stored: VersionContract;
+   try {
+      stored = known.contract();
+   } catch {
+      // Whoever loads the version says why.
+      return known;
+   }
+   const now = contractAtSettings(stored, (name) => on.get(name));
+   if (!now) return known;
+   const { inputsHash, keptAs: _, mark: __, ...rest } = known;
+   const isWhole = inputsHash !== undefined && !known.part;
+   return {
+      ...rest,
+      contract: () => now.contract,
+      moved: { ...now, stored, isWhole },
+   };
 }
 
 /** What was kept of the last capture of a version whose contract, `known`, is not whole. */
@@ -169,12 +236,13 @@ async function partOf(
       versionId,
    );
    const hostsHash = "state" in known ? undefined : known.hostsHash;
-   const part = keptPart(requests ?? null, hostsHash);
+   const part = keptPart(row, requests ?? null, hostsHash);
    if (!part) return undefined;
    const { contract, inputsHash, missing } = part;
    return {
       contract: () => contract,
       inputsHash,
+      keptAs: { requests: requests! },
       part: { missing },
       isNamed: hostsHash !== undefined,
       skipped: [],
@@ -186,14 +254,17 @@ interface KnownContract {
    /** The store's mark of it (`getContractMark`). Absent: the store has none. */
    mark?: string;
    contract(): VersionContract;
-   /** Of a whole contract, which 0.31.0 or later wrote. */
+   /** Of a whole contract, which 0.31.0 or later wrote, or of one whole in part. */
    inputsHash?: string;
+   /** Where the store has `inputsHash`: what it is replaced in. */
+   keptAs?: { hash: string } | { requests: string };
    /** The hash of the file at its host's location. */
    hostsHash?: string;
    isNamed: boolean;
    skipped: readonly SkippedContractInput[];
    refusedBefore: Refusals;
    part?: KeptPart;
+   moved?: MovedContract;
 }
 
 export async function knownContract(
@@ -221,6 +292,7 @@ export async function knownContract(
          return {
             contract: () => wholeContract(whole.file),
             inputsHash: whole.inputsHash,
+            keptAs: { hash: whole.hash },
             isNamed: whole.named,
             skipped: [],
             refusedBefore,
@@ -314,7 +386,7 @@ const contractUnread = (
    unusable?: UnusableContract,
 ): ContractUnread => ({
    state: "contract_unread",
-   reason: `Its input contract could not be read: ${why}.${unusable ? " Send the right contract file as `contractLocation`, or publish a new version." : ""}`,
+   reason: `Its input contract could not be read: ${why}.${unusable ? ` ${MENDS_CONTRACT}` : ""}`,
    ...(unusable && { unusable }),
 });
 
@@ -357,17 +429,23 @@ export function decodedContractOf(
    try {
       return version.contract();
    } catch (error) {
-      if (error instanceof ContractInputsUnreadableError) {
-         return inputsUnread(version, error.skipped);
-      }
-      return contractUnread(
-         uncheckedTypeIn(error) ??
-            (error instanceof ContractUnreadableError
-               ? error.message.replace(/^The contract is unreadable: /, "")
-               : "this release does not know its format"),
-         "format_unsupported",
-      );
+      return error instanceof ContractInputsUnreadableError
+         ? inputsUnread(version, error.skipped)
+         : contractUnread(whyUnusable(error), "format_unsupported");
    }
+}
+
+/** Why the contract that `error` was thrown for cannot be used, as a clause for callers. */
+function whyUnusable(error: unknown): string {
+   if (error instanceof ContractInputsUnreadableError) {
+      return skippedInputsForCallers(error.skipped);
+   }
+   return (
+      unusableIn(error) ??
+      (error instanceof ContractUnreadableError
+         ? error.message.replace(/^The contract is unreadable: /, "")
+         : "this release does not know its format")
+   );
 }
 
 /** What a caller hears of a version with such a contract: 424 where it is to be mended. */
@@ -390,10 +468,12 @@ export function atStart(
       mark,
       contract,
       inputsHash,
+      keptAs,
       isNamed,
       skipped,
       refusedBefore,
       part,
+      moved,
    }: KnownContract,
 ): VersionAtStart {
    const { packageName, versionId, contentHash } = row;
@@ -409,6 +489,7 @@ export function atStart(
       contract,
       refusedBefore,
       part,
+      moved,
       ...(inputsHash !== undefined && {
          key: compiledVersionKey({
             contentHash,
@@ -416,7 +497,7 @@ export function atStart(
             compilerOutput: VERSION_OUTPUT,
          }),
       }),
-      toMake: async () => {
+      toMake: async (file) => {
          const folder = await environment.folderOf(row).catch(filesGone);
          const { declaresExtract, jobWith } = await jobIn(environment, row, {
             folder,
@@ -424,52 +505,98 @@ export function atStart(
          });
          const held = contractToMakeWith(contract);
          const usable = usableConnections(environment);
-         const scanned = declaresExtract
-            ? await Package.extractsToMakeWith(
-                 { packageName, packagePath: folder },
-                 environment.malloyConfig,
-                 environment.extracts(),
-                 held,
-              ).catch(asNotMade(folder))
-            : undefined;
-         for (const [name, bound] of scanned?.connections ?? []) {
-            usable.set(name, { ...usable.get(name), bound });
-         }
-         const { read, inputs, connections } = readsOfContract(
-            held,
-            usable,
-            (name) => dialectOf(environment, name),
-            { isPart: part !== undefined },
-         );
+         const scan = () =>
+            Package.extractsToMakeWith(
+               { packageName, packagePath: folder },
+               environment.malloyConfig,
+               environment.extracts(),
+               held,
+            ).catch(asNotMade(folder));
+         const readsWith = (bound: Iterable<[string, InfoConnection]>) => {
+            const all = new Map(usable);
+            for (const [name, connection] of bound) {
+               all.set(name, { ...all.get(name), bound: connection });
+            }
+            return readsOfContract(
+               held,
+               all,
+               (name) => dialectOf(environment, name),
+               {
+                  isPart: part !== undefined,
+                  // Counts only where the contract says so too: of a name that
+                  // is followed, it says the table of now alone.
+                  readAt: file?.version.readAt,
+               },
+            );
+         };
+         // A file has a listing, or it is of no version that a start makes.
+         const recorded =
+            declaresExtract && file?.version.hasExtracts && file.version.listing
+               ? await new VersionFiles(directory).extractsOf(file.key)
+               : undefined;
+         const scanned =
+            declaresExtract && !recorded ? await scan() : undefined;
+         const reads = readsWith(scanned?.connections ?? []);
+         const { inputs, connections } = reads;
+         const { job: extracts, readerStored = [] } = recorded ?? {
+            job: scanned?.extracts,
+            readerStored: scanned?.readerStored,
+         };
          return {
             environmentName,
             packageName,
             contentHash,
+            // A table that only it has would count as read.
+            contract: withoutLeft(held, moved?.left ?? new Set()),
             job: {
                ...jobWith({
-                  readerStored: scanned?.readerStored ?? [],
+                  readerStored,
                   // An address of an earlier release stays as it was.
                   keepsUntyped: keepsUntyped(versionId, { contract: held }),
                }),
-               inputs,
+               inputs: [
+                  ...inputs,
+                  ...refusedIn(file?.version, inputs),
+                  ...(recorded?.targets ?? []),
+               ],
                connections,
-               ...(scanned && { extracts: scanned.extracts }),
+               ...(extracts && { extracts }),
+               ...(recorded &&
+                  file!.version.liveCheck && {
+                     verdicts: file!.version.liveCheck,
+                  }),
             },
-            read,
-            list: async (saves) => {
-               const { listing } = await Package.listVersion({
-                  environmentName,
-                  packageName,
-                  folder,
-                  ...toList(directory, saves),
-                  extractTargets: scanned?.queryTargets,
-               });
+            read: recorded
+               ? readBeside(
+                    recorded,
+                    reads.read,
+                    async () => readsWith((await scan()).connections).read,
+                 )
+               : reads.read,
+            list: async (saves, at) => {
+               // Its keys are the file's, or it is made again without the file.
+               if (recorded) return file!.version.listing!;
+               const { listing } = await Package.listOnWorker(
+                  listingJob({
+                     environmentName,
+                     packageName,
+                     folder,
+                     directory,
+                     saves,
+                     targets: scanned?.queryTargets(),
+                  }),
+                  at,
+               );
                return listing;
             },
          };
       },
       keep: async (made) => {
-         if (part) return part.missing;
+         const ofRow = { known: inputsHash, keptAs, made: made.inputsHash };
+         if (part) {
+            if (!moved) await keepInputsHash(environment, row, ofRow);
+            return part.missing;
+         }
          // What a catalog said of a table is kept, "it is not there" too.
          const { upstreamSchemas = {} } = contract();
          const missing = made.untyped
@@ -481,16 +608,58 @@ export function atStart(
                lacks: "types" as const,
                reason: "not_finished" as const,
             }));
-         if (missing.length === 0 && skipped.length === 0) {
-            await keepInputsHash(environment, row, {
-               known: inputsHash,
-               made: made.inputsHash,
-               over: mark,
-            });
+         if (missing.length === 0 && skipped.length === 0 && !moved) {
+            await keepInputsHash(environment, row, { ...ofRow, over: mark });
          }
          return missing;
       },
    };
+}
+
+/**
+ * `read`, for a job that takes the package's extracts from its version's file. What a
+ * file reads beside them on a managed connection, the contract holds under the name
+ * that the bound connection gives it. That one is made by `scanned`, only if asked.
+ */
+function readBeside(
+   { job }: RecordedExtracts,
+   read: ReadOfJob,
+   scanned: () => Promise<ReadOfJob>,
+): ReadOfJob {
+   const managed = new Set(job.queries.map(({ connection }) => connection));
+   let bound: Promise<ReadOfJob> | undefined;
+   return async (missing) => {
+      const needsBound = missing.some(
+         ({ kind, connection }) =>
+            kind !== "connection" && managed.has(connection),
+      );
+      return needsBound
+         ? (await (bound ??= scanned()))(missing)
+         : read(missing);
+   };
+}
+
+type ReadOfJob = NonNullable<VersionToMake["read"]>;
+type JobInputs = VersionToMake["job"]["inputs"];
+
+/** The SQL texts that `file` says were refused, but for those that the contract holds. */
+function refusedIn(file: VersionFile | undefined, held: JobInputs): JobInputs {
+   return (file?.refusedSql ?? [])
+      .filter(
+         ({ connection, sql }) =>
+            !held.some(
+               (input) =>
+                  input.kind === "sql" &&
+                  input.connection === connection &&
+                  input.sql === sql,
+            ),
+      )
+      .map((text) => ({
+         kind: "sql",
+         ...text,
+         schema: null,
+         refused: "it could not be read when the version was made",
+      }));
 }
 
 /** A version whose file was made just now, over `contract` with `inputsHash`. */
@@ -500,16 +669,18 @@ export function madeVersion(
    {
       contract,
       ...made
-   }: Pick<VersionAtStart, "refusedBefore" | "isNamed"> & {
+   }: Pick<VersionAtStart, "refusedBefore" | "isNamed" | "written"> & {
       contract: VersionContract;
+      /** Of the row. Another capture may have kept its own first. */
       inputsHash: string;
    },
 ): VersionAtStart {
-   return atStart(environment, "", row, {
+   const version = atStart(environment, "", row, {
       ...made,
       contract: () => contract,
       skipped: [],
    });
+   return { ...version, written: made.written };
 }
 
 /** What a version's folder and row say of the job that makes its saves. */
@@ -558,10 +729,14 @@ export const filesGone = (cause: unknown): never => {
 const cannotOpen = (what: string) =>
    `${what} cannot be opened now. It is tried again when the package is queried or reloaded.`;
 
-/** Throws what a version's extracts were refused for, as why it is not loaded. */
+/** Throws what a version's extracts, or its publisher.json, were refused for, as why it is not loaded. */
 export const asNotMade =
    (folder: string) =>
    (error: unknown): never => {
+      if (error instanceof PackageManifestError && error.about === "text") {
+         const reason = callerVisibleText(error.message, folder);
+         throw new NotMadeError(reason, { cause: error, isRefused: true });
+      }
       if (!(error instanceof ExtractDeclarationsRefusedError)) {
          throw connectionAway(error);
       }
@@ -597,12 +772,34 @@ function connectionAway(error: unknown): unknown {
    );
 }
 
+/**
+ * `version`, for a run. It takes the extracts from the version's file, which opens
+ * nothing. A run writes into their databases, so one that does not open fails it.
+ */
+export const toRun = (version: VersionAtStart): VersionAtStart => ({
+   ...version,
+   toMake: async (file) => {
+      const made = await version.toMake(file);
+      const { connections } = version.environment.malloyConfig();
+      const { queries = [] } = made.job.extracts ?? {};
+      for (const name of new Set(queries.map(({ connection }) => connection))) {
+         await connections.lookupConnection(name).catch((cause) => {
+            throw connectionAway(
+               new ExtractConnectionAwayError(name, { cause }),
+            );
+         });
+      }
+      return made;
+   },
+});
+
 function contractToMakeWith(contract: () => VersionContract): VersionContract {
    try {
       return contract();
    } catch (cause) {
       const { reason } = contractUnread(
-         "this release does not know its format",
+         whyUnusable(cause),
+         "format_unsupported",
       );
       throw new NotMadeError(reason, { cause });
    }
@@ -626,16 +823,29 @@ function usableConnections({
    return usable.set(PACKAGE_SANDBOX_CONNECTION, { type: "duckdb" });
 }
 
+/** The connections whose settings name the project of a table that is asked for without one. */
+export function withProject(
+   environment: StartingEnvironment,
+): ReadonlyMap<string, ConnectionNow> {
+   return new Map(
+      [...usableConnections(environment)].flatMap(
+         ([name, { type: connectionType, bigQueryProject }]) =>
+            bigQueryProject === undefined
+               ? []
+               : [[name, { name, connectionType, bigQueryProject }] as const],
+      ),
+   );
+}
+
 /** Each connection that a version may use, those of its earlier contract `file` too. */
 export function connectionsWith(
    environment: StartingEnvironment,
    file: VersionContract | undefined,
 ): VersionToMake["job"]["connections"] {
-   const dialects = new Map([[PACKAGE_SANDBOX_CONNECTION, "duckdb"]]);
-   for (const { connectionName, schema } of file?.inputs ?? []) {
-      const { dialect } = (schema ?? {}) as { dialect?: string };
-      if (dialect !== undefined) dialects.set(connectionName, dialect);
-   }
+   const dialects = new Map([
+      [PACKAGE_SANDBOX_CONNECTION, "duckdb"],
+      ...dialectsOf(file),
+   ]);
    const names = new Set([
       ...usableConnections(environment).keys(),
       ...dialects.keys(),
@@ -675,28 +885,45 @@ async function dialectOf(
  * compiles read, is whole: its text stays as it is and gets the hash. One at a
  * host's location is the host's: its version is worked out again at the next start,
  * which finds the saves. `over`: its mark when it was read. False: it is another now.
+ *
+ * One that has a hash, `known`, takes that of what was `made` in its place.
  */
 export async function keepInputsHash(
    { environmentName, contracts }: StartingEnvironment,
    { environmentId, packageName, versionId, contentHash }: Version,
    {
       known,
+      keptAs,
       made,
       over,
-   }: { known: string | undefined; made: string; over: string | undefined },
+   }: Pick<KnownContract, "keptAs"> & {
+      known: string | undefined;
+      made: string;
+      over?: string;
+   },
 ): Promise<boolean> {
    const which = { environmentName, packageName, versionId };
-   if (known !== undefined) {
-      if (known !== made) {
+   const key = [environmentId, packageName, versionId] as const;
+   try {
+      if (known !== undefined) {
+         if (known === made) return true;
          logger.warn(
-            "A version's models were compiled with other inputs than at its publish; the next start compiles them again",
+            "A version's models were compiled with other inputs than at its publish",
             which,
          );
+         if (keptAs) {
+            const change: InputsHashChange =
+               "hash" in keptAs
+                  ? { from: { ...keptAs, inputsHash: known }, to: made }
+                  : {
+                       from: keptAs,
+                       to: withInputsHash(keptAs.requests, made),
+                    };
+            // Where it is another by now, the next start goes by that one.
+            await contracts?.replaceInputsHash?.(...key, contentHash, change);
+         }
+         return true;
       }
-      return true;
-   }
-   try {
-      const key = [environmentId, packageName, versionId] as const;
       if (over !== (await contracts?.getContractMark?.(...key))) return false;
       const stored = await contracts?.getVersionContract(...key);
       if (!stored?.contract || stored.contractLocation !== null) return true;

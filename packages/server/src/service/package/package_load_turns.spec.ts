@@ -2,8 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * What a load does on the main thread once its models are compiled gives the event loop a turn between its steps: other requests wait
- * for the longest step, not for all of them. The load gates stay one step.
+ * Once a load's models are compiled, a package-load worker lists the package:
+ * its reports, its entities and its load gates. None of these steps runs on the
+ * main thread, which has the turns of its event loop while the worker lists.
+ * Wherever the listing runs, it gives its thread a turn between its steps: what
+ * else that thread has to do waits for the longest step, not for all of them.
+ * The load gates stay one step.
  */
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
@@ -12,8 +16,10 @@ import os from "os";
 import path from "path";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { setEventLoopYieldBudgetMsForTesting } from "../core/event_loop_yield";
+import { toList } from "../compile/saves/version_to_list";
 import { Environment } from "../environment/environment";
 import { Package } from "./package";
+import type { ListingJob } from "./version_listing";
 
 type Method = (...args: unknown[]) => unknown;
 
@@ -47,8 +53,21 @@ describe("a load's steps after its compile", () => {
       await fs.rm(root, { recursive: true, force: true }).catch(() => {});
    });
 
-   /** The steps of one load in order, with "turn" wherever the event loop had one. */
-   async function stepsOfALoad(): Promise<string[]> {
+   /** The job a load gives a worker to list the package with. */
+   async function listingJobOfALoad(): Promise<ListingJob> {
+      const asked = spyOn(Package, "listOnWorker");
+      try {
+         await env.addPackage("pkg");
+         expect(asked).toHaveBeenCalledTimes(1);
+         return asked.mock.calls[0]![0];
+      } finally {
+         asked.mockRestore();
+      }
+   }
+
+   /** The steps of one listing, run on this thread, in order, with "turn" wherever the event loop had one. */
+   async function stepsOfAListing(): Promise<string[]> {
+      const job = await listingJobOfALoad();
       const events: string[] = [];
       const add = (event: string) => {
          if (events.at(-1) !== event) events.push(event);
@@ -80,7 +99,7 @@ describe("a load's steps after its compile", () => {
          }
       })();
       try {
-         await env.addPackage("pkg");
+         await Package.listVersion(toList(job));
       } finally {
          loading = false;
          await turns;
@@ -105,9 +124,47 @@ describe("a load's steps after its compile", () => {
       );
    }
 
+   it("run on a load worker, never on this thread, which has its turns meanwhile", async () => {
+      const methods = Package.prototype as unknown as Record<string, Method>;
+      const here = STEPS.map(([, first]) => spyOn(methods, first));
+      const listOnWorker = Package.listOnWorker;
+      let listing = false;
+      let turnsWhileListing = 0;
+      const asked = spyOn(Package, "listOnWorker").mockImplementation(
+         async (...args) => {
+            listing = true;
+            try {
+               return await listOnWorker.apply(Package, args);
+            } finally {
+               listing = false;
+            }
+         },
+      );
+      let loading = true;
+      const turns = (async () => {
+         while (loading) {
+            await new Promise((resolve) => setImmediate(resolve));
+            if (listing) turnsWhileListing += 1;
+         }
+      })();
+      try {
+         const pkg = await env.addPackage("pkg");
+         // The worker's listing is the package's: its source is listed.
+         expect(JSON.stringify(pkg?.getEntities())).toContain("orders");
+         expect(asked).toHaveBeenCalledTimes(1);
+         expect(here.map((step) => step.mock.calls.length)).toEqual([0, 0, 0]);
+         expect(turnsWhileListing).toBeGreaterThan(0);
+      } finally {
+         loading = false;
+         await turns;
+         asked.mockRestore();
+         for (const step of here) step.mockRestore();
+      }
+   });
+
    it("each start with a turn once one is due", async () => {
       budget = setEventLoopYieldBudgetMsForTesting(0);
-      expect(turnBefore(await stepsOfALoad())).toEqual({
+      expect(turnBefore(await stepsOfAListing())).toEqual({
          entities: true,
          gates: true,
       });
@@ -115,7 +172,7 @@ describe("a load's steps after its compile", () => {
 
    it("run on without one while none is due", async () => {
       budget = setEventLoopYieldBudgetMsForTesting(Infinity);
-      const before = turnBefore(await stepsOfALoad());
+      const before = turnBefore(await stepsOfAListing());
       expect(before).toEqual({ entities: false, gates: false });
    });
 });

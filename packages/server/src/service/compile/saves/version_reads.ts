@@ -14,8 +14,8 @@ import {
 import { targetSchemaOfJob } from "../../extracts/extract_binding";
 import { savedTargetPath } from "../../core/saved_target";
 import { extractTargetTableOf } from "../../extracts/extract_scan";
-import type { VersionContract } from "../../inputs/contract";
-import { heldByContract } from "../../inputs/contract_config";
+import { dialectsOf, type VersionContract } from "../../inputs/contract";
+import { asNamed, heldByContract } from "../../inputs/contract_config";
 import { upstreamTableKey } from "../../materialization/domain/upstream_schemas";
 import type {
    GivenConnection,
@@ -41,8 +41,8 @@ export class ContractLacksInputError extends Error {
 /**
  * Why `lacking` is not found, where a BigQuery connection is the cause: its
  * configuration names no project (no `defaultProjectId`, no key, no
- * `billingProjectId`), so no one can say under which project the contract
- * holds a table written as a dataset and a table. Undefined: another cause.
+ * `billingProjectId`), and the contract does not hold the table, written as a
+ * dataset and a table, under one project alone. Undefined: another cause.
  * The names are told as JSON strings, not as Malloy.
  */
 function projectUnsaid(
@@ -61,7 +61,7 @@ function projectUnsaid(
          : [];
    });
    if (tables.length === 0) return undefined;
-   return `The version's contract holds ${tables.join(", ")} under a BigQuery project, and the connection's configuration names none (no defaultProjectId, no service account key, no billingProjectId), so the table cannot be found there. Set defaultProjectId on the connection, or write the table as project.dataset.table.`;
+   return `The version's contract does not hold ${tables.join(", ")} under one BigQuery project alone, and the connection's configuration names none (no defaultProjectId, no service account key, no billingProjectId). Set defaultProjectId on the connection, or write the table as project.dataset.table.`;
 }
 
 /** What a job is given at once, and how it reads the rest. */
@@ -87,7 +87,7 @@ type AskedSchema = Exclude<MissingInput, { kind: "connection" }>;
  * No table is read: `read` throws a {@link ContractLacksInputError} for what
  * the contract lacks. A connection that only the contract names is added to
  * `connections`, so that what it held is still compiled.
- * `dialectOf`: the dialect of a connection on which the contract holds nothing;
+ * `dialectOf`: the dialect of a connection of which the contract says none;
  * undefined when it is not known.
  */
 export function readsOfContract(
@@ -95,14 +95,17 @@ export function readsOfContract(
    connections: Connections,
    dialectOf: (name: string) => Promise<string | undefined>,
    /** The contract is known to lack some: what reads those is refused, and the rest compiles. */
-   { isPart = false }: { isPart?: boolean } = {},
+   {
+      isPart = false,
+      readAt,
+   }: {
+      isPart?: boolean;
+      /** Where the version was compiled to read its names, where that is known. */
+      readAt?: Parameters<typeof heldByContract>[1];
+   } = {},
 ): VersionReads {
-   const dialects = new Map<string, string>();
-   for (const { connectionName, schema } of contract.inputs) {
-      const { dialect } = (schema ?? {}) as { dialect?: unknown };
-      if (typeof dialect === "string") dialects.set(connectionName, dialect);
-   }
-   const heldFor = heldByContract(contract);
+   const dialects = dialectsOf(contract);
+   const heldFor = heldByContract(contract, readAt);
    const typesOf = (connectionName: string, schema: object) => {
       const { tablePath: table } = schema as TableSourceDef;
       const types =
@@ -127,7 +130,7 @@ export function readsOfContract(
          input.kind === "table"
             ? held.table(input.name)
             : await held.sql(input.sql);
-      if (!found) return undefined;
+      if (!found || "unfinished" in found) return undefined;
       if ("refused" in found) {
          return { ...input, schema: null, refused: found.refused };
       }
@@ -223,7 +226,3 @@ const given = (name: string, dialect: string | undefined): GivenConnection => ({
    name,
    ...(dialect !== undefined && { dialect }),
 });
-
-/** For a connection that is not looked up: only its name and dialect are asked of it. */
-const asNamed = (name: string, dialectName: string) =>
-   ({ name, dialectName }) as InfoConnection;

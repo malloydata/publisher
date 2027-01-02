@@ -177,6 +177,23 @@ export interface SourceCard {
 }
 
 /**
+ * The join as this caller may see it. The cached context names every listed
+ * target; one the request drops (the caller's `#(authorize)` lock hides it)
+ * is named nowhere else in the answer, so not here either.
+ */
+function withVisibleTarget(
+   join: SourceContextJoin,
+   droppedSources: ReadonlySet<string>,
+): SourceContextJoin {
+   const { target_source, target_model_path, ...rest } = join;
+   return target_source !== undefined &&
+      target_model_path !== undefined &&
+      droppedSources.has(sourceContextKey(target_model_path, target_source))
+      ? rest
+      : join;
+}
+
+/**
  * Group a ranked entity list into the source-centric response shape.
  *
  * Sources and entities keep their first-appearance (rank) order rather than
@@ -192,7 +209,7 @@ export function toSourceResults(
    searchTexts: Map<number, string> = new Map(),
    /** Serialize each entity's Malloy expression; off unless asked for. */
    includeCode = false,
-   /** Deny-all sources collectEntities already dropped; refuse to mint a bare card for one. */
+   /** Sources hidden from this caller, deny-all ones included: no card is minted for one, and no join names one. */
    droppedSources: Set<string> = new Set(),
    /** Stored LLM source summaries, when the package has any. */
    summaries?: SummaryView,
@@ -237,7 +254,9 @@ export function toSourceResults(
                ...(ctx?.accessFilter ? { accessFilter: ctx.accessFilter } : {}),
                ...(ctx?.authorize ? { authorize: ctx.authorize } : {}),
                ...(ctx?.filters ? { filter_params: ctx.filters } : {}),
-               joins: ctx?.joins ?? [],
+               joins: (ctx?.joins ?? []).map((join) =>
+                  withVisibleTarget(join, droppedSources),
+               ),
             },
          };
          bySource.set(key, entry);

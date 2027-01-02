@@ -22,19 +22,15 @@ import {
 import { pollFor, TERMINAL_STATUSES } from "./polling";
 
 /**
- * A database `#(materialize)` source with its own row filter over a column its
- * own query stage computes (`tenant is concat(category, '-x')`, filtered by
- * `tenant in $GROUPS`), through a real server on a real Postgres: the shape
- * 0.15.0 answered live, with nothing in the path report, while 0.14.0 served
- * it from its table. The stage ran in the build, in the source's own
- * warehouse as live runs it, so the read compares only the stored `tenant`
- * column, by equality: served under the database's (deterministic) default
- * collation, equal to live for every caller.
+ * A database `#(materialize)` source with its own row filter over a column that
+ * its query stage groups by unchanged (`tenant in $GROUPS`), through a real
+ * server on a real Postgres: served from its table, equal to live for every
+ * caller, also where the column has a case-insensitive collation (ICU,
+ * nondeterministic), which the stored column keeps.
  *
- * The controls answer live, and say why: the same shape over a column whose
- * collation is case-insensitive (an ICU nondeterministic collation, which
- * the stored column keeps), and a stage computed when the table is read (a
- * query-shaped source over a stored one), over that column.
+ * Where a stage computes the column (`tenant is concat(category, '-x')`), in
+ * the build or when the table is read, the gate is answered live
+ * (docs/materialization.md, "An access rule compares unchanged columns").
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a server the test may create
  * and drop a database on, e.g. `postgresql://postgres:pw@127.0.0.1:5432/postgres`.
@@ -52,13 +48,13 @@ given:
 source: raw_orders is pg.table('public.orders')
 source: raw_ci is pg.table('public.orders_ci')
 
-// The regression: an own row filter over a column the stage computes.
+// An own row filter over a column of the table, grouped by.
 #(access_filter) tenant in $GROUPS
 #(materialize)
 source: gated_orders is raw_orders -> {
   group_by:
     category
-    tenant is concat(category, '-x')
+    tenant
   aggregate: total_orders is count()
 }
 
@@ -67,7 +63,7 @@ source: gated_orders is raw_orders -> {
 source: live_orders is raw_orders -> {
   group_by:
     category
-    tenant is concat(category, '-x')
+    tenant
   aggregate: total_orders is count()
 }
 
@@ -77,7 +73,7 @@ source: live_orders is raw_orders -> {
 source: gated_ci is raw_ci -> {
   group_by:
     category
-    tenant is concat(category, '-x')
+    tenant
   aggregate: total_orders is count()
 }
 
@@ -85,7 +81,15 @@ source: gated_ci is raw_ci -> {
 source: live_ci is raw_ci -> {
   group_by:
     category
-    tenant is concat(category, '-x')
+    tenant
+  aggregate: total_orders is count()
+}
+
+// The same shape where the stage computes the column.
+#(access_filter) tenant in $GROUPS
+#(materialize)
+source: gated_computed is raw_orders -> {
+  group_by: tenant is concat(category, '-x')
   aggregate: total_orders is count()
 }
 
@@ -162,13 +166,13 @@ describe.skipIf(!url)(
          const rows =
             "(1,'electronics'),(2,'books'),(3,'books'),(4,'Books'),(5,'toys')";
          await wh.runSQL(
-            `CREATE TABLE orders AS SELECT * FROM (VALUES ${rows}) AS t(id, category)`,
+            `CREATE TABLE orders AS SELECT *, category || '-x' AS tenant FROM (VALUES ${rows}) AS t(id, category)`,
          );
          await wh.runSQL(
             "CREATE COLLATION ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)",
          );
          await wh.runSQL(
-            `CREATE TABLE orders_ci AS SELECT id, category COLLATE ci AS category FROM (VALUES ${rows}) AS t(id, category)`,
+            `CREATE TABLE orders_ci AS SELECT id, category COLLATE ci AS category, (category || '-x') COLLATE ci AS tenant FROM (VALUES ${rows}) AS t(id, category)`,
          );
          await wh.close();
          const pkg = tempDir("gps-pa-");
@@ -292,6 +296,21 @@ describe.skipIf(!url)(
             );
             expect(got.rows, JSON.stringify(groups)).toEqual(live.rows);
             expect(got.path.servedBy.kind).toBe("materialized");
+         }
+      });
+
+      it("answers live for a column that the stored stage computes", async () => {
+         for (const groups of CALLERS) {
+            const got = await query(
+               sel("gated_computed", "tenant, total_orders"),
+               groups,
+            );
+            const live = await query(
+               sel("live_orders", "tenant, total_orders"),
+               groups,
+            );
+            expect(got.rows, JSON.stringify(groups)).toEqual(live.rows);
+            expect(got.path.servedBy.kind).toBe("live");
          }
       });
 

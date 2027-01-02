@@ -18,6 +18,7 @@
  */
 
 import type { components } from "../../../api";
+import type { ComparedColumn } from "./real_tables";
 import type { BuildInstruction, ManifestEntry } from "./types";
 import type { TableKind } from "./vocabulary";
 import type { MarkRule } from "./watermark";
@@ -114,6 +115,11 @@ export interface PlannedExtract {
    /** The extract query's SQL, in the origin's dialect. */
    sql: string;
    columns: ExtractColumn[];
+   /**
+    * Of each output column that its query carries unchanged (`reads/access_terms.ts`),
+    * the columns that it is. Absent when its query could not be read. Never on the wire.
+    */
+   carries?: Record<string, ComparedColumn[]>;
    /**
     * The targets of the package's own extracts it reads (a chained extract,
     * built from their copies), lower case. Empty for one read from an origin.
@@ -228,6 +234,13 @@ export interface PlannedExtract {
     */
    packageFiles?: string[];
    /**
+    * The identity of each connection its query reads, as its address hashes
+    * it (extracts/extract_connection_identity.ts, never a credential), or
+    * null for one that has none: its build checks that each still leads
+    * there (`ExtractBuildContext.originChanged`). Never on the wire.
+    */
+   readsFrom?: Readonly<Record<string, string | null>>;
+   /**
     * A `freshness.max=` with no `freshness.window=` of its own, which the
     * package default window bounds. Never on the wire.
     */
@@ -284,6 +297,12 @@ export interface StoredUpstreamPlan {
  */
 export function namesExtractAddress(table: string): boolean {
    return /__x(?:[0-9a-f]{16}|refused)"?$/i.test(table);
+}
+
+/** The address that `table`, a path as {@link namesExtractAddress} takes it, names. */
+export function extractAddressIn(table: string): string | undefined {
+   if (!namesExtractAddress(table)) return undefined;
+   return /[^."]+(?="?$)/.exec(table)?.[0].toLowerCase();
 }
 
 /**

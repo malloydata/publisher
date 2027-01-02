@@ -1,0 +1,6 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+[test]
+# A model provider's key in the shell reaches no server that a spec starts.
+preload = ["../server/src/test_helpers/no_ambient_providers.ts"]

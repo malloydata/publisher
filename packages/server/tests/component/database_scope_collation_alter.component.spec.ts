@@ -417,7 +417,7 @@ describe.skipIf(!POSTGRES_URL)(
    () => {
       const MORE = `##! experimental { persistence composite_sources givens access_modifiers }
 given: G :: string
-source: raw is warehouse.sql("""SELECT * FROM (VALUES ${ROWS}) AS t(id, category)""")
+source: raw is warehouse.table('public.raw_rows')
 source: raw_ci is warehouse.sql("""
   SELECT id, category COLLATE dbs_ci AS category FROM (VALUES ${ROWS}) AS t(id, category)
 """)
@@ -453,7 +453,10 @@ source: comp_x is compose(cm_a, cm_b) extend { where: category = 'books' }
             env: {},
          }).restore;
          await freshLoadPool();
-         const w = await postgresWarehouse([CI]);
+         const w = await postgresWarehouse([
+            CI,
+            `CREATE TABLE raw_rows AS SELECT * FROM (VALUES ${ROWS}) AS t(id, category)`,
+         ]);
          drop = w.drop;
          f = await fixture(w.config, MORE);
          for (const [name, q] of GATED) {

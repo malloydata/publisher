@@ -157,6 +157,27 @@ describe("the gauges of the server root's disk", () => {
       expect(await setAside()).toBe(0);
    });
 
+   it("counts the store set aside in the store's directory when that is not the root", async () => {
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), "store-dir-"));
+      try {
+         fs.mkdirSync(
+            path.join(directory, UNUSABLE_DIR, "2026-12-21T10-00-00-000Z"),
+            {
+               recursive: true,
+            },
+         );
+         // One in the root, which this server does not use.
+         fs.mkdirSync(path.join(root, UNUSABLE_DIR, "a"), { recursive: true });
+         fs.mkdirSync(path.join(root, UNUSABLE_DIR, "b"));
+         const sampler = new RootDiskSampler(root, undefined, directory);
+         samplers.push(sampler);
+         await sampler.sample();
+         expect(await setAside()).toBe(1);
+      } finally {
+         fs.rmSync(directory, { recursive: true, force: true });
+      }
+   });
+
    it("reads NaN on both gauges while the root is missing, creates nothing, and recovers when it appears", async () => {
       const missing = path.join(root, "not-yet");
       const sampler = make(missing);

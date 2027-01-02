@@ -35,10 +35,13 @@ import {
    ExtractPlanWaits,
    NotAskedYetError,
 } from "../../../src/service/extracts/extract_plan_waits";
+import * as extractName from "../../../src/service/address/extract_name";
+import { ExtractBinder } from "../../../src/service/extracts/extract_binding";
 import { Package } from "../../../src/service/package/package";
 import type { StartingEnvironment } from "../../../src/service/environment/environment";
 import { bindAtStart } from "../../../src/service/start/bind_at_start";
 import { HeldVersions } from "../../../src/service/start/held_versions";
+import { startVersions } from "../../../src/service/start/start_versions";
 import type {
    VersionBindingStore,
    VersionContractStore,
@@ -93,6 +96,9 @@ describe.skipIf(!URL)("a held version with an extract", () => {
    let x: ExtractEnvironment;
    let pool: PackageLoadPool;
    let held: HeldVersions;
+   let checks: ReturnType<
+      ConstructorParameters<typeof HeldVersions>[0]["checks"]
+   >;
    let directory: string;
    let told: Partial<StartingEnvironment> = {};
    /** What a bind waits for before it begins. */
@@ -127,7 +133,7 @@ describe.skipIf(!URL)("a held version with an extract", () => {
          bindings: repository as VersionBindingStore,
       });
       pool = new PackageLoadPool(1);
-      const { held: checks } = await checksOver(environment)();
+      ({ held: checks } = await checksOver(environment)());
       held = new HeldVersions({
          models: modelsIn(directory),
          directory,
@@ -190,11 +196,14 @@ describe.skipIf(!URL)("a held version with an extract", () => {
          },
       );
    };
-   const now = async (name = KEY[0] as string): Promise<Package> =>
-      (await x.environment.getVersionService()!.getLoaded(name, KEY[1]))!
+   const now = async (
+      name = KEY[0] as string,
+      version: string = KEY[1],
+   ): Promise<Package> =>
+      (await x.environment.getVersionService()!.getLoaded(name, version))!
          .loaded;
-   const ask = async (query: string, name?: string) =>
-      withModel(await now(name), "m.malloy", (model) =>
+   const ask = async (query: string, name?: string, version?: string) =>
+      withModel(await now(name, version), "m.malloy", (model) =>
          answerTo(model!, query),
       );
    /** The manifest entry that `name` reads the copy of the extract into `target` by. */
@@ -208,7 +217,13 @@ describe.skipIf(!URL)("a held version with an extract", () => {
          .find((each) => each.extract?.target === target)!;
    };
    /** Of each table that a run of everything made or failed: `built`, its code or `failed`. */
-   const build = async (name = KEY[0] as string, ...sourceNames: string[]) => {
+   const build = (name = KEY[0] as string, ...sourceNames: string[]) =>
+      buildOf(KEY[1], name, ...sourceNames);
+   const buildOf = async (
+      version: string,
+      name: string,
+      ...sourceNames: string[]
+   ) => {
       const { manifest } = await runToSettled(
          x.service,
          x.repository,
@@ -216,7 +231,7 @@ describe.skipIf(!URL)("a held version with an extract", () => {
          name,
          120_000,
          {
-            versionId: VersionRef.parse(KEY[1]),
+            versionId: VersionRef.parse(version),
             forceRefresh: true,
             ...(sourceNames.length > 0 && { sourceNames }),
          },
@@ -231,6 +246,40 @@ describe.skipIf(!URL)("a held version with an extract", () => {
             failure.code ?? "failed",
          ]),
       ]);
+   };
+
+   /** The version of `name`, as a start of the server finds it. */
+   const startAgain = async (name: string, version: string = KEY[1]) => {
+      held.release({
+         environmentName: "e1",
+         packageName: name,
+         versionId: version,
+      });
+      unloadVersion(x.environment, name, version);
+      const own = x.environment.atStart();
+      const { started } = await startVersions({
+         hold: checks.hold,
+         environments: [
+            {
+               ...own,
+               ...told,
+               versions: async () =>
+                  (await own.versions()).filter(
+                     ({ packageName, versionId }) =>
+                        packageName === name && versionId === version,
+                  ),
+            },
+         ],
+         inStore: undefined,
+         directory,
+         maker: new VersionMaker(pool),
+         workers: 1,
+         bind: bindAtStart,
+         progress: () => {},
+      });
+      expect(started).toMatchObject([{ state: "loaded" }]);
+      held.hold(started[0]);
+      return started[0];
    };
 
    it("answers from the copy that its run made, and keeps it once the origin changed", async () => {
@@ -292,6 +341,57 @@ describe.skipIf(!URL)("a held version with an extract", () => {
          expect.objectContaining({ servedFrom: null }),
       );
    }, 300_000);
+
+   it.each([
+      [
+         "view",
+         `#(extract) into="credible.over_view"
+source: copied is pg.table('public.over_view') -> { group_by: region; aggregate: n is count() }
+source: viewed is copied extend {
+   #(materialize) name="public.over_view_stored"
+   view: by_region is { group_by: region; aggregate: total is n.sum() }
+}`,
+         "run: viewed -> by_region",
+      ],
+      [
+         "query",
+         `source: orders is pg.table('public.over_query') extend {
+   #(extract) into="credible.over_query"
+   view: by_region is { group_by: region; aggregate: n is count() }
+}
+#(materialize) name="public.over_query_stored"
+query: stored is orders -> by_region`,
+         "run: stored",
+      ],
+   ])(
+      "is published with a stored %s over its extract, which is refused alone and answered from the copy",
+      async (kind, model, query) => {
+         const name = `over_${kind}`;
+         await x.origin(
+            `CREATE TABLE public.${name} (id bigint, region text)`,
+            `INSERT INTO public.${name} VALUES (1, 'north'), (2, 'north')`,
+         );
+         const refused = (pkg: Package) =>
+            (pkg.getPackageMetadata().warnings ?? []).flatMap(
+               ({ reason }) => reason ?? [],
+            );
+         const folder = folderWith(model, KEY[1], name);
+         const said = await x.environment.dryRunInstall(
+            name,
+            (staging) => fs.promises.cp(folder, staging, { recursive: true }),
+            { publish: { accepted: false }, describe: refused },
+         );
+         expect(said).toEqual(["extract_reader_stored"]);
+         await publish(model, KEY[1], name);
+         expect(refused(await now(name))).toEqual(["extract_reader_stored"]);
+         expect(Object.values(await build(name))).toEqual(["built"]);
+         expect(await ask(query, name)).toMatchObject({
+            rows: [expect.stringContaining("2")],
+            servedFrom: "extract",
+         });
+      },
+      300_000,
+   );
 
    it("makes no copy of an origin column that has another type, and keeps the one it has", async () => {
       const STAMPS = "stamps";
@@ -849,6 +949,166 @@ source: kept is pg.table('public.others') -> { aggregate: n is count() }`,
       expect(await entryOf("credible.away_copy", AWAY)).toBeUndefined();
    }, 300_000);
 
+   it("answers the same rows from its copy after a start that has no compiled models and no origin", async () => {
+      const LOST = "lost";
+      await publish(
+         `source: own is pg.table('public.own') extend {
+   # label="The number"
+   dimension: num is id
+}
+#(extract) into="credible.lost_copy"
+query: copied is own -> { select: num, amount; order_by: num desc }
+source: reader is credible.table('lost_copy') extend { measure: revenue is amount.sum() }`,
+         KEY[1],
+         LOST,
+      );
+      expect(await build(LOST)).toEqual({ copied: "built" });
+      const answers = async () => [
+         await ask(BY_READER, LOST),
+         await ask("run: copied + { limit: 1 }", LOST),
+         await ask("run: copied -> { select: *; limit: 1 }", LOST),
+      ];
+      // The origin has it last.
+      const last = { rows: [expect.stringContaining("20")], ...FROM_COPY };
+      const before = await answers();
+      expect(before).toMatchObject([
+         { rows: [expect.stringContaining("30")], ...FROM_COPY },
+         last,
+         last,
+      ]);
+
+      const own = x.environment.atStart();
+      told = {
+         malloyConfig: () => {
+            const config = own.malloyConfig();
+            const lookupConnection = async (name: string) => {
+               if (name !== "pg") {
+                  return config.connections.lookupConnection(name);
+               }
+               throw new Error("pg does not answer");
+            };
+            return new Proxy(config, {
+               get: (target, field) => {
+                  if (field === "connections") return { lookupConnection };
+                  const value = Reflect.get(target, field) as unknown;
+                  return typeof value === "function"
+                     ? value.bind(target)
+                     : value;
+               },
+            });
+         },
+      };
+      dropSaves();
+      try {
+         expect(await startAgain(LOST)).toMatchObject({ isCompiled: true });
+         expect(await answers()).toEqual(before);
+      } finally {
+         told = {};
+      }
+   }, 300_000);
+
+   it("binds extracts that were built, and starts with them again, without comparing one on the main thread", async () => {
+      const MANY = "many";
+      const compared = spyOn(
+         ExtractBinder.prototype as unknown as {
+            liveMismatch(): Promise<unknown>;
+         },
+         "liveMismatch",
+      );
+      try {
+         await publish(
+            `#(extract) into="credible.many_first"
+query: copied is pg.table('public.own') -> { select: id, amount }
+#(extract) into="credible.many_chained"
+query: chained is credible.table('many_first') -> { select: amount }
+source: reads_first is copied extend { measure: revenue is amount.sum() }
+source: reads_chained is credible.table('many_chained') extend { measure: top is amount.max() }
+#(materialize)
+source: kept is pg.table('public.own') -> { group_by: id; aggregate: n is count() }`,
+            KEY[1],
+            MANY,
+         );
+         expect(await build(MANY)).toEqual({
+            copied: "built",
+            chained: "built",
+            kept: "built",
+         });
+         const answers = async () => [
+            await ask("run: reads_first -> { aggregate: revenue }", MANY),
+            await ask("run: reads_chained -> { aggregate: top }", MANY),
+            await ask("run: kept -> { select: *; order_by: id }", MANY),
+         ];
+         const before = await answers();
+         expect(before).toMatchObject([
+            { rows: [expect.stringContaining("30")], ...FROM_COPY },
+            { rows: [expect.stringContaining("20")], ...FROM_COPY },
+            {
+               rows: [expect.anything(), expect.anything()],
+               servedFrom: "database",
+            },
+         ]);
+         await held.rebind({
+            environmentName: "e1",
+            packageName: MANY,
+            versionId: KEY[1],
+         });
+         expect(await answers()).toEqual(before);
+         // With its compiled models, and with none.
+         await startAgain(MANY);
+         expect(await answers()).toEqual(before);
+         dropSaves();
+         expect(await startAgain(MANY)).toMatchObject({ isCompiled: true });
+         expect(await answers()).toEqual(before);
+         expect(compared).not.toHaveBeenCalled();
+      } finally {
+         compared.mockRestore();
+      }
+   }, 300_000);
+
+   it.each([2, 3, 10])(
+      "builds copies of an extract %i deep in one run, and starts with them",
+      async (depth) => {
+         const name = `deep${depth}`;
+         const at = (i: number) => `${name}_${i}`;
+         const copies = Array.from(
+            { length: depth },
+            (_, i) => `#(extract) into="credible.${at(i + 1)}"
+query: c${i + 1} is credible.table('${at(i)}') -> { select: * }`,
+         );
+         await publish(
+            `source: last is credible.table('${at(depth)}') extend { measure: revenue is amount.sum() }
+${copies.reverse().join("\n")}
+#(extract) into="credible.${at(0)}"
+query: c0 is pg.table('public.own') -> { select: id, amount }`,
+            KEY[1],
+            name,
+         );
+         let since = performance.now();
+         const tookLessThan = (ms: number) => {
+            expect(performance.now() - since).toBeLessThan(ms);
+            since = performance.now();
+         };
+         expect(await build(name)).toEqual(
+            Object.fromEntries(
+               Array.from({ length: depth + 1 }, (_, i) => [`c${i}`, "built"]),
+            ),
+         );
+         const answer = () => ask("run: last -> { aggregate: revenue }", name);
+         const expected = {
+            rows: [expect.stringContaining("30")],
+            ...FROM_COPY,
+         };
+         expect(await answer()).toMatchObject(expected);
+         // A build takes some seconds for each. A comparison that waits for itself
+         // takes its whole limit, which is longer than what is left here.
+         tookLessThan(30_000 + depth * 9_000);
+         await startAgain(name);
+         expect(await answer()).toMatchObject(expected);
+         tookLessThan(30_000);
+      },
+      300_000,
+   );
+
    it("answers from no copy once its origin's connection leads elsewhere, until it is bound again", async () => {
       const SOLO = "solo";
       await publish(
@@ -918,6 +1178,396 @@ source: reader is copied extend { measure: revenue is id.sum() }`,
       }
       await x.origin("DROP DATABASE held_elsewhere WITH (FORCE)");
    }, 300_000);
+
+   it("awaits a build of each extract that reads another one after a release that named those otherwise, and one run builds them in order", async () => {
+      const CHAINED = "chained";
+      await x.origin(
+         "CREATE TABLE public.chained (id bigint, amount numeric(12,2))",
+         "INSERT INTO public.chained VALUES (1, 10.00), (2, 20.00)",
+      );
+      const model = `#(extract) into="credible.base_copy"
+query: base is pg.table('public.chained') -> { select: id, amount }
+#(extract) into="credible.mid_copy"
+query: mid is base -> { select: id, amount }
+#(extract) into="credible.top_copy"
+query: top is mid -> { select: id, amount }
+source: reader is base extend { measure: revenue is amount.sum() }
+source: reader2 is mid extend { measure: revenue is amount.sum() }
+source: reader3 is top extend { measure: revenue is amount.sum() }
+
+#(materialize)
+source: kept is pg.table('public.chained') -> { group_by: id; aggregate: n is count() }`;
+      const readers = ["reader", "reader2", "reader3"];
+      const answers = () =>
+         Promise.all(
+            readers.map((reader) =>
+               ask(`run: ${reader} -> { aggregate: revenue }`, CHAINED),
+            ),
+         );
+      const addresses = async () =>
+         Object.fromEntries(
+            (await now(CHAINED))
+               .getExtractPlan()
+               .map((planned) => [planned.table, planned.address]),
+         );
+      const KEPT = "run: kept -> { select: *; order_by: id }";
+      const all = { base: "built", mid: "built", top: "built" };
+
+      // Every release before this one named an extract by nothing of those it reads.
+      const named = extractName.extractPhysicalName;
+      const earlier = spyOn(
+         extractName,
+         "extractPhysicalName",
+      ).mockImplementation((input) => named({ ...input, upstreams: [] }));
+      let before: Record<string, string>;
+      try {
+         await publish(model, KEY[1], CHAINED);
+         expect(await build(CHAINED)).toEqual({ ...all, kept: "built" });
+         const thirty = { rows: [expect.stringContaining("30")], ...FROM_COPY };
+         expect(await answers()).toMatchObject([thirty, thirty, thirty]);
+         before = await addresses();
+      } finally {
+         earlier.mockRestore();
+      }
+
+      await startAgain(CHAINED);
+      const after = await addresses();
+      expect(after.base_copy).toBe(before.base_copy);
+      expect(after.mid_copy).not.toBe(before.mid_copy);
+      expect(after.top_copy).not.toBe(before.top_copy);
+      const awaits = {
+         refused: {
+            name: "SourceRefusedError",
+            message: expect.stringContaining("EXTRACT_AWAITING_BUILD"),
+         },
+      };
+      expect(await answers()).toMatchObject([
+         { rows: [expect.stringContaining("30")], ...FROM_COPY },
+         awaits,
+         awaits,
+      ]);
+      expect(await ask(KEPT, CHAINED)).toMatchObject({
+         servedFrom: "database",
+      });
+      // Neither reads the origin: each is built from the copy under it.
+      expect(
+         (await now(CHAINED))
+            .getExtractPlan()
+            .map((planned) => [planned.table, planned.originConnection]),
+      ).toEqual([
+         ["base_copy", "pg"],
+         ["mid_copy", "credible"],
+         ["top_copy", "credible"],
+      ]);
+
+      // One run: the last has the row that only a build of the first, then of
+      // the one over it, brings it. It makes what any run of the package makes.
+      await x.origin("INSERT INTO public.chained VALUES (3, 30.00)");
+      const upgrade = await build(CHAINED);
+      const sixty = { rows: [expect.stringContaining("60")], ...FROM_COPY };
+      expect(await answers()).toMatchObject([sixty, sixty, sixty]);
+      expect(await addresses()).toEqual(after);
+      expect(await build(CHAINED)).toEqual(upgrade);
+      expect(upgrade).toEqual({ ...all, kept: "built" });
+
+      // Back on the earlier release, which names them as before: what this one
+      // built for a chained extract is not its table, so that awaits a build there.
+      const back = spyOn(extractName, "extractPhysicalName").mockImplementation(
+         (input) => named({ ...input, upstreams: [] }),
+      );
+      try {
+         await startAgain(CHAINED);
+         expect(await addresses()).toEqual(before);
+         expect(await answers()).toMatchObject([sixty, awaits, awaits]);
+         expect(await ask(KEPT, CHAINED)).toMatchObject({
+            servedFrom: "database",
+         });
+      } finally {
+         back.mockRestore();
+      }
+      // And on this one again: its run still stands.
+      await startAgain(CHAINED);
+      expect(await answers()).toMatchObject([sixty, sixty, sixty]);
+   }, 300_000);
+
+   it("awaits that build in each version that is served, also where the latest has built the same extract", async () => {
+      const TWO = "chained_twice";
+      await x.origin(
+         "CREATE TABLE public.chained_twice (id bigint, amount numeric(12,2))",
+         "INSERT INTO public.chained_twice VALUES (1, 10.00), (2, 20.00)",
+      );
+      const model = (where: string) => `#(extract) into="credible.under_copy"
+query: under is pg.table('public.chained_twice') -> { select: id, amount }
+#(extract) into="credible.over_copy"
+query: over is under -> { select: id, amount${where} }
+#(extract) into="credible.same_copy"
+query: same is under -> { select: id, amount }
+source: reader is over extend { measure: revenue is amount.sum() }
+source: reader_same is same extend { measure: revenue is amount.sum() }`;
+      const OLDER = KEY[1];
+      const NEWER = "1.1.0";
+      /** Of the version's own chained extract, and of the one that both versions have. */
+      const answers = async (version: string) => [
+         await ask("run: reader -> { aggregate: revenue }", TWO, version),
+         await ask("run: reader_same -> { aggregate: revenue }", TWO, version),
+      ];
+      const awaits = {
+         refused: {
+            name: "SourceRefusedError",
+            message: expect.stringContaining("EXTRACT_AWAITING_BUILD"),
+         },
+      };
+      const thirty = { rows: [expect.stringContaining("30")], ...FROM_COPY };
+      const twenty = { rows: [expect.stringContaining("20")], ...FROM_COPY };
+      const all = { under: "built", over: "built", same: "built" };
+
+      const named = extractName.extractPhysicalName;
+      const earlier = spyOn(
+         extractName,
+         "extractPhysicalName",
+      ).mockImplementation((input) => named({ ...input, upstreams: [] }));
+      try {
+         // Each is built while it is the latest: a run builds the latest alone.
+         await publish(model(""), OLDER, TWO);
+         expect(await buildOf(OLDER, TWO)).toEqual(all);
+         await publish(model("; where: id > 1"), NEWER, TWO);
+         expect(await buildOf(NEWER, TWO)).toEqual(all);
+         expect(await answers(OLDER)).toMatchObject([thirty, thirty]);
+         expect(await answers(NEWER)).toMatchObject([twenty, thirty]);
+      } finally {
+         earlier.mockRestore();
+      }
+
+      await startAgain(TWO, OLDER);
+      await startAgain(TWO, NEWER);
+      expect(await answers(OLDER)).toMatchObject([awaits, awaits]);
+      expect(await answers(NEWER)).toMatchObject([awaits, awaits]);
+
+      // A run of the latest binds what it built to the latest alone.
+      expect(await buildOf(NEWER, TWO)).toEqual(all);
+      expect(await answers(NEWER)).toMatchObject([twenty, thirty]);
+      expect(await answers(OLDER)).toMatchObject([awaits, awaits]);
+
+      // The older one is built as any version that is not the latest: by
+      // instructions that name its tables, and a bind of what they made.
+      const planned = (await now(TWO, OLDER)).getExtractPlan();
+      const run = await runToSettled(
+         x.service,
+         x.repository,
+         "e1",
+         TWO,
+         120_000,
+         {
+            versionId: VersionRef.parse(OLDER),
+            buildInstructions: planned.map(({ address, destination }) => ({
+               sourceEntityId: address,
+               materializedTableId: `${address}-g9`,
+               physicalTableName: `${address}__g9`,
+               destination: destination!.name,
+               generation: 9,
+               extract: {},
+            })),
+         } as never,
+      );
+      expect([run.status, run.error ?? null]).toEqual([
+         "MANIFEST_FILE_READY",
+         null,
+      ]);
+      expect(
+         await held.rebind(
+            { environmentName: "e1", packageName: TWO, versionId: OLDER },
+            {
+               tables: {
+                  from: "runs",
+                  tables: {},
+                  extracts: run.manifest!.entries,
+               },
+            } as never,
+         ),
+      ).toBeUndefined();
+      expect(await answers(OLDER)).toMatchObject([thirty, thirty]);
+   }, 300_000);
+
+   it.each([
+      ["with no freshness", ""],
+      ["with a freshness window", ' freshness.window="1h"'],
+   ])(
+      "is built again by a host from the plan, and answers once the host binds it, after a release that named its chained extracts otherwise, %s",
+      async (_, freshness) => {
+         const HOSTED = freshness ? "hosted_fresh" : "hosted_plain";
+         const origin = `public.${HOSTED}`;
+         await x.origin(
+            `CREATE TABLE ${origin} (id bigint, amount numeric(12,2))`,
+            `INSERT INTO ${origin} VALUES (1, 10.00), (2, 20.00)`,
+         );
+         const model = `#(extract) into="credible.k0"${freshness}
+query: c0 is pg.table('${origin}') -> { select: id, amount }
+#(extract) into="credible.k1"${freshness}
+query: c1 is c0 -> { select: id, amount }
+#(extract) into="credible.k2"${freshness}
+query: c2 is c1 -> { select: id, amount }
+#(extract) into="credible.k3"${freshness}
+query: c3 is credible.table('k2') -> { select: id, amount }
+source: r0 is c0 extend { measure: revenue is amount.sum() }
+source: r1 is c1 extend { measure: revenue is amount.sum() }
+source: r2 is c2 extend { measure: revenue is amount.sum() }
+source: r3 is c3 extend { measure: revenue is amount.sum() }`;
+         const TABLES = ["k0", "k1", "k2", "k3"];
+         const answers = () =>
+            Promise.all(
+               TABLES.map((_, i) =>
+                  ask(`run: r${i} -> { aggregate: revenue }`, HOSTED),
+               ),
+            );
+         const plan = async () => {
+            const planned = (await now(HOSTED)).getExtractPlan();
+            return TABLES.map(
+               (table) => planned.find((each) => each.table === table)!,
+            );
+         };
+         type Entries = Record<string, ManifestEntry>;
+         /** A host's run: it names a generation of each address of the plan, in the plan's order. */
+         const hostRun = async (generation: number): Promise<Entries> => {
+            const run = await runToSettled(
+               x.service,
+               x.repository,
+               "e1",
+               HOSTED,
+               120_000,
+               {
+                  versionId: VersionRef.parse(KEY[1]),
+                  buildInstructions: (await plan()).map(
+                     ({ address, destination }) => ({
+                        sourceEntityId: address,
+                        materializedTableId: `${address}-g${generation}`,
+                        physicalTableName: `${address}__g${generation}`,
+                        destination: destination!.name,
+                        generation,
+                        extract: {},
+                     }),
+                  ),
+               } as never,
+            );
+            expect([
+               run.status,
+               run.error ?? null,
+               run.manifest?.failures ?? {},
+            ]).toEqual(["MANIFEST_FILE_READY", null, {}]);
+            return run.manifest!.entries as unknown as Entries;
+         };
+         /** The host binds the entries of its manifest. */
+         const bind = async (extracts: Entries) => {
+            const error = await held.rebind(
+               {
+                  environmentName: "e1",
+                  packageName: HOSTED,
+                  versionId: KEY[1],
+               },
+               { tables: { from: "runs", tables: {}, extracts } } as never,
+            );
+            expect(error).toBeUndefined();
+         };
+         const of = (rows: string) => ({
+            rows: [expect.stringContaining(rows)],
+            ...FROM_COPY,
+         });
+         const awaits = {
+            refused: {
+               name: "SourceRefusedError",
+               message: expect.stringContaining("EXTRACT_AWAITING_BUILD"),
+            },
+         };
+
+         // Every release before this one named an extract by nothing of those it reads.
+         const named = extractName.extractPhysicalName;
+         const earlier = spyOn(
+            extractName,
+            "extractPhysicalName",
+         ).mockImplementation((input) => named({ ...input, upstreams: [] }));
+         let before: string[];
+         let old: Entries;
+         try {
+            await publish(model, KEY[1], HOSTED);
+            before = (await plan()).map(({ address }) => address);
+            old = await hostRun(1);
+            await bind(old);
+            expect(await answers()).toMatchObject(TABLES.map(() => of("30")));
+         } finally {
+            earlier.mockRestore();
+         }
+
+         await startAgain(HOSTED);
+         await bind(old);
+         const planned = await plan();
+         const after = planned.map(({ address }) => address);
+         expect(after[0]).toBe(before[0]);
+         for (const i of [1, 2, 3]) expect(after[i]).not.toBe(before[i]);
+         // Each is planned over the new copy of the one before it.
+         expect(
+            planned.map(({ upstreamAddresses }) => upstreamAddresses),
+         ).toEqual([
+            {},
+            { "credible.k0": after[0] },
+            { "credible.k1": after[1] },
+            { "credible.k2": after[2] },
+         ]);
+         for (const i of [1, 2, 3]) {
+            expect(planned[i].sql).toContain(after[i - 1]);
+         }
+         expect(await answers()).toMatchObject([
+            of("30"),
+            awaits,
+            awaits,
+            awaits,
+         ]);
+
+         // One run from the new plan builds all four, each after the one it reads:
+         // the last has the row that only a build of each one under it brings it.
+         await x.origin(`INSERT INTO ${origin} VALUES (3, 30.00)`);
+         const built = await hostRun(2);
+         expect(Object.keys(built).sort()).toEqual([...after].sort());
+         expect(
+            after.map(
+               (address) =>
+                  (built[address].extract as { upstreams?: unknown }).upstreams,
+            ),
+         ).toEqual([
+            undefined,
+            [{ kind: "extract", target: "credible.k0", generation: 2 }],
+            [{ kind: "extract", target: "credible.k1", generation: 2 }],
+            [{ kind: "extract", target: "credible.k2", generation: 2 }],
+         ]);
+         // Not bound yet: the host has the entries, and a run of its own binds none.
+         expect((await answers()).slice(1)).toMatchObject([
+            awaits,
+            awaits,
+            awaits,
+         ]);
+         await bind(built);
+         expect(await answers()).toMatchObject(TABLES.map(() => of("60")));
+
+         // Back on the earlier release: its tables are still there, and the host
+         // binds its earlier manifest again.
+         const back = spyOn(
+            extractName,
+            "extractPhysicalName",
+         ).mockImplementation((input) => named({ ...input, upstreams: [] }));
+         try {
+            await startAgain(HOSTED);
+            await bind(built);
+            expect((await answers()).slice(1)).toMatchObject([
+               awaits,
+               awaits,
+               awaits,
+            ]);
+            await bind(old);
+            expect(await answers()).toMatchObject(TABLES.map(() => of("30")));
+         } finally {
+            back.mockRestore();
+         }
+      },
+      300_000,
+   );
 
    it.each(Object.entries(REFINED))(
       "is refused for %s, at a publish and when its lost file is made again",

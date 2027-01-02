@@ -13,13 +13,13 @@ import {
    type PackageScope,
    parsePackageMaterialization,
    queryBoundaryActive,
+   manifestProblemError,
    readPackageManifest,
    resolveExplores,
    resolvePackageQueryMetadata,
    resolvePackageScope,
 } from "../core/package_manifest";
 import { importedIn, mayDeclareExtract } from "../extracts/extract_scan";
-import { PackageManifestError } from "../../errors";
 
 interface VersionFolder {
    /** Its model files, notebooks included, by their paths in the package. */
@@ -49,7 +49,7 @@ export async function versionFolder(folder: string): Promise<VersionFolder> {
       // By code point: a locale's order varies by server.
       .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
    const read = await readPackageManifest(folder);
-   if (!("manifest" in read)) throw new PackageManifestError(read.message);
+   if (!("manifest" in read)) throw manifestProblemError(read);
    const {
       explores: declaredExplores,
       queryableSources,

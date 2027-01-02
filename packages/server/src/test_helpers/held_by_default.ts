@@ -6,6 +6,7 @@
  * started, has a holder of its own at its first load. The boot gives a server's its
  * holder. Loaded then, not here, so a spec's own module mocks come first,
  * but in no load's async context, which a module may keep from when it loads.
+ * A script loads this file too, so it imports nothing of bun:test.
  */
 
 import { AsyncLocalStorage } from "async_hooks";

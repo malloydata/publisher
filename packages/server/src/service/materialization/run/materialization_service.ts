@@ -32,13 +32,14 @@ import { isGeneration } from "../domain/generation";
 import { trackBackgroundWork } from "../../core/background_work";
 import { errorCodeOf } from "../../../error_code";
 import { BuildCancelledError } from "../domain/build_cancelled";
-import { leafKey } from "../domain/physical_table";
+import { leafKey, type TableRecord } from "../domain/physical_table";
 import { listsAnyTable } from "../domain/one_plan";
 import { resultOfBuildName } from "../domain/table_name";
 import {
    BadRequestError,
    BuildInstructionsInvalidError,
    BuildPlanUnavailableError,
+   ExtractOriginChangedError,
    ConnectionFailedError,
    ConnectionNotFoundError,
    databaseAccessFailure,
@@ -72,6 +73,7 @@ import {
 import { resolveEnvironmentId } from "./resolve_environment";
 import { refuseUnderSimulation, simulationActive } from "../../core/simulation";
 import {
+   TABLE_OWNERS_KEY,
    isVersionOwnedRun,
    ownedVersionOf,
    ServingReader,
@@ -87,6 +89,17 @@ import type {
    RunStore,
 } from "../host";
 import { planForRun, type RunPlan, runPlanGateText } from "./run_plan";
+import {
+   declaringFile,
+   keptForLeftOut,
+   NO_FILES,
+   nothingBuiltWithout,
+   type RunFiles,
+   type TableOwners,
+   tableOwnersIn,
+   tableOwnersOf,
+} from "./left_out";
+import { type OmittedInRun, omittedInRun } from "./omitted_in_run";
 import {
    type InputRefusals,
    inputRefusalsOf,
@@ -191,7 +204,12 @@ import { buildSource } from "./source_build";
 import { deriveHoldingCarried } from "./carried_hold";
 import type { SkipReason } from "./skip_unchanged_inputs";
 import { TableClaims } from "./table_claims";
-import { uncarryLostTables, uncarryUnownedTables } from "./table_ownership";
+import {
+   hasAuthorTableName,
+   uncarryLostTables,
+   uncarryUnownedTables,
+} from "./table_ownership";
+import { selfAssignTableName } from "./build_table_names";
 import { isRollupOrigin } from "../domain/table_plans";
 import { readRunHistory } from "./run_history";
 import { withSessionScope } from "../../sessions/scope";
@@ -524,6 +542,46 @@ function plannedTargetsOf(
    ];
 }
 
+/** The tables of the plan at a name that their author wrote, built by this run or not. */
+function authorNamedTables(compiled: RunPlan): TableRecord[] {
+   return Object.values(compiled.tables).flatMap(({ source }) =>
+      hasAuthorTableName(compiled, source)
+         ? [
+              {
+                 connectionName: source.connectionName,
+                 physicalTableName: selfAssignTableName(source),
+              },
+           ]
+         : [],
+   );
+}
+
+/** The metadata by which a later run knows which file declares each of `addresses`. */
+function ownersToRecord(
+   { owners, files, pkg }: RunTarget,
+   { keptForLeftOut = {}, keptOwners = {} }: RunInstructions,
+   addresses: readonly string[],
+): Record<string, TableOwners> {
+   const planned: TableOwners = {
+      ...tableOwnersOf(
+         (pkg.getExtractPlan?.() ?? []).map(({ sourceID, sourceEntityId }) => [
+            sourceID,
+            sourceEntityId,
+         ]),
+         files,
+      ),
+      ...owners,
+   };
+   const known = addresses.flatMap((address) => {
+      const owner =
+         address in keptForLeftOut ? keptOwners[address] : planned[address];
+      return owner ? [[address, owner] as const] : [];
+   });
+   return known.length > 0
+      ? { [TABLE_OWNERS_KEY]: Object.fromEntries(known) }
+      : {};
+}
+
 /** The query context every statement of a run carries. */
 /**
  * A build scope's session path naming its run, `<kind>/<run id>`, so the
@@ -595,6 +653,11 @@ interface RunState {
     * rebound from the store too.
     */
    latestMovedAtCommit?: boolean;
+   /**
+    * Set just before the run's commit is sent. From then on its record alone
+    * says whether it committed, so the run drops nothing itself.
+    */
+   commitSent?: boolean;
 }
 
 /** The package a run builds, loaded and compiled. */
@@ -615,6 +678,12 @@ interface RunTarget {
    planRefusals: Record<string, RefusedSource>;
    /** The sources the run's own plan plans, by sourceID. */
    plannedSourceIDs: ReadonlySet<string>;
+   /** The version's model files, and those of them that the run goes without. */
+   files: RunFiles;
+   /** The file that declares each table of the run's plan and each extract. */
+   owners: TableOwners;
+   /** What the run goes without, as its record says it. */
+   omitted: OmittedInRun;
 }
 
 /** A run's instructions, and what deriving them decided. */
@@ -646,6 +715,10 @@ interface RunInstructions {
     * claims a table, for those that a build keeps once it is stopped.
     */
    prior?: Record<string, ManifestEntry>;
+   /** Of `untouched`, the tables of the files that the run goes without. */
+   keptForLeftOut?: Record<string, ManifestEntry>;
+   /** By address, as recorded of `keptForLeftOut`. */
+   keptOwners?: TableOwners;
 }
 
 /** What the instructed build returned. */
@@ -1500,6 +1573,15 @@ export class MaterializationService {
                `The build plan of package ${packageName} could not be derived, so the build instructions cannot be checked against it. Reload the package to derive it again.`,
             );
          }
+         // One named before an edit led its connection to another database is
+         // refused here, and the rest are held to the plan made since.
+         const moved = new Set(await pkg.replanMovedExtracts?.());
+         const instructed = buildInstructions
+            .map((i) => i.sourceEntityId)
+            .filter((address) => moved.has(address));
+         if (instructed.length > 0) {
+            throw new ExtractOriginChangedError(instructed);
+         }
          // An extract's instructions are held to the extract contract (its
          // generation, table, destination, mode and the entries it starts
          // from); the rest to the build plan's.
@@ -1995,6 +2077,7 @@ export class MaterializationService {
                withFailedRunManifest(err as BuildRunFailedError, {
                   failures: relative.failures,
                   refusedSources: relative.refused,
+                  omitted: state.target?.omitted,
                });
                // A failed run commits no table, so it clears no failure.
                state.target?.pkg.noteRunOutcome?.([], relative.failures);
@@ -2107,8 +2190,9 @@ export class MaterializationService {
    /**
     * A run its package's delete or unload aborted gives back, before it
     * settles, the tables its builds may have written: once the package goes
-    * nothing serves them and nothing else would reclaim them. An auto-run
-    * only: a host's tables are its own. Never throws.
+    * nothing serves them. A run that has sent its commit leaves them to its
+    * record and a later reclaim. An auto-run only: a host's tables are its
+    * own. Never throws.
     */
    private async reclaimIfRetired(
       run: RunScope,
@@ -2118,6 +2202,7 @@ export class MaterializationService {
       const target = state.target;
       if (
          orchestrated ||
+         state.commitSent ||
          !signal.aborted ||
          !this.lifecycle.isRetiring(id) ||
          target === undefined ||
@@ -2215,10 +2300,13 @@ export class MaterializationService {
                signal,
             );
          });
-      const { runPlan: compiled, packagePlan } =
-         versionId !== undefined
-            ? await compilePlan()
-            : await environment.withPackageLock(packageName, compilePlan);
+      const {
+         runPlan: compiled,
+         packagePlan,
+         files = NO_FILES,
+      } = versionId !== undefined
+         ? await compilePlan()
+         : await environment.withPackageLock(packageName, compilePlan);
 
       // An invalid annotation fails the package's load, so a package that
       // reaches a run has none: one source's mistake never refuses the
@@ -2258,6 +2346,14 @@ export class MaterializationService {
          plannedSourceIDs: new Set(
             Object.keys(packagePlan.plan?.sources ?? {}),
          ),
+         files,
+         owners: tableOwnersOf(
+            Object.entries(packagePlan.plan?.sources ?? {}).map(
+               ([sourceID, { sourceEntityId }]) => [sourceID, sourceEntityId],
+            ),
+            files,
+         ),
+         omitted: omittedInRun(files.leftOut, packagePlan.plan),
       };
    }
 
@@ -2499,16 +2595,26 @@ export class MaterializationService {
       };
       const named = (opts.sourceNames?.length ?? 0) > 0;
       if (orchestrated) return derived;
-      const prior = await this.committer.mostRecentEntries(
-         target.environmentId,
-         packageName,
-         id,
-         target.reader,
-      );
+      const { entries: prior, metadata } =
+         await this.committer.mostRecentManifest(
+            target.environmentId,
+            packageName,
+            id,
+            target.reader,
+         );
+      const keptOwners = tableOwnersIn(metadata);
+      const kept = keptForLeftOut(prior, keptOwners, target.files, [
+         ...plannedTargetsOf(target, derived),
+         ...Object.values(derived.carried),
+         ...authorNamedTables(target.compiled),
+      ]);
       return {
          ...derived,
          prior,
+         keptForLeftOut: kept,
+         keptOwners,
          untouched: {
+            ...kept,
             ...(named
                ? untouchedEntries(
                     prior,
@@ -2732,6 +2838,18 @@ export class MaterializationService {
                     target.pkg.extractPackageFilesChanged!(planned),
               }
             : {}),
+         originChanged: async (planned) => {
+            // One set back while the run reads leads where it did, and its
+            // rows may not.
+            const moved =
+               target.connectionsAtStart &&
+               environment.movedConnectionsSince?.(target.connectionsAtStart);
+            return (
+               Object.keys(planned.readsFrom ?? {}).find((name) =>
+                  moved?.has(name),
+               ) ?? (await target.pkg.extractConnectionChanged?.(planned))
+            );
+         },
          refusedBefore: (planned) =>
             derived.inputRefusals.extracts.get(planned.target) ??
             refusedStoredUpstream(
@@ -2801,7 +2919,8 @@ export class MaterializationService {
     * walk, with its uniqueness ledger. A run of named sources carries
     * forward what it did not touch, beneath what it built. A run that wrote
     * nothing at all, and failed an extract, fails as a run whose every
-    * source failed does.
+    * source failed does. So does one that goes without a file, and whose
+    * manifest would name no table but those kept for such files.
     */
    private async runInstructedBuild(
       run: RunScope,
@@ -2846,7 +2965,12 @@ export class MaterializationService {
          resumed,
       );
       const kept = keptWhereRefused(derived.prior ?? {}, built.failures);
-      derived.untouched = { ...derived.untouched, ...kept };
+      // An extract of a file that does not compile can be built all the same.
+      derived.untouched = Object.fromEntries(
+         Object.entries({ ...derived.untouched, ...kept }).filter(
+            ([address]) => !(address in built.entries),
+         ),
+      );
       derived.renamed = derived.renamed.filter(
          (r) => !(r.sourceEntityId in kept),
       );
@@ -2854,6 +2978,7 @@ export class MaterializationService {
          ...built,
          entries: { ...derived.untouched, ...built.entries },
       };
+      const { leftOut } = target.files;
       const extractFailures = extracts?.failures() ?? {};
       const refused = new Set([
          ...derived.inputRefusals.addresses,
@@ -2865,12 +2990,29 @@ export class MaterializationService {
       ) {
          throw withFailedRunManifest(
             new BuildRunFailedError(
-               Object.values(built.failures)
-                  .map((f) => f.reason)
-                  .join("; "),
-               combineRetryable(
-                  Object.values(built.failures).map((f) => f.retryable),
-               ),
+               [
+                  ...(leftOut.length > 0 ? [nothingBuiltWithout(leftOut)] : []),
+                  ...Object.values(built.failures).map((f) => f.reason),
+               ].join("; "),
+               combineRetryable([
+                  ...leftOut.map(({ canRetry }) => canRetry),
+                  ...Object.values(built.failures).map((f) => f.retryable),
+               ]),
+            ),
+            { failures: built.failures },
+         );
+      }
+      if (
+         !run.orchestrated &&
+         leftOut.length > 0 &&
+         Object.entries(built.entries).every(
+            ([address, entry]) => derived.keptForLeftOut?.[address] === entry,
+         )
+      ) {
+         throw withFailedRunManifest(
+            new BuildRunFailedError(
+               nothingBuiltWithout(leftOut),
+               combineRetryable(leftOut.map(({ canRetry }) => canRetry)),
             ),
             { failures: built.failures },
          );
@@ -2908,6 +3050,17 @@ export class MaterializationService {
       );
       return await this.collaborators.executeInstructedBuild({
          refusedAtPlan,
+         leftOutOf: ({ sourceID, sourceEntityId }) => {
+            const { sources = {} } =
+               pkg.getBuildPlan({ mechanism: "stored" }) ?? {};
+            const id =
+               sourceID ??
+               Object.keys(sources).find(
+                  (each) => sources[each].sourceEntityId === sourceEntityId,
+               );
+            const file = id && declaringFile(id);
+            return target.files.leftOut.find(({ path }) => path === file);
+         },
          buildRefusal: (source) =>
             derived.inputRefusals.sources.get(source.sourceID),
          ...(pkg.buildRefusal
@@ -3086,9 +3239,8 @@ export class MaterializationService {
          uniquenessChecks,
       } = built;
 
-      // What the run records names the package's files package-relative:
-      // a compile error in a reason names its file by where the server
-      // keeps it.
+      // What the run records names the package's files package-relative: a
+      // compile error in a reason has the server's own path.
       const {
          entries,
          failures,
@@ -3165,6 +3317,7 @@ export class MaterializationService {
       if (orchestrated && versionId !== undefined) {
          await environment.markVersionHostOwned(packageName, versionId);
       }
+      state.commitSent = true;
       const served = await this.collaborators.commitManifest(
          id,
          committedEntries,
@@ -3199,6 +3352,10 @@ export class MaterializationService {
             ...(uniquenessChecks
                ? { [INLINE_UNIQUENESS_KEY]: uniquenessChecks }
                : {}),
+            ...target.omitted,
+            ...(orchestrated
+               ? {}
+               : ownersToRecord(target, derived, Object.keys(entries))),
             // The host's epoch, echoed again for the same reason.
             ...(runFence() !== undefined ? { [FENCE_KEY]: runFence() } : {}),
             // commitManifest replaces the metadata, so the version is set again.

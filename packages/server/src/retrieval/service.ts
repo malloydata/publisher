@@ -6,13 +6,16 @@ import type {
    EnvironmentPeek,
    PackageLookup,
 } from "../service/server_root/environment_ports";
+import type { Environment } from "../service/environment/environment";
 import type { Package } from "../service/package/package";
 import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import type { EmbeddingIndexStatus } from "./index/embedding_index";
+import { deleteEnvironmentRows, deletePackageRows } from "./index/purge";
 import {
-   deleteEnvironmentEmbeddings,
-   deletePackageEmbeddings,
-} from "./index/purge";
+   checkIndexes,
+   indexFromStored,
+   type IndexArgs,
+} from "./index/engine_state";
 import {
    getPackageEmbeddingStatus,
    startPackageEmbeddingSync,
@@ -45,6 +48,9 @@ type RetrievalStore = PackageLookup & Partial<EnvironmentPeek>;
  */
 export const NO_CATALOG: CatalogDatabase = {
    getDuckDbConnection() {
+      throw new Error("Storage not initialized");
+   },
+   getDerivedStore() {
       throw new Error("Storage not initialized");
    },
 };
@@ -114,23 +120,45 @@ export class RetrievalService {
          environmentName,
          packageName,
          loaded,
-         this.catalog,
       );
    }
 
-   /**
-    * A package entered an environment (boot, add, install, reload): queue its
-    * index build so the index is ready before the first question. Only
-    * schedules work.
-    */
-   onPackageLoaded(environmentName: string, pkg: Package): void {
-      startPackageEmbeddingSync(
-         this.registry,
-         this.environmentStore,
-         this.catalog,
+   private indexArgs(environmentName: string, pkg: Package): IndexArgs {
+      return {
+         registry: this.registry,
+         environmentStore: this.environmentStore,
+         catalog: this.catalog,
          environmentName,
+         packageName: pkg.getPackageName(),
          pkg,
-      );
+      };
+   }
+
+   /**
+    * A package is about to serve (boot, add, install, reload, a new
+    * `latest`): make its index from stored rows, so that its first search is
+    * answered in full. Asks no provider and no database.
+    */
+   beforePackageServes(environment: Environment, pkg: Package): Promise<void> {
+      return indexFromStored({
+         ...this.indexArgs(environment.getEnvironmentName(), pkg),
+         // The store's own lookup waits for the boot, which waits for this.
+         environmentStore: { getEnvironment: async () => environment },
+      });
+   }
+
+   /** It serves: queue what its index still wants. Only schedules work. */
+   onPackageLoaded(environmentName: string, pkg: Package): void {
+      startPackageEmbeddingSync(this.indexArgs(environmentName, pkg));
+   }
+
+   /** Queue the index builds that came due. Run once a minute; only schedules work. */
+   checkIndexes(): void {
+      checkIndexes({
+         registry: this.registry,
+         environmentStore: this.environmentStore,
+         catalog: this.catalog,
+      });
    }
 
    /** Rank a schema's tables for search_database_schema, through the process's schema caches. */
@@ -140,24 +168,21 @@ export class RetrievalService {
 
    /**
     * Drop what retrieval stored for a deleted package, or for a whole
-    * environment when `packageName` is omitted: embeddings, keyphrases,
-    * source summaries and the engine's rows. Rejects on a storage failure;
-    * the caller decides whether that matters. One transaction, so a failure
-    * leaves every row; with `within` (the transaction that deletes the
-    * package's or environment's own row, on this same database) the rows
-    * go in that commit instead.
+    * environment when `packageName` is omitted (purge.ts). Rejects on a
+    * storage failure; the caller decides whether that matters. With `within`
+    * (the transaction that deletes the package's or environment's own row)
+    * the rows kept in the records' database go in that commit.
     */
    async purge(
       environmentName: string,
       packageName?: string,
       within?: TransactionQueries,
    ): Promise<void> {
-      const db = this.catalog.getDuckDbConnection();
       if (packageName === undefined) {
-         await deleteEnvironmentEmbeddings(db, environmentName, within);
+         await deleteEnvironmentRows(this.catalog, environmentName, within);
       } else {
-         await deletePackageEmbeddings(
-            db,
+         await deletePackageRows(
+            this.catalog,
             environmentName,
             packageName,
             within,

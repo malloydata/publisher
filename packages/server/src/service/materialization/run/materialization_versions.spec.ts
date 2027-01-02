@@ -312,6 +312,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
    try {
+      // A reclaim deletes runs, so none is compared while one goes on.
+      await Promise.allSettled(reclaims);
       await expectRunsAnsweredAs0320();
    } finally {
       for (const environment of environments.splice(0)) {
@@ -332,9 +334,10 @@ async function expectRunsAnsweredAs0320(): Promise<void> {
    for (const { id } of await repo.listMaterializations(ENV_ID, PKG)) {
       const run = (await repo.getMaterializationById(id))!;
       expect(run.mode).not.toBeNull();
-      expect((await runAnswerOf0320(db, id)).metadata).toEqual(
-         toApiRun(run).metadata,
-      );
+      // Which file declares each table: 0.32.0 knows nothing of it, and answers it.
+      const { tableOwners: _, ...answered } =
+         (await runAnswerOf0320(db, id)).metadata ?? {};
+      expect(answered).toEqual(toApiRun(run).metadata!);
    }
 }
 
@@ -2034,5 +2037,41 @@ describe("a run's own version, after its manifest commits", () => {
       await rebindIfMoved();
       expect(revisionOf("1.0.0")).not.toBe(revision!);
       expect(await answerOf("1.0.0")).toBe(303);
+   });
+});
+
+describe("a bind while a version's copy is prepared to serve", () => {
+   it("is told to what listens there when the copy is next read", async () => {
+      const { versionHolder } = env as unknown as {
+         versionHolder: { rebind(...args: unknown[]): Promise<unknown> };
+      };
+      const rebind = spyOn(versionHolder, "rebind");
+      await publish("2.0.0", 1, "version");
+      await build({ versionId: VersionRef.parse("2.0.0") });
+      const [name, bound] = rebind.mock.calls.findLast(
+         ([, options]) =>
+            (options as { tables?: { from: string } }).tables?.from === "runs",
+      ) as [unknown, { tables: { tables: Record<string, object> } }];
+      unloadVersion(env, PKG, "2.0.0");
+
+      const tables = structuredClone(bound.tables);
+      for (const table of Object.values(tables.tables)) {
+         Object.assign(table, { dataAsOf: "2027-02-02T00:00:00.000Z" });
+      }
+      let told = 0;
+      env.setPackageServingHook(async (pkg) => {
+         pkg.materialization().onBoundDataChanged(() => told++);
+         await versionHolder.rebind(name, { tables, keepsServing: true });
+      });
+      const seen: number[] = [];
+      env.setPackageLoadedHook((pkg) => {
+         seen.push(told);
+         pkg.materialization();
+         seen.push(told);
+      });
+      await env.getPackage(parsePackageName(PKG), false, {
+         versionId: VersionRef.parse("2.0.0"),
+      });
+      expect(seen).toEqual([0, 1]);
    });
 });

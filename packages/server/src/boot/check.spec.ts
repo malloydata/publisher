@@ -233,6 +233,19 @@ describe("the config check mode reads", () => {
       expect(pinned.get("store.backend")).toBe("duckdb");
       expect(pinned.get("store.postgresUrl")).toBeUndefined();
    });
+
+   it("never opens the store directory the startup names: that is a running server's", () => {
+      const file = path.join(dir, "publisher.config.json");
+      fs.writeFileSync(file, JSON.stringify({ environments: [] }));
+      const startup = Settings.load({
+         argv: ["--check", "--root", dir],
+         env: { PUBLISHER_STORE_DIRECTORY: path.join(dir, "store") },
+         cwd: dir,
+      });
+      expect(startup.get("store.directory")).toBe(path.join(dir, "store"));
+      const pinned = pinnedLoadSettings(startup, "/tmp/check-root", file);
+      expect(pinned.get("store.directory")).toBeUndefined();
+   });
 });
 
 describe("stale temporary roots", () => {

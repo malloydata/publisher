@@ -83,15 +83,27 @@ import {
 import {
    type EnvironmentRecord as DbEnvironment,
    type ResourceRepository,
+   type TableMoves,
 } from "../../storage/DatabaseInterface";
+import { requestedTableMoves } from "../core/table_moves";
 import {
    isRemoteCatalogFailure,
    StorageConfig,
    StorageManager,
 } from "../../storage/StorageManager";
 import {
+   configuredStorePlaces,
+   deleteIndexLeftInRoot,
+   prepareStoreDirectory,
+   refuseStoreNotMoved,
+   sameFolder,
+   STORE_IN_DATA,
+   type StorePlaces,
+} from "../../storage/store_directory";
+import {
    countRecreation,
    hasInterruptedSetAside,
+   UNUSABLE_DIR,
    RECREATABLE,
    recordRecreateRefused,
    recordRecreation,
@@ -100,6 +112,7 @@ import {
    SetAsideJournalError,
    setAsideStore,
    storeIdentity,
+   postgresStoreUnusable,
    StoreUnusableError,
    unusableStoreReason,
    unusableStoreRemedy,
@@ -114,7 +127,7 @@ import {
    type HeldDownConnection,
    heldDownConnections,
 } from "../duckdb/duckdb_instance_sharing";
-import { deleteUnconfiguredRetrievalRows } from "../../storage/duckdb/schema";
+import { deleteUnnamedRetrievalRows } from "../../storage/duckdb/schema";
 import {
    extractErrorDataFromError,
    validateAzureUrl,
@@ -129,6 +142,7 @@ import {
    type VersionHolder,
 } from "../environment/environment";
 import {
+   BUILTIN_MARKER,
    builtinDirectoryOwner,
    builtinNameTakenWarning,
    isBuiltinEnvironment,
@@ -407,7 +421,7 @@ export function packageLoadProblems(
          packageName,
          {
             message:
-               unread.secret === true || unread.awaitsCapture
+               unread.secret || unread.awaitsCapture || unread.changed
                   ? message
                   : `A table or a SQL text that the package reads could not be read, so the files that read it are refused ${until}: ${message}`,
             failedAt,
@@ -738,6 +752,9 @@ export function formatReadinessLine(counts: {
  */
 interface EnvironmentHooks {
    packageLoaded: ((environmentName: string, pkg: Package) => void) | null;
+   packageServing:
+      | ((environment: Environment, pkg: Package) => Promise<void>)
+      | null;
    /**
     * A package is about to be deleted or unloaded: its running builds are
     * aborted before this returns, and it resolves once they have settled.
@@ -830,6 +847,14 @@ interface EnvironmentHooks {
       | null;
 }
 
+/** What an environment's row takes when it is written. */
+interface NewEnvironmentRow {
+   /** The id a new row takes (an existing row keeps its own). */
+   newRowId?: string;
+   /** Absent: a row that is there keeps its own, which the environment then takes. */
+   tableMoves?: TableMoves;
+}
+
 /** The hooks the store fires itself rather than handing to an Environment. */
 type StoreLevelHook = "packageDeleted" | "environmentDeleted";
 type EnvironmentLevelHook = Exclude<keyof EnvironmentHooks, StoreLevelHook>;
@@ -845,6 +870,8 @@ const ATTACH_HOOK: {
       env.setPackageLoadedHook(
          hook && ((pkg) => hook(env.getEnvironmentName(), pkg)),
       ),
+   packageServing: (env, hook) =>
+      env.setPackageServingHook(hook && ((pkg) => hook(env, pkg))),
    packageRetiring: (env, hook) =>
       env.setPackageRetiringHook(
          hook && ((pkg) => hook(env.getEnvironmentName(), pkg)),
@@ -884,6 +911,7 @@ const ATTACH_HOOK: {
 /** Handed to every Environment when it is created. */
 const PACKAGE_HOOKS = [
    "packageLoaded",
+   "packageServing",
    "packageRetiring",
    "packageReclaim",
 ] as const;
@@ -1044,6 +1072,7 @@ export class EnvironmentStore
    private scheduleReader: MaterializationScheduleReader | undefined;
    private hooks: EnvironmentHooks = {
       packageLoaded: null,
+      packageServing: null,
       packageRetiring: null,
       packageReclaim: null,
       versionArchived: null,
@@ -1064,6 +1093,9 @@ export class EnvironmentStore
     * copy.
     */
    private inPlaceEnvs = new Set<string>();
+
+   /** Where publisher.db is (`store.directory`), and the server root. */
+   private readonly storePlaces: StorePlaces;
 
    /**
     * Does no I/O: the metadata store is opened and the configured
@@ -1090,10 +1122,11 @@ export class EnvironmentStore
          this.inPlaceEnvs.add(envName);
       }
 
+      this.storePlaces = configuredStorePlaces(serverRootPath);
       const storageConfig: StorageConfig = {
          type: "duckdb",
          duckdb: {
-            path: path.join(serverRootPath, "publisher.db"),
+            path: path.join(this.storePlaces.directory, "publisher.db"),
          },
          postgresUrl: storePostgresUrl(),
       };
@@ -1164,6 +1197,19 @@ export class EnvironmentStore
     */
    public setPackageLoadedHook(hook: EnvironmentHooks["packageLoaded"]): void {
       this.setHook("packageLoaded", hook);
+   }
+
+   /**
+    * Attach (or detach with `null`) a callback awaited before a package, or
+    * its `latest` version, starts to serve. The load waits for it, so it
+    * must ask no provider and no database. It is handed the environment,
+    * which at boot is not served yet: getEnvironment would wait for the boot
+    * that waits for this.
+    */
+   public setPackageServingHook(
+      hook: EnvironmentHooks["packageServing"],
+   ): void {
+      this.setHook("packageServing", hook);
    }
 
    /**
@@ -1393,6 +1439,7 @@ export class EnvironmentStore
                   : {}),
                // Only asserted when the file declares `syncs`; absent, the stored ones stay.
                syncs: environment.syncs,
+               tableMoves: environment.tableMoves ?? "refuse",
                packages: asVersions ? [] : environment.packages,
             },
             true,
@@ -1802,6 +1849,7 @@ export class EnvironmentStore
                      connections: environmentConfig.connections,
                      storageDestinations: environmentConfig.storageDestinations,
                      syncs: environmentConfig.syncs,
+                     tableMoves: environmentConfig.tableMoves ?? "refuse",
                      packages: environmentConfig.packages,
                   },
                   true,
@@ -1867,6 +1915,17 @@ export class EnvironmentStore
             })),
             destinations,
          );
+         // The file says it for an environment that it names, so that taking the
+         // key out of the file turns it off.
+         const tableMoves = environmentConfig
+            ? (requestedTableMoves(environmentConfig.tableMoves) ?? "refuse")
+            : dbEnvironment.tableMoves;
+         environmentInstance.metadata.tableMoves = tableMoves;
+         if (tableMoves !== dbEnvironment.tableMoves) {
+            await repository.updateEnvironment(dbEnvironment.id, {
+               tableMoves,
+            });
+         }
          // A fallback, not the set of record: see
          // markStorageDestinationsUnknown.
          if (!destinationsRead) {
@@ -1932,11 +1991,17 @@ export class EnvironmentStore
     * full disk) is the boot's own failure, as before.
     */
    private async openStore(reInit: boolean): Promise<void> {
-      const root = this.serverRootPath;
+      const places = this.storePlaces;
+      if (prepareStoreDirectory(places).created) {
+         logger.info("Created the store's directory", {
+            code: "store_directory_created",
+            directory: places.directory,
+         });
+      }
       let recovered;
       try {
-         recovered = hasInterruptedSetAside(root)
-            ? await recoverInterruptedSetAside(root)
+         recovered = hasInterruptedSetAside(places)
+            ? await recoverInterruptedSetAside(places)
             : undefined;
       } catch (error) {
          // A journal that cannot be used, or another process finishing it:
@@ -1949,6 +2014,8 @@ export class EnvironmentStore
          throw error;
       }
       if (recovered) recordRecreation(recovered);
+      this.refuseStoreElsewhere();
+      await deleteIndexLeftInRoot(this.storePlaces);
       try {
          await this.storageManager.initialize(reInit);
          if (!recovered) countRecreation();
@@ -1964,11 +2031,7 @@ export class EnvironmentStore
             // The Postgres catalog refused: setting publisher.db and the
             // package copies aside would move healthy local files and leave
             // the catalog as it is.
-            throw new StoreUnusableError(
-               reason,
-               detail,
-               "The refused store is the Postgres database at store.postgresUrl, which store.onUnusable=recreate never sets aside. To recover: run the release that migrated it, or a newer one; or restore the catalog from a backup; or reset it with --initialize-storage.",
-            );
+            throw postgresStoreUnusable(reason, detail);
          }
          if (mode === "recreate" && this.storageManager.usesRemoteCatalog()) {
             // A set-aside moves the package copies with publisher.db, and a
@@ -1976,7 +2039,7 @@ export class EnvironmentStore
             throw new StoreUnusableError(
                reason,
                detail,
-               "store.onUnusable=recreate does not set the server root aside with store.backend=postgres: the records in Postgres name the package files under publisher_data/. To recover: move publisher.db and its .wal out of the server root (with store.backend=postgres they hold only what the models rebuild) and start again.",
+               "store.onUnusable=recreate does not set the server root aside with store.backend=postgres: the records in Postgres name the package files under publisher_data/. To recover: move publisher.db and its .wal out of their directory (with store.backend=postgres they hold only what the models rebuild) and start again.",
             );
          }
          if (mode !== "recreate" || !RECREATABLE.has(reason)) {
@@ -1987,10 +2050,10 @@ export class EnvironmentStore
             );
          }
          // After the failed open closed its handle: what failed, as it is now.
-         const failed = storeIdentity(root);
+         const failed = storeIdentity(places);
          let setAside;
          try {
-            setAside = await setAsideStore(root, reason, failed);
+            setAside = await setAsideStore(places, reason, failed);
          } catch (refused) {
             const refusal = setAsideRefusalCode(refused);
             recordRecreateRefused(reason, refusal);
@@ -2002,6 +2065,35 @@ export class EnvironmentStore
          }
          recordRecreation(setAside, detail);
          await this.storageManager.initialize(reInit);
+      }
+   }
+
+   /**
+    * With `store.directory` set: refuse an empty store beside package
+    * folders, and say when a second publisher.db sits unused in the server
+    * root. With the records in Postgres the local file holds only what the
+    * models rebuild, so a missing one says nothing about the packages.
+    */
+   private refuseStoreElsewhere(): void {
+      const places = this.storePlaces;
+      if (sameFolder(places.directory, places.root)) return;
+      if (settings.get("store.backend") === "duckdb") {
+         refuseStoreNotMoved(places, (environmentDir) =>
+            fs.existsSync(path.join(environmentDir, BUILTIN_MARKER)),
+         );
+      }
+      if (
+         fs.existsSync(path.join(places.directory, "publisher.db")) &&
+         fs.existsSync(path.join(places.root, "publisher.db"))
+      ) {
+         logger.warn(
+            "store.directory is set and the server root also holds a publisher.db, which this server does not read or change",
+            {
+               code: "store_also_at_root",
+               directory: places.directory,
+               root: places.root,
+            },
+         );
       }
    }
 
@@ -2047,15 +2139,6 @@ export class EnvironmentStore
          }
 
          await this.cleanupAndCreatePublisherPath();
-         if (reInit) {
-            await deleteUnconfiguredRetrievalRows(
-               this.storageManager.getDuckDbConnection(),
-               environmentManifest.environments.map((e) => ({
-                  environment: e.name,
-                  packages: e.packages.map((p) => p.name),
-               })),
-            );
-         }
 
          const repository = this.storageManager.getRepository();
          const loadVersions = await this.startWork?.(this.environments);
@@ -2107,6 +2190,11 @@ export class EnvironmentStore
             // settled safely.
             await this.settleInterruptedWrites(existingEnvironments);
          }
+         // Before anything loads and builds an index of its own.
+         await this.deleteUnnamedIndexRows(
+            existingEnvironments,
+            environmentManifest,
+         );
 
          if (operatorRows.length > 0) {
             await Promise.all(
@@ -2225,6 +2313,43 @@ export class EnvironmentStore
          } catch {
             // A failed stderr write must not mask the logged error above.
          }
+      }
+   }
+
+   /**
+    * Delete what the search index kept for packages that neither the catalog
+    * nor the config names: one removed from the config before `--init`, or
+    * whose delete stopped before it was done. A package that does not load
+    * keeps its rows, since both still name it. A clean-up that fails is
+    * logged, and the next start tries again.
+    */
+   private async deleteUnnamedIndexRows(
+      existingEnvironments: DbEnvironment[],
+      environmentManifest: ProcessedPublisherConfig,
+   ): Promise<void> {
+      try {
+         const repository = this.storageManager.getRepository();
+         const named = environmentManifest.environments.map((e) => ({
+            environment: e.name,
+            packages: e.packages.map((p) => p.name),
+         }));
+         for (const row of existingEnvironments) {
+            const packages = await repository.listPackages(row.id);
+            named.push({
+               environment: row.name,
+               packages: packages.map((p) => p.name),
+            });
+         }
+         await this.storageManager.getDerivedStore().deleteUnnamed(named);
+         await deleteUnnamedRetrievalRows(
+            this.storageManager.getDuckDbConnection(),
+            named,
+         );
+      } catch (error) {
+         logger.warn(
+            "Could not remove the search index's rows of packages nothing names; the next start tries again",
+            { code: errorCodeOf(error) },
+         );
       }
    }
 
@@ -2970,7 +3095,11 @@ export class EnvironmentStore
          throw new Error("Environment name is required but not found");
       }
       const repository = this.storageManager.getRepository();
-      const dbEnvironment = row ?? (await this.bindEnvironmentRow(environment));
+      const dbEnvironment =
+         row ??
+         (await this.bindEnvironmentRow(environment, {
+            tableMoves: environment.tableMoves(),
+         }));
 
       let listsFailed: unknown;
       try {
@@ -3057,13 +3186,12 @@ export class EnvironmentStore
     */
    private async bindEnvironmentRow(
       environment: Environment,
-      /** The id a new row takes (an existing row keeps its own). */
-      newRowId?: string,
+      of: NewEnvironmentRow,
    ): Promise<{ id: string }> {
       const dbEnvironment = await this.addEnvironmentMetadata(
          environment,
          this.storageManager.getRepository(),
-         newRowId,
+         of,
       );
       await this.bindVersionRegistry(
          environment,
@@ -3107,7 +3235,7 @@ export class EnvironmentStore
    private async addEnvironmentMetadata(
       environment: Environment,
       repository: ReturnType<typeof this.storageManager.getRepository>,
-      newRowId?: string,
+      { newRowId, tableMoves }: NewEnvironmentRow,
    ): Promise<{ id: string; name: string; created: boolean }> {
       const environmentName = environment.metadata?.name;
       if (!environmentName) {
@@ -3138,6 +3266,13 @@ export class EnvironmentStore
                description: environmentDescription,
             });
          }
+         const moves = tableMoves ?? existingEnvironment.tableMoves;
+         if (moves !== existingEnvironment.tableMoves) {
+            await repository.updateEnvironment(existingEnvironment.id, {
+               tableMoves: moves,
+            });
+         }
+         environment.metadata.tableMoves = moves;
          dbEnvironment = {
             id: existingEnvironment.id,
             name: environmentName,
@@ -3146,8 +3281,10 @@ export class EnvironmentStore
       } else {
          const created = await repository.createEnvironment({
             ...environmentData,
+            ...(tableMoves && { tableMoves }),
             ...(newRowId !== undefined ? { id: newRowId } : {}),
          });
+         environment.metadata.tableMoves = created.tableMoves;
          dbEnvironment = { id: created.id, name: created.name, created: true };
       }
 
@@ -3370,18 +3507,25 @@ export class EnvironmentStore
          logger.debug(
             `--init: deleting the package copies in ${uploadDocsPath}`,
          );
-         try {
-            await fs.promises.rm(uploadDocsPath, {
-               recursive: true,
-               force: true,
-            });
-         } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === "EACCES") {
-               logger.warn(
-                  `Permission denied, skipping cleanup of upload documents path ${uploadDocsPath}`,
-               );
-            } else if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-               throw error;
+         // Entry by entry: a store kept in publisher_data/ (the one this
+         // boot has open) and what a set-aside kept there are not package
+         // copies, and stay.
+         const entries = await fs.promises
+            .readdir(uploadDocsPath)
+            .catch(() => [] as string[]);
+         for (const entry of entries) {
+            if (entry === STORE_IN_DATA || entry === UNUSABLE_DIR) continue;
+            const target = path.join(uploadDocsPath, entry);
+            try {
+               await fs.promises.rm(target, { recursive: true, force: true });
+            } catch (error) {
+               if ((error as NodeJS.ErrnoException).code === "EACCES") {
+                  logger.warn(
+                     `Permission denied, skipping cleanup of upload documents path ${target}`,
+                  );
+               } else if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+                  throw error;
+               }
             }
          }
       } else {
@@ -3819,6 +3963,7 @@ export class EnvironmentStore
                     }
                   : {}),
                syncs: environmentConfig?.syncs,
+               tableMoves: environmentConfig?.tableMoves,
             },
             false,
             // The config's list (empty for an environment created over the
@@ -3949,6 +4094,7 @@ export class EnvironmentStore
          environmentKeyOf(environmentName),
       );
       // Before any disk work: a bad sync refuses the whole request.
+      const tableMoves = requestedTableMoves(environment.tableMoves);
       const planned = await this.planSyncs(environmentName, environment);
       environment = planned.environment;
       const syncPlan = planned.plan;
@@ -4138,7 +4284,10 @@ export class EnvironmentStore
               )?.id ?? crypto.randomUUID())
             : undefined;
          if (staged) await writeCreateRecord(staged, rowId!);
-         row = await this.bindEnvironmentRow(newEnvironment, rowId);
+         row = await this.bindEnvironmentRow(newEnvironment, {
+            newRowId: rowId,
+            tableMoves,
+         });
       } catch (error) {
          // Never served: release its connections and DuckDB handle.
          await newEnvironment.closeAllConnections().catch((closeError) =>
@@ -4220,6 +4369,7 @@ export class EnvironmentStore
          throw new FrozenConfigError();
       }
       validateEnvironmentAzureUrls(environment);
+      requestedTableMoves(environment.tableMoves);
       validateEnvironmentConnectionSqlFields(environment, { request: true });
       for (const _package of environment.packages || []) {
          assertSafePackageName(_package.name);
@@ -4401,6 +4551,7 @@ export class EnvironmentStore
                ...(change.readme !== undefined
                   ? { description: change.readme }
                   : {}),
+               ...(change.tableMoves ? { tableMoves: change.tableMoves } : {}),
                ...(change.connections
                   ? { connections: namedSettingsOf(change.connections) }
                   : {}),
@@ -5437,7 +5588,6 @@ function versionContractStoreOf(
 ): VersionContractStore | undefined {
    return repository.getVersionContract &&
       repository.putCapturedVersionContract &&
-      repository.setVersionContractLocation &&
       repository.deleteVersionContract &&
       repository.getVersionInputChecks &&
       repository.putVersionInputChecks

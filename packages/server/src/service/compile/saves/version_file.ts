@@ -19,12 +19,20 @@ import {
    type AuthorSqlFact,
    type AuthorSqlText,
 } from "../../model/author_sql_facts";
+import {
+   isKeptVerdicts,
+   type KeptVerdicts,
+} from "../../extracts/extract_live_check";
 import { logger } from "../../../logger";
 import { settings } from "../../../settings";
+import type { ConnectionDialect } from "../../inputs/contract";
+import type { GivenInput } from "./given_schemas";
 import type { MissingInput } from "./model_keys";
+import type { BoundExtracts } from "./package_files";
 import type { SavedFailure, SavedModel, SavedReport } from "./saved_model";
 import { SaveStore, type SaveRead } from "./save_store";
-import type { PlannedTables } from "./stored_tables_job";
+import type { UnplannedTables } from "../../materialization/domain/package_plan";
+import type { PlannedTables, StoredTablesJob } from "./stored_tables_job";
 
 export interface VersionFile {
    /** The version's files and `VERSION_OUTPUT`, as its key holds them. */
@@ -33,6 +41,16 @@ export interface VersionFile {
    /** Every model file, the notebooks among them, in the order of their paths. */
    files: VersionModelFile[];
    /**
+    * Where the version reads each table, for each name that its files, its contract and
+    * the queries of its extracts ask for it by. In the order of the connections and names. Not the
+    * target of an extract, which has another address in each package. It says where
+    * each name led when the version was made. The inputs hash holds all of it: by the
+    * inputs, and beside them what only the contract has.
+    */
+   readAt: { connection: string; asked: string; held: string }[];
+   /** Every connection that the version names, with the dialect it is compiled for. In the inputs hash too. */
+   dialects: ConnectionDialect[];
+   /**
     * What the package shows of itself that follows from its files and inputs alone:
     * its reports, its warnings, what search reads. `service/package/` writes and
     * reads it (`version_listing.ts`). Absent: it was not worked out.
@@ -40,6 +58,32 @@ export interface VersionFile {
    listing?: object;
    /** Absent: they were not planned. */
    storedTables?: PlannedTables;
+   /**
+    * The SQL texts that could not be read. Every key in `files` holds them, and no
+    * contract does: a job that makes one of those keys again is given them. Absent: none.
+    */
+   refusedSql?: { connection: string; dialect: string; sql: string }[];
+   /**
+    * Read with {@link VersionFiles.extractsOf}: `get` leaves it out. Absent: the
+    * package declares none, or an earlier release wrote the file.
+    */
+   extracts?: RecordedExtracts;
+   /**
+    * Which extracts match their live queries, and why another does not: a load compares
+    * none that is here. Absent: as for `extracts`, or it was not found.
+    */
+   liveCheck?: KeptVerdicts;
+   /** Only in what `get` answers: the file has `extracts`. */
+   hasExtracts?: true;
+}
+
+/** What was worked out for a package's extracts when the keys in a version's file were made. */
+export interface RecordedExtracts {
+   /** The texts that its files compile as, and the extracts' own queries. */
+   job: BoundExtracts;
+   /** The columns of each target that a file reads, or that it has none. */
+   targets: GivenInput[];
+   readerStored: StoredTablesJob["extractReaderStored"];
 }
 
 /** A name a file exports, and where what it names is declared. */
@@ -150,6 +194,26 @@ export async function emptySavesIfAsked(directory: string): Promise<void> {
    });
 }
 
+/**
+ * `version` as it is held: without the texts of its extracts, which are long, and
+ * without verdicts that are damaged. Its extracts are then compared at the load.
+ */
+function asHeld(version: VersionFile): VersionFile {
+   const { extracts, liveCheck, ...rest } = version;
+   return {
+      ...rest,
+      ...(isKeptVerdicts(liveCheck) && { liveCheck }),
+      ...(extracts && { hasExtracts: true }),
+   };
+}
+
+/** Whether `list`, read from a disk, has a text under each of `names` in each entry. */
+const listsTexts = (list: unknown, names: readonly string[]): boolean =>
+   Array.isArray(list) &&
+   list.every((each: Record<string, unknown> | null) =>
+      names.every((name) => typeof each?.[name] === "string"),
+   );
+
 export class VersionFiles {
    private readonly saves: SaveStore;
    /** The version files alone, by their keys. */
@@ -161,24 +225,38 @@ export class VersionFiles {
       this.store = new SaveStore(path.join(directory, "versions"));
    }
 
-   async put(key: string, version: VersionFile): Promise<void> {
-      await this.store.put(key, version);
+   /** Answers the file as {@link get} would. */
+   async put(key: string, version: VersionFile): Promise<VersionFile> {
+      const { readBack } = await this.store.put(key, version);
+      return asHeld(readBack as VersionFile);
    }
 
    /**
-    * The file of `key`. It looks whether each save is there and reads none.
-    * Throws when the disk does not say.
+    * The file of `key`: `written` when the caller has what {@link put} answered. It
+    * looks whether each save is there and reads none. Throws when the disk does not
+    * say.
     */
-   async get(key: string): Promise<VersionRead> {
-      const read = await this.store.get(key);
+   async get(key: string, written?: VersionFile): Promise<VersionRead> {
+      const read = written
+         ? { found: true as const, value: written }
+         : await this.store.get(key);
       if (!read.found) return read;
-      const version = read.value as VersionFile;
+      const version = written ?? asHeld(read.value as VersionFile);
+      // Written by a build that did not record them, or damaged: it is made again.
+      if (
+         !listsTexts(version.readAt, ["connection", "asked", "held"]) ||
+         !listsTexts(version.dialects, ["name", "dialect"])
+      ) {
+         return { found: false, reason: "missing" };
+      }
       const { storedTables } = version;
       // Read as "no source has a base", it would let a `refuse` source answer live.
       if (
          storedTables &&
-         !("failed" in storedTables) &&
-         !(storedTables.plan as Partial<typeof storedTables.plan>).sourceBases
+         !("failed" in storedTables
+            ? (storedTables as Partial<UnplannedTables>).sourceBases
+            : (storedTables.plan as Partial<typeof storedTables.plan>)
+                 .sourceBases)
       ) {
          return {
             found: false,
@@ -195,5 +273,11 @@ export class VersionFiles {
          if (!there) gone.push(file.path);
       }
       return { found: true, version, gone };
+   }
+
+   /** What the file of `key` records of the package's extracts. Undefined: nothing, or it cannot be read. */
+   async extractsOf(key: string): Promise<RecordedExtracts | undefined> {
+      const read = await this.store.get(key);
+      return read.found ? (read.value as VersionFile).extracts : undefined;
    }
 }

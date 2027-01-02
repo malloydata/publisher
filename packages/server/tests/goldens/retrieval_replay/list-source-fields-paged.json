@@ -31,6 +31,8 @@
                   {
                     "name": "city_row",
                     "relationship": "one",
+                    "target_source": "cities",
+                    "target_model_path": "clusters.malloy",
                     "doc": "The city the customer is billed in."
                   }
                 ]
@@ -108,6 +110,8 @@
                   {
                     "name": "city_row",
                     "relationship": "one",
+                    "target_source": "cities",
+                    "target_model_path": "clusters.malloy",
                     "doc": "The city the customer is billed in."
                   }
                 ]

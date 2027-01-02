@@ -12,13 +12,14 @@ import {
    splitSettings,
    writeSettings,
 } from "../secrets";
+import { environmentMetadata } from "./EnvironmentRepository";
 import { newId } from "./rows";
 import { replaceSyncs } from "./SyncRepository";
 import { canonicalJson } from "../../service/address/digest";
 
 /**
  * Write what an environment request changed, and nothing else, in one
- * transaction: its description when the readme changed, each list it carried
+ * transaction: its description when the readme changed, its `tableMoves`, each list it carried
  * (connections, storage destinations) as the list's desired state, and its
  * syncs as `updateSyncs` writes them.
  * A row whose settings are unchanged is left as it is; one no longer listed
@@ -32,6 +33,7 @@ export async function applyEnvironmentChange(
 ): Promise<void> {
    if (
       change.description === undefined &&
+      change.tableMoves === undefined &&
       change.connections === undefined &&
       change.storageDestinations === undefined &&
       change.syncs === undefined
@@ -47,6 +49,13 @@ export async function applyEnvironmentChange(
             // revision.
             "UPDATE environments SET description = ?, revision = coalesce(revision, 1) + 1, updated_at = ? WHERE id = ? AND coalesce(description, '') <> coalesce(?, '')",
             [change.description, now, environmentId, change.description],
+         );
+      }
+      if (change.tableMoves !== undefined) {
+         const metadata = environmentMetadata(change);
+         await tx.run(
+            "UPDATE environments SET metadata = ?, revision = coalesce(revision, 1) + 1, updated_at = ? WHERE id = ? AND coalesce(CAST(metadata AS VARCHAR), '') <> coalesce(?, '')",
+            [metadata, now, environmentId, metadata],
          );
       }
       if (change.connections !== undefined) {

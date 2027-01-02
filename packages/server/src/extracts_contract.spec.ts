@@ -1479,7 +1479,7 @@ describe("the extracts contract", () => {
             flat(schemas.ExtractStatus.properties?.state?.description),
          ).not.toContain("extract-precision-lost");
          expect(flat(schemas.ExtractFindingCode.description)).toContain(
-            "Five codes are a build's failure, never decided at load: `extract-precision-lost`, `extract-merge-key-not-unique`, `extract-merge-key-null`, `extract-generation-unconfirmed` and `extract-build-conflict`. Each fails one build, as its `SourceFailure` (v0 `code` `extract_finding`, v1 `reason` `EXTRACT_FINDING`) with the finding as `extractFinding`",
+            "Six codes are a build's failure, never decided at load: `extract-precision-lost`, `extract-merge-key-not-unique`, `extract-merge-key-null`, `extract-generation-unconfirmed`, `extract-build-conflict` and `extract-origin-changed`. Each fails one build, as its `SourceFailure` (v0 `code` `extract_finding`, v1 `reason` `EXTRACT_FINDING`) with the finding as `extractFinding`",
          );
          const failure = propertyOf(schemas.SourceFailure, "extractFinding");
          expect(failure?.$ref).toBe(ref("ExtractFinding"));
@@ -1742,7 +1742,7 @@ describe("the extracts contract", () => {
             "extract-generation-unconfirmed",
          );
          expect(flat(schemas.ExtractFindingCode.description)).toContain(
-            "Five codes are a build's failure, never decided at load",
+            "Six codes are a build's failure, never decided at load",
          );
          // 2: every generation is read at its snapshot.
          expect(
@@ -2547,7 +2547,7 @@ describe("the extracts contract", () => {
       );
       expect(precision).toContain("none (`fix: []`) for NaN");
       expect(d).toContain(
-         "the fifth build failure (a timestamp with a digit past the microsecond, a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold, an integer outside the signed 64-bit range the copy's `BIGINT` holds, an infinite date or timestamp, or a Snowflake `TIMESTAMP_TZ` instant outside years 1 to 9999)",
+         "the sixth build failure (a timestamp with a digit past the microsecond, a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold, an integer outside the signed 64-bit range the copy's `BIGINT` holds, an infinite date or timestamp, or a Snowflake `TIMESTAMP_TZ` instant outside years 1 to 9999)",
       );
       expect(d).toContain(
          "A head table appears in the destination's table listing beside the generation tables, and a host drops a `*__head` table only with that route.",
@@ -2671,7 +2671,7 @@ source: orders is pg.table('public.orders') -> {
       for (const phrase of [
          "Only the copied query part counts: if it reads a given (`$NAME`) or passes through a gated source (`#(access_filter)`, `#(authorize)`, a row-level gate), through its own sources and their extend/derive chains, joins included, the package's load fails (`extract-caller-dependent`)",
          "A gate or a given on the target source itself, or in its extension (written outside the copied `-> { … }` part), does not refuse the extract: it is enforced at query time, per caller, over the copy.",
-         "so an `#(authorize)` or an `#(access_filter)` evaluated over it is as strict as it is live.",
+         "Write a rule that reads a field over [plain, stored columns](#what-an-access-rule-over-an-extract-may-compare); the package warns where one is written another way.",
          "The gates sit on `orders`, outside the copied `-> { … }` part, so the extract is built for no caller and is not refused. They apply per caller over the copy",
       ]) {
          expect(d).toContain(phrase);
@@ -2805,6 +2805,7 @@ source: orders is pg.table('public.orders') -> {
          "extract-merge-key-null",
          "extract-generation-unconfirmed",
          "extract-build-conflict",
+         "extract-origin-changed",
       ];
       for (const code of codes) {
          expect(docs).toMatch(

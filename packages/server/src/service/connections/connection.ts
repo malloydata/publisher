@@ -134,6 +134,7 @@ import {
    withSessionScope,
 } from "../sessions/scope";
 import { buildSnowflakeConnection } from "./snowflake_connection";
+import "./databricks_driver";
 import { extendBigQueryRequestTimeout } from "./bigquery_request_timeout";
 import { guardBigQueryTruncation } from "./bigquery_truncation";
 import { guardMySQLSessionSetup } from "./mysql_session_guard";
@@ -144,6 +145,8 @@ import {
 import { gcpImpersonationOverlay } from "./gcp_impersonation";
 import { assertGoogleCredentialsIsNotADirectory } from "./google_credentials";
 import {
+   dialectOfConnectionType,
+   inOwnCatalog,
    isManagedConnection,
    managedReadSchemas,
    managedSchemasOf,
@@ -216,7 +219,7 @@ import {
 } from "../duckdb/destination_sessions";
 import { openProxy, type ProxyEndpoint } from "./proxy";
 import { azureQualifiedPath } from "./azure_paths";
-import { quoteIdentifier, TablePath } from "../core/quoting";
+import { quoteIdentifier } from "../core/quoting";
 import { runSQLBounded } from "../core/bounded_sql";
 import { canonicalJson, sha256Hex, short } from "../address/digest";
 
@@ -1301,21 +1304,19 @@ class DuckLakeConnection extends DuckDBConnection {
     * is it. Decided on the path's parts as DuckDB reads them, quoted or not.
     */
    private pathInCatalog(tablePath: string): string {
-      const parts = TablePath.parts(tablePath, this.dialectName);
-      if (
-         parts === undefined ||
-         parts.length > 2 ||
-         (parts.length === 2 && parts[0] === this.connectionName)
-      ) {
-         return tablePath;
-      }
-      return `${this.connectionName}.${tablePath}`;
+      return inOwnCatalog(this.connectionName, tablePath);
    }
 }
 
 export type EnvironmentMalloyConfig = {
    malloyConfig: MalloyConfig;
    apiConnections: InternalConnection[];
+   /**
+    * The dialect that connection `name` has: by its type, or, for a `publisher` proxy, by
+    * its remote's, as it said when it was opened. Undefined for a proxy that these settings
+    * have not opened, and for a name that is not configured. Opens nothing.
+    */
+   dialectNow: (name: string) => string | undefined;
    /** A newer generation replaces this one, which now only drains: its lookups no longer list a held-down connection. */
    retire: () => void;
    // Releases both core-managed connections and Publisher wrapper-managed
@@ -2937,6 +2938,7 @@ export function buildEnvironmentMalloyConfig(
          ? defaultConnectionName
          : undefined;
 
+   const openedDialects = new Map<string, string>();
    malloyConfig.wrapConnections(
       (base: LookupConnection<Connection>): LookupConnection<Connection> => {
          const resolveConnection = async (
@@ -3196,6 +3198,9 @@ export function buildEnvironmentMalloyConfig(
                // Its configured type, and whether it is `managed`, which a
                // build's eligibility reads (a dialect does not tell DuckDB
                // from DuckLake, nor a managed catalog from another).
+               if (name !== undefined) {
+                  openedDialects.set(name, connection.dialectName);
+               }
                return withConfiguredIdentity(connection, metadata);
             },
          };
@@ -3259,6 +3264,12 @@ export function buildEnvironmentMalloyConfig(
    return {
       malloyConfig,
       apiConnections: assembled.apiConnections,
+      dialectNow: (name) => {
+         const type = assembled.metadata.get(name)?.apiConnection.type;
+         return (
+            type && (dialectOfConnectionType(type) ?? openedDialects.get(name))
+         );
+      },
       retire: () => {
          retired = true;
       },

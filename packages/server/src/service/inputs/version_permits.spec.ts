@@ -37,7 +37,9 @@ import {
 } from "../connections/connection_type";
 import { setInputCheckModeForTests } from "./binding_check";
 import { asReadIn, readsOf } from "./columns_read";
-import { type ConnectionSettings, LiveChecks } from "./live_checks";
+import type { InputStanding } from "./input_state";
+import type { ConnectionSettings } from "./connection_fit";
+import { LiveChecks } from "./live_checks";
 import { InputObservations } from "./observations";
 import type { ContractStanding } from "./policy";
 import { VersionPermits } from "./version_permits";
@@ -109,6 +111,8 @@ async function open(files: Record<string, string>): Promise<void> {
          putInputObservations: async () => {},
       }),
       connections: () => ({
+         edits: () => 0,
+         openedDialect: () => undefined,
          settings: () => ({
             config: {
                name: "lake",
@@ -637,4 +641,34 @@ it("sends an operator to the database for what a contract does not hold yet, and
    expect(waits.why).toContain("once it can read it");
    expect(waits.why).not.toContain("new version");
    expect((await says("captured")).why).toContain("Publish a new version");
+});
+
+it("lists an input whose connection is another kind of database as refused, also where breaks are only reported", () => {
+   const standing: InputStanding[] = ["moved", "gone"].map((handle) => ({
+      connectionName: "lake",
+      handle,
+      state: "broken",
+      overdue: false,
+      ...(handle === "moved" && { refusesAlways: true }),
+   }));
+   const permits = new VersionPermits({
+      checks: { standing: () => standing },
+      version: VERSION,
+      judgedBy: () => ({ contract: "captured", hostOwned: false }),
+   } as never);
+   const rows = () =>
+      permits.withStanding(
+         standing.map(({ connectionName, handle }) => ({
+            connectionName,
+            handle,
+         })),
+      );
+   const verdicts = () => rows().map((row) => row.verdict);
+   expect(verdicts()).toEqual(["refused", "refused"]);
+   setInputCheckModeForTests("observe");
+   try {
+      expect(verdicts()).toEqual(["refused", undefined]);
+   } finally {
+      setInputCheckModeForTests(undefined);
+   }
 });

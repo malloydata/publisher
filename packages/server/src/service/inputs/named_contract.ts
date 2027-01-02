@@ -42,7 +42,8 @@ import {
 import {
    type DecodedContract,
    decodeContractForms,
-   uncheckedTypeIn,
+   MENDS_CONTRACT,
+   unusableIn,
 } from "./contract";
 
 /** Where a request says a version's contract is. */
@@ -176,9 +177,9 @@ function decoded(
       }).decode(bytes);
       return { ...decodeContractForms(JSON.parse(text)), text };
    } catch (error) {
-      const unchecked = uncheckedTypeIn(error);
+      const unusable = unusableIn(error);
       throw new ContractLocationUnreadableError(
-         `The file at ${shown} is no contract that this release can read${unchecked ? `: ${unchecked}` : ""}.`,
+         `The file at ${shown} is no contract that this release can read${unusable ? `: ${unusable}. ${MENDS_CONTRACT}` : "."}`,
          "format_unsupported",
       );
    }

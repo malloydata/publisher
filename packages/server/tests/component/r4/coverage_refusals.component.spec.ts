@@ -53,6 +53,8 @@ interface Probe {
 }
 
 interface Scenario {
+   /** See `loadFixture`. */
+   rowsInFiles?: readonly string[];
    files: Record<string, string>;
    env?: Record<string, string>;
    includeRollups?: boolean;
@@ -73,11 +75,10 @@ async function load(s: Scenario, probes: Probe[]): Promise<Loaded> {
       },
    }).restore;
    await freshLoadPool();
-   const loader = await loadFixture({
-      ...DATA_FILES,
-      "raw.malloy": RAW_MODEL,
-      ...s.files,
-   });
+   const loader = await loadFixture(
+      { ...DATA_FILES, "raw.malloy": RAW_MODEL, ...s.files },
+      { rowsInFiles: s.rowsInFiles },
+   );
    const live = new Map<string, Outcome>();
    for (const p of probes) {
       live.set(
@@ -504,6 +505,7 @@ source: open_t is orders_raw -> { select: id, region, amount } extend {
 scenario(
    "a #(secure) given read by the stored source's own where:, #(materialize) with and without name=",
    {
+      rowsInFiles: ["orders_raw"],
       files: {
          "m.malloy": `##! experimental { persistence givens }
 import "raw.malloy"

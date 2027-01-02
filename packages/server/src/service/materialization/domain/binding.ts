@@ -71,6 +71,7 @@ import {
    type RefusedCode,
    type ResolverFacts,
 } from "./resolver";
+import type { SavedBases } from "./saved_bases";
 import type { RefusedReason } from "./types";
 import type { components } from "../../../api";
 
@@ -255,6 +256,11 @@ export interface Snapshot {
     * query compiles what it needs.
     */
    readonly models?: WrittenSaves;
+   /**
+    * What the plan's sources are written over: a query on a source whose file does not
+    * import what declares `refuse` is held by it. Absent: no plan made the snapshot.
+    */
+   readonly saved?: SavedBases;
 }
 
 /** What is saved of a version's models over its stored tables (`serve/saved_copy.ts` reads it). */
@@ -1363,3 +1369,18 @@ export function addressMoved(
       "filed under, so it holds another definition's rows"
    );
 }
+
+/**
+ * Whether `handle` is how a read of a table bound in `snapshot` names it on that
+ * connection. An entry with no binding says no connection.
+ */
+export const isBoundIn = (
+   { bindings, entries }: Pick<Snapshot, "bindings" | "entries">,
+   connectionName: string,
+   handle: string,
+): boolean => {
+   const named = bindings.filter((bound) => bound.virtualHandle === handle);
+   return named.length > 0
+      ? named.some((bound) => bound.connectionName === connectionName)
+      : Object.hasOwn(entries, handle);
+};

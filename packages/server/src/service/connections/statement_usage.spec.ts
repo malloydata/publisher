@@ -374,10 +374,13 @@ describe("which connections are metered", () => {
       it("the duration is the statement's, not the time until its record is emitted", async () => {
          const { spy, records } = captureUsage();
          restore = () => spy.mockRestore();
+         const started = performance.now();
          const { usage } = await meterStatement(base, async () => ({}));
+         const tookMs = performance.now() - started;
          await new Promise((resolve) => setTimeout(resolve, 60));
          usage.emit(5);
-         expect(records()[0].duration_ms as number).toBeLessThan(50);
+         // Rounded, so up to one more.
+         expect(records()[0].duration_ms as number).toBeLessThan(tookMs + 2);
       });
 
       it("a statement that fails emits its record at once, with no bytes_out, and rethrows", async () => {

@@ -19,6 +19,7 @@ import type { StartingEnvironment } from "../environment/environment";
 import type { MissingInput } from "../inputs/capture";
 import { asPublished, withPart } from "../inputs/capture_requests";
 import { keepsUntyped, type VersionContract } from "../inputs/contract";
+import { connectionsLeft } from "../inputs/contract_at_settings";
 import { inputRefused, shownInput } from "../inputs/missing_inputs";
 import { captureByManifest } from "./capture_by_manifest";
 import { captureSaves, type CaptureWith } from "./capture_saves";
@@ -33,6 +34,7 @@ import {
    madeVersion,
    refusalsBefore,
    type VersionAtStart,
+   withProject,
 } from "./kept_contracts";
 
 interface KeptCapture {
@@ -92,6 +94,7 @@ export async function captureKept(
               ...(await captureSaves(environment, row, {
                  ...of,
                  file,
+                 left: leftBy(environment, file),
                  published: since031 ? "since" : "before",
               }).catch(asNotMade(folder))),
            };
@@ -151,6 +154,7 @@ export async function captureKept(
       version: madeVersion(environment, row, {
          contract: captured.known,
          inputsHash,
+         written: made.written,
          isNamed,
          refusedBefore,
       }),
@@ -159,6 +163,16 @@ export async function captureKept(
       laterFormat,
       saved,
    };
+}
+
+/** The connections whose tables the version is refused, unless its environment follows them. */
+function leftBy(
+   environment: StartingEnvironment,
+   file: VersionContract | undefined,
+): ReadonlySet<string> | undefined {
+   if (!file || environment.tableMoves() === "follow") return undefined;
+   const on = withProject(environment);
+   return connectionsLeft(file, (name) => on.get(name));
 }
 
 /** A contract says it itself, as where a publish names it. */
@@ -190,6 +204,7 @@ export async function captureForRun(
       ...given,
       folder,
       file: contract,
+      left: leftBy(environment, contract),
       namedFile: undefined,
       published: isSince031(row, contract, requested) ? "since" : "before",
       background: true,

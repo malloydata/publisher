@@ -118,13 +118,17 @@ const COMPILE_SITES: Record<
          "compiles",
          "the files as written: an extract's outputs, and its live query",
       ],
-   "service/extracts/own_query.ts#ownTextModel _loadModelFromModelDef": [
+   "service/extracts/own_query.ts#compiledModel _loadModelFromModelDef": [
       "extends",
-      "the definitions that extracts share, with one extract's query",
+      "the definitions that extracts share, or a file as written, with one extract's query",
    ],
    "service/extracts/own_query.ts#ownTextRuntime new Runtime": [
       "compiles",
       "an extract's own query: for its target's columns in the job, and for the texts written",
+   ],
+   "service/extracts/own_query.ts#writtenFile new Runtime": [
+      "compiles",
+      "a file as written, for an extract's live query: the compile of ExtractBinder.writtenFiles, moved into the worker's job, over its inputs and with no connection. A save holds the file as rewritten",
    ],
    "service/governance/query_governor.ts#QueryGovernor.buildGraftedMaterializer _loadModelFromModelDef":
       ["extends", "a model with access conditions put in"],
@@ -136,6 +140,10 @@ const COMPILE_SITES: Record<
       ["extends", "a saved model over stored tables, for a query"],
    "service/materialization/serve/served_copy_serve.ts#ServedCopyServe.passLoader _loadModelFromModelDef":
       ["extends", "a served copy just compiled"],
+   "service/model/file_imports.ts#FileImports.compiled Malloy.compile": [
+      "compiles",
+      "an import of a file that one of these compiles, which Malloy would compile there",
+   ],
    "service/model/model_runtime.ts#createModelRuntime new Runtime": [
       "compiles",
       "a model file on the main thread",
@@ -201,6 +209,7 @@ const CATALOG_SQL_FILES = [
    "service/connections/azure_introspection.ts",
    "service/connections/connection.ts",
    "service/connections/gcs_s3_utils.ts",
+   "service/connections/real_columns.ts",
    "service/connections/same_catalog_tables.ts",
    "service/connections/types/databricks.ts",
    "service/connections/types/duckdb.ts",

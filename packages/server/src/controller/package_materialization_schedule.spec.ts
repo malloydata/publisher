@@ -40,6 +40,8 @@ function controllerFor(opts: {
    };
    const environment = {
       getPackage: sinon.stub().resolves(_package),
+      metadataForRead: (pkg: { getPackageMetadata(): unknown }) =>
+         pkg.getPackageMetadata(),
       describePackage: async () => metadata,
    };
    const environmentStore = fakeOf<PackageAdmin>({

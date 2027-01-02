@@ -46,7 +46,7 @@ const model = (fallback: "refuse" | "live") => {
    const keys = `freshness.window="1h" freshness.fallback="${fallback}"`;
    return `##! experimental.givens
 given: role :: string is 'a'
-source: raw is duckdb.sql("""SELECT * FROM (VALUES (1, 'a', 1), (2, 'a', 2), (3, 'b', 4)) t(id, category, amount)""")
+source: raw is duckdb.table("raw.csv")
 #(materialize) ${keys}
 source: by_role is raw -> { where: category = $role; group_by: category; aggregate: n is count() }
 source: views is raw extend {
@@ -69,6 +69,19 @@ source: rolled is raw extend {
 source: plain is raw extend { measure: n is count() }
 `;
 };
+
+const RAW = "id,category,amount\n1,a,1\n2,a,2\n3,b,4\n";
+
+/** `far` reaches `stored` through a file that `far.malloy` does not import. */
+const THROUGH_FILES = {
+   "near.malloy": `import "m.malloy"
+source: near is stored extend { where: id > 1 }
+`,
+   "far.malloy": `import "near.malloy"
+source: far is near extend { where: id < 3 }
+`,
+};
+const FAR = "run: far -> { aggregate: n }";
 
 /** Each query that calls what can never be built, and its live rows. */
 const NEVER_BUILT: [query: string, rows: unknown][] = [
@@ -101,6 +114,8 @@ interface Answer {
 }
 interface Warning {
    code?: string;
+   model?: string;
+   message?: string;
    subject?: string;
    reason?: string;
    neverLive?: boolean | null;
@@ -124,7 +139,11 @@ function served(fallback: "refuse" | "live", env: Record<string, string> = {}) {
    let mcp: Client;
 
    beforeAll(async () => {
-      pkg = writeSourcePackage(PKG, { "m.malloy": model(fallback) });
+      pkg = writeSourcePackage(PKG, {
+         "m.malloy": model(fallback),
+         "raw.csv": RAW,
+         ...THROUGH_FILES,
+      });
       server = await spawnServer({
          config: singlePackageConfig(ENV, { name: PKG, location: pkg.dir }),
          env,
@@ -159,8 +178,8 @@ function served(fallback: "refuse" | "live", env: Record<string, string> = {}) {
    };
 
    return {
-      async rest(query: string): Promise<Answer> {
-         const res = await fetch(`${api()}/models/m.malloy/query`, {
+      async rest(query: string, file = "m.malloy"): Promise<Answer> {
+         const res = await fetch(`${api()}/models/${file}/query`, {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ query, compactJson: true }),
@@ -175,9 +194,9 @@ function served(fallback: "refuse" | "live", env: Record<string, string> = {}) {
               }
             : { status: res.status, error: body as ErrorBody };
       },
-      async mcp(query: string): Promise<Answer> {
+      async mcp(query: string, modelPath = "m.malloy"): Promise<Answer> {
          const { isError, body } = await tool("execute_query", {
-            modelPath: "m.malloy",
+            modelPath,
             query,
          });
          if (!isError) return { status: 200, rows: body.rows };
@@ -192,13 +211,13 @@ function served(fallback: "refuse" | "live", env: Record<string, string> = {}) {
             },
          };
       },
-      async warnings(): Promise<Warning[]> {
+      async warnings(
+         isAsked = (code: string) => code.endsWith("-not-built"),
+      ): Promise<Warning[]> {
          const body = (await (await fetch(api())).json()) as {
             warnings?: Warning[];
          };
-         return (body.warnings ?? []).filter((w) =>
-            w.code?.endsWith("-not-built"),
-         );
+         return (body.warnings ?? []).filter((w) => isAsked(w.code ?? ""));
       },
       async reloadSummary(): Promise<SummaryItem[]> {
          const { isError, body } = await tool("reload_package", {});
@@ -239,6 +258,9 @@ function served(fallback: "refuse" | "live", env: Record<string, string> = {}) {
             }),
    };
 }
+
+const isThroughFiles = (code: string) =>
+   code === "freshness-refuse-through-files";
 
 const NOT_BUILT = [
    ["materialize-not-built", "by_role", "reads_given"],
@@ -318,6 +340,28 @@ describe("a published version that declares refuse", () => {
       }
    });
 
+   it("refuses a source that reaches it through files, warns of it, and names neither to who cannot see it", async () => {
+      const rest = await s.rest(FAR, "far.malloy");
+      expect(rest.error).toMatchObject({
+         code: 409,
+         reason: "SOURCE_REFUSED",
+         retry: "same_target",
+         finding: { code: "load-table-unbuilt" },
+      });
+      const mcp = await s.mcp(FAR, "far.malloy");
+      expect(mcp.error?.message).toBe(rest.error?.message);
+      const warnings = await s.warnings(isThroughFiles);
+      expect(warnings.map((w) => [w.model, w.subject])).toEqual([
+         ["far.malloy", "near"],
+      ]);
+      expect(warnings[0].message).toContain("`near` and `far` are");
+      for (const text of [rest.error, ...warnings].map((of) =>
+         JSON.stringify(of),
+      )) {
+         expect(text).not.toMatch(/[`" ]stored[`"]|m\.malloy/);
+      }
+   });
+
    it("answers live what declares nothing, and a query that the view does not cover", async () => {
       for (const query of UNDECLARED) {
          const rest = await s.rest(query);
@@ -342,8 +386,8 @@ describe("a published version that declares refuse", () => {
             outcome: "error",
             status: 409,
             package: PKG,
-            modelPath: "m.malloy",
          });
+         expect(["m.malloy", "far.malloy"]).toContain(String(record.modelPath));
          expect(record).not.toHaveProperty("servedFrom");
          expect(record).not.toHaveProperty("rowCount");
       }
@@ -357,6 +401,13 @@ describe("a published version that declares refuse", () => {
          servedBy: { kind: "materialized" },
       });
       expect((await s.mcp(REFINED)).rows).toEqual([{ n: 2 }]);
+      expect(await s.rest(FAR, "far.malloy")).toMatchObject({
+         status: 200,
+         rows: [{ n: 1 }],
+         servedBy: { kind: "materialized" },
+      });
+      // The warning says what can happen, and not only what does now.
+      expect(await s.warnings(isThroughFiles)).toHaveLength(1);
       for (const [query] of NEVER_BUILT) {
          expect((await s.rest(query)).status).toBe(409);
       }
@@ -375,6 +426,15 @@ describe("a published version that declares live", () => {
             w.neverLive,
          ]),
       ).toEqual(NOT_BUILT.map((w) => [...w, false]));
+   });
+
+   it("answers through files live, with no warning", async () => {
+      expect(await s.rest(FAR, "far.malloy")).toMatchObject({
+         status: 200,
+         rows: [{ n: 1 }],
+         servedBy: { kind: "live" },
+      });
+      expect(await s.warnings(isThroughFiles)).toEqual([]);
    });
 
    it("answers every query live on REST and MCP, as before", async () => {
@@ -421,6 +481,14 @@ describe("a watched package that declares refuse, under simulated materializatio
             measuredOn: "live",
          },
       });
+      expect(await s.rest(FAR, "far.malloy")).toMatchObject({
+         status: 200,
+         rows: [{ n: 1 }],
+         servedBy: { mode: "simulated" },
+      });
+      expect((await s.warnings(isThroughFiles)).map((w) => w.subject)).toEqual([
+         "near",
+      ]);
    });
 
    it("answers live what declares nothing", async () => {

@@ -198,6 +198,7 @@ const PLAN_STATE = new Set([
    "failed",
    "lastDerivationError",
    "lastRefreshFailedTransiently",
+   "isExtractPlanPending",
    "unboundAddresses",
    "unboundSince",
 ]);
@@ -336,8 +337,8 @@ const PLAN_READS: Ratchet = {
       ],
       "service/package/model.ts": [3, "hands queries the table catalog"],
       "service/package/package.ts": [
-         20,
-         "a load applies the plan and quotes table names by it, a bind re-plans and decides whether to recompile by it, an extract the plan refuses is not read, and its plan is made again while undecided, /status lists the entries it misses, and which connections its tables are on says whether its sandbox can close while idle; 8 for good: forwards the plan to its readers, or says that there is none, sets it for specs, and gives a run and a load's contract what its plan read",
+         21,
+         "a load applies the plan and quotes table names by it, a bind re-plans and decides whether to recompile by it, an extract the plan refuses is not read, and its plan is made again while undecided or once a connection its names were made from leads elsewhere, /status lists the entries it misses, and which connections its tables are on says whether its sandbox can close while idle; 8 for good: forwards the plan to its readers, or says that there is none, sets it for specs, and gives a run and a load's contract what its plan read",
       ],
       "service/query/index_query_guard.ts": [
          1,
@@ -369,7 +370,7 @@ const PLAN_READS: Ratchet = {
          incrementalCheckWarnings unprovenGenerationWarnings
          lateRowWarnings repeatedJoinOneKeyWarnings
          persistRefusalWarnings asOfBuildWarnings dataInliningWarnings
-         gateJoinFreshnessWarnings nativeSchemaWarnings
+         gateJoinFreshnessWarnings accessWarnings nativeSchemaWarnings
          incrementalPolicyAdvisories persistencePolicyWarnings`,
       "service/materialization/package_warnings.ts": `loadVerdictOfPlan repeatedJoinOneKeyWarnings
          unprovenGenerationWarnings lateRowWarnings
@@ -381,7 +382,7 @@ const PLAN_READS: Ratchet = {
       "service/materialization/simulated_build.ts": `plannedInstructions simulateTable refusedBeforeRender
          simulateBuildUnmetered`,
       "service/package/package.ts": `definitionReplanWarnings copiesAsIfBuilt lostWithFiles
-         planFailureWarnings`,
+         planFailureWarnings isPlanningExtracts`,
    },
 };
 

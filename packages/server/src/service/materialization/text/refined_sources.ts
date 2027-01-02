@@ -24,10 +24,13 @@ import {
 } from "./kept_ancestors";
 import {
    declarationSpans,
+   nameDeclaredAt,
    namesWritten,
    writtenBaseName,
 } from "./declaration_text";
 import type { SourceBase } from "../domain/package_plan";
+import type { SavedBases } from "../domain/saved_bases";
+import { mkSourceID } from "../../core/source_identity";
 import { textAt } from "../../core/text_span";
 import { detachedNode, type SourceMap } from "./source_map";
 
@@ -69,6 +72,13 @@ export interface QueryReads {
    ofCopy?: boolean;
    /** Whether a stored table answers for `sourceID`: what it is built on is not read. */
    answered?(sourceID: string): boolean;
+   /**
+    * Whether the rows of `sourceID`, as the answer compiled it, come from stored tables
+    * alone. Undefined for a source that the answer does not hold.
+    */
+   fromTables?(sourceID: string): boolean | undefined;
+   /** What the version's plan saved, for a source that the model does not hold. */
+   saved?: SavedBases;
 }
 
 /**
@@ -77,19 +87,45 @@ export interface QueryReads {
  */
 export function sourcesBuiltOn(
    reads: QueryReads,
-   texts: DeclarationTexts,
+   inModel: DeclarationTexts,
 ): Set<string> {
-   const { map, fileText, elsewhere } = texts;
+   const { saved } = reads;
+   // One that no model here holds is known by its name alone: its steps are saved.
+   const texts: DeclarationTexts = saved
+      ? {
+           ...inModel,
+           elsewhere: (id) =>
+              inModel.elsewhere?.(id) ??
+              (saved.known.has(id) ? { sourceID: id } : undefined),
+        }
+      : inModel;
+   const { map, fileText, elsewhere, scopes } = texts;
    const out = new Set<string>();
    const next = [
       ...reads.ids,
       ...writtenInPlace(reads, texts),
       ...namedByCaller(reads, texts),
    ];
-   for (let id = next.pop(); id !== undefined; id = next.pop()) {
+   // What a source whose rows come from stored tables is written over. Read last: a
+   // source that is reached in another way too is walked in full.
+   const behind: string[] = [];
+   for (;;) {
+      const inFull = next.length > 0;
+      const id = (inFull ? next : behind).pop();
+      if (id === undefined) break;
       if (out.has(id)) continue;
       out.add(id);
       if (reads.answered?.(id)) continue;
+      if (saved && Object.hasOwn(saved.bases, id)) {
+         const steps = saved.bases[id]!.map(({ base }) => base);
+         // The author's model can show what the table is made from, and not the stored
+         // source between: a file that imports an extension of it by name.
+         if (reads.fromTables?.(id) ?? !inFull) {
+            behind.push(...steps);
+            continue;
+         }
+         next.push(...steps);
+      }
       const def = nodeOf(id, texts)?.def;
       const url = (def as CompiledSource | undefined)?.location?.url;
       if (!def || typeof url !== "string") continue;
@@ -99,10 +135,18 @@ export function sourcesBuiltOn(
          url,
          fileText,
          elsewhere,
+         scopes,
       );
       // One that its text alone shows, whatever follows the name (`include { … }`).
       const written = baseWritten(def as CompiledSource, texts);
-      const stage = declaredStageBase(map, def, url, fileText, elsewhere);
+      const stage = declaredStageBase(
+         map,
+         def,
+         url,
+         fileText,
+         elsewhere,
+         scopes,
+      );
       // Each nearest first, and none past the first whose table answers.
       const chains = [map.chainOf(def), kept.map((a) => a.sourceID)].map(
          (chain) => {
@@ -270,6 +314,12 @@ function baseWritten(
       .find((n) => n.sourceID !== source.sourceID);
    if (same) return same.sourceID;
    const text = fileText(url);
+   if (text !== undefined && source.sourceID === undefined) {
+      // Of a file that the model holds no source of: by the name declared there.
+      const declared = nameDeclaredAt(text, range.start);
+      const id = declared && mkSourceID(declared, url);
+      if (id && nodeOf(id, { map, fileText, elsewhere })) return id;
+   }
    const name = text === undefined ? undefined : writtenBaseName(text, range);
    return text === undefined || name === undefined
       ? undefined

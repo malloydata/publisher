@@ -57,6 +57,8 @@ export function pinnedLoadSettings(
       watchEnvironments: [],
       "store.backend": "duckdb",
       "store.postgresUrl": undefined,
+      // A running server's store is not a check's to open, wherever it is.
+      "store.directory": undefined,
    };
    return Settings.fromWorkerData({
       ...data,
