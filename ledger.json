@@ -108,9 +108,10 @@
       "leaseUntil": null,
       "outputs": {},
       "evidence": [
-        "independent review passed at c80f2fc40f, code and security",
-        "red first: 22 of 85 tests fail without the change, none with it",
-        "build 53331778237 passed at that head; connection tests 53331782063 failed in one test, so a later head is being made"
+        "independent review passed at c80f2fc40f, and its delta at da4ef6f067, code and security; one more run by the reviewer is open and holds the merge",
+        "red first: 22 of the first commit's 85 tests fail without the change, none with it",
+        "the connection tests on c80f2fc40f (53331782063) failed in one test, which led to the second commit: an edit of a connection, or a plan of the extracts that failed, binds in full again; three new tests fail on the first commit alone",
+        "build 53344110649 and connection tests 53344113696 dispatched at da4ef6f067"
       ],
       "regressionTest": "tests/component/same_manifest_bind.component.spec.ts: the same manifest named again reads no stored table, and an entry, a connection or a storage destination that changed still binds in full",
       "rolloutCheck": "a repeated PUT of an unchanged manifest answers at once, and reads no table of the stored sources"
@@ -126,15 +127,20 @@
         "title": "A start no longer waits without end for a database that does not answer"
       },
       "doneCheck": "test-first evidence; one full independent review passed at the final head; security review where its paths need one; patch gates pass; patch changeset; merged into release/0.33.1",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
+      "outputs": {
+        "pr": 3642,
+        "reviewedHead": "7e9a6cd3f0bea5562e1c8f190b443f1c884fce80",
+        "commit": "3213ff2c4d9889de8a3cbe292001ba95cc688fd7"
+      },
       "evidence": [
         "approved for 0.33.1 by the maintainer, by name, on 2027-01-02",
         "independent review passed at 7e9a6cd3f0, code and security",
         "red first: two of the three new tests fail without the change, one of them by hanging to its limit; the third fails on an earlier version of the change",
-        "build 53339599112 and connection tests 53339602755 dispatched at that head"
+        "build 53339599112 and connection tests 53339602755 passed at the reviewed head",
+        "merged into release/0.33.1 as 3213ff2c4d"
       ],
       "regressionTest": "start/extracts_recorded.spec.ts: a start does not wait without end for a database that never answers, waits for it once, and names it",
       "rolloutCheck": "a server whose managed database accepts connections and never answers is ready after about 30 seconds for each such database, and loadErrors names the package and the connection"
