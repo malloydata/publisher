@@ -4631,6 +4631,11 @@ export class ExtractBinder {
       { declaration: ExtractDeclaration; finding: ExtractRefusal }
    >();
 
+   /** Whether the last plan found something of an origin that a bound generation outlasts. */
+   get outlastsFinding(): boolean {
+      return this.outlastedBy.size > 0;
+   }
+
    private outlast(d: ExtractDeclaration, finding?: ExtractRefusal): void {
       const key = `${d.modelPath}\u0000${d.at.line}`;
       if (finding) this.outlastedBy.set(key, { declaration: d, finding });

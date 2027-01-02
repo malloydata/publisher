@@ -56,6 +56,9 @@ const CASES = [
    "timed",
    "during",
    "password",
+   "named",
+   "namedfail",
+   "namedaway",
 ] as const;
 type Case = (typeof CASES)[number];
 
@@ -605,17 +608,25 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
       await publish("busy");
       const address = await addressOf("busy");
       const built = await run("busy", instructing(address));
-      const file = path.join(temp("manifest"), "m.json");
       const { entries } = built.manifest as Json;
-      fs.writeFileSync(
-         file,
-         JSON.stringify({
-            builtAt: new Date().toISOString(),
-            strict: false,
-            entries,
-         }),
+      // A manifest named again at the same place is not bound again, and starts no
+      // plan: each bind here names the other of two that hold the same.
+      const files = ["m1.json", "m2.json"].map((name) =>
+         path.join(temp("manifest"), name),
       );
+      for (const file of files) {
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               builtAt: new Date().toISOString(),
+               strict: false,
+               entries,
+            }),
+         );
+      }
       const bind = async () => {
+         const file = files.shift()!;
+         files.push(file);
          const { status, body } = await send("PUT", `${at}/manifest`, {
             manifestLocation: file,
          });
@@ -711,6 +722,91 @@ describe.skipIf(!url)("an extract whose origin's database changed", () => {
          {},
          { g1: ["three"] },
       ]);
+   });
+
+   /** A host's manifest of the case's one generation, and how it names it. */
+   async function hostOf(c: Case) {
+      await publish(c);
+      const address = await addressOf(c);
+      const { manifest } = await run(c, instructing(address));
+      const manifestLocation = path.join(temp("manifest"), "m.json");
+      fs.writeFileSync(
+         manifestLocation,
+         JSON.stringify({
+            builtAt: new Date().toISOString(),
+            strict: false,
+            entries: (manifest as Json).entries,
+         }),
+      );
+      const name = async () => {
+         const at = `/packages/${c}/versions/1.0.0/manifest`;
+         const { status, body } = await send("PUT", at, { manifestLocation });
+         expect([status, body.message]).toEqual([200, undefined]);
+      };
+      return { address, name };
+   }
+   /** An edit binds its versions again after its answer. */
+   const editIsBound = () => Bun.sleep(2_000);
+
+   it("the same manifest named after an edit plans over where the connection leads, there and back, and once", async () => {
+      const { address: one, name } = await hostOf("named");
+      await name();
+      expect(await plansMade("named", name)).toBe(0);
+      await lead("named", "two");
+      await editIsBound();
+      await name();
+      const two = await addressOf("named");
+      expect(two).not.toBe(one);
+      await lead("named", "one");
+      await editIsBound();
+      await name();
+      expect(await addressOf("named")).toBe(one);
+      expect(await plansMade("named", name)).toBe(0);
+      // A reload in between takes nothing from it.
+      const reloaded = await send(
+         "GET",
+         "/packages/named?versionId=1.0.0&reload=true",
+      );
+      expect(reloaded.status).toBe(200);
+      await name();
+      expect(await addressOf("named")).toBe(one);
+   });
+
+   it("the same manifest named after a plan that failed makes it again", async () => {
+      const { address, name } = await hostOf("namedfail");
+      fs.writeFileSync(`${plansFile}.fail`, "");
+      try {
+         await name();
+      } finally {
+         fs.rmSync(`${plansFile}.fail`, { force: true });
+      }
+      await name();
+      expect(await addressOf("namedfail")).toBe(address);
+   });
+
+   it("the same manifest named after its managed database was away answers from the copy", async () => {
+      const { name } = await hostOf("namedaway");
+      const open = (isOpen: boolean) =>
+         admin.runSQL(
+            `ALTER DATABASE ${catalogDb} WITH ALLOW_CONNECTIONS ${isOpen}`,
+         );
+      const ask = async () => {
+         const at = "/packages/namedaway/models/m.malloy/query";
+         const { status, body } = await send("POST", at, { query: "run: x" });
+         return [status, body.reason ?? body.servedFrom];
+      };
+      await open(false);
+      try {
+         await admin.runSQL(
+            `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${catalogDb}'`,
+         );
+         await name();
+         expect(await ask()).toEqual([503, "EXTRACT_CATALOG_UNREADABLE"]);
+      } finally {
+         await open(true);
+      }
+      await name();
+      expect(await ask()).toEqual([200, "extract"]);
    });
 
    it("a standalone run plans again and builds under the new name", async () => {

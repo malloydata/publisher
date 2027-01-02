@@ -1170,6 +1170,12 @@ export interface VersionHolder {
       },
    ): Promise<Error | undefined>;
    /**
+    * Whether the version answers from `tables` already, as a bind of them would have it
+    * do: then it takes their digest alone, and reads no table. Call it under the
+    * version's lock.
+    */
+   bindsTheSame(version: VersionName, tables: BindFrom): Promise<boolean>;
+   /**
     * The environment's connections were edited: each of its versions is bound again,
     * soon. At once, one over a connection in `moved` answers from no stored table.
     */
@@ -5698,6 +5704,7 @@ export class Environment {
          new VersionStore(this.environmentPath),
          {
             prepareVersion,
+            isBoundAlready: (row, loaded) => this.isBoundAlready(row, loaded),
             isCurrent: (packageName, versionId, loaded) =>
                this.isCurrentCopy(packageName, versionId, loaded),
             loadVersion: async (packageName, _versionPath, version) => {
@@ -7068,6 +7075,53 @@ export class Environment {
       };
    }
 
+   /** See {@link VersionHost.isBoundAlready}. */
+   private async isBoundAlready(
+      row: Version,
+      loaded: Package,
+   ): Promise<boolean> {
+      const { packageName, versionId } = row;
+      const name = this.nameOf({ packageName, versionId });
+      const held = this.versionHolder.versionOf(
+         name.environmentName,
+         packageName,
+         versionId,
+      );
+      if (
+         simulationActive() ||
+         !held ||
+         held.error ||
+         held.record !== this.recordsOf.get(loaded) ||
+         !this.isMadeOfNow(loaded)
+      ) {
+         return false;
+      }
+      try {
+         await this.needManifest(row);
+      } catch {
+         // The bind reads it from the same fetch, and says why.
+         return false;
+      }
+      const signal = packageLoadSignal() ?? new AbortController().signal;
+      const tables = await this.tablesOfManifest(row, signal);
+      signal.throwIfAborted();
+      if (
+         !tables ||
+         tables === "away" ||
+         // An edit, or a plan begun, while the manifest was read.
+         !this.isMadeOfNow(loaded) ||
+         !(await this.versionHolder.bindsTheSame(name, tables))
+      ) {
+         return false;
+      }
+      logger.info("Build manifest unchanged; rebind skipped", {
+         environmentName: this.environmentName,
+         packageName,
+         versionId,
+      });
+      return true;
+   }
+
    /** See {@link VersionHost.prepareVersion}. */
    private async prepareVersion(
       row: Version,
@@ -7207,6 +7261,7 @@ export class Environment {
       { dryRun = false, isPublish = false } = {},
    ): Promise<Package> {
       const { packageName } = held.row;
+      const madeOf = this.copiesAreMadeOf();
       const isUnversioned = held.row.versionId === UNVERSIONED;
       const versionId = isUnversioned ? undefined : held.row.versionId;
       // One with no version is held to no contract.
@@ -7269,6 +7324,7 @@ export class Environment {
          ...this.versionHolder.served(held),
       });
       this.recordsOf.set(loaded, held.record);
+      this.madeOf.set(loaded, madeOf);
       // An extract plan that lands after the load may add to the warnings
       // of its access rules, which no read carries: they are logged then.
       if (!dryRun) {
@@ -7621,6 +7677,33 @@ export class Environment {
 
    /** The record that each copy answers from. */
    private readonly recordsOf = new WeakMap<Package, unknown>();
+   /**
+    * What each copy was made of. An edit binds its version again at most, and never
+    * makes another copy, so a bind in full is what plans its extracts over the edit.
+    */
+   private readonly madeOf = new WeakMap<
+      Package,
+      ReturnType<Environment["copiesAreMadeOf"]>
+   >();
+
+   /** What of the environment a copy takes in as it is made. */
+   private copiesAreMadeOf() {
+      return {
+         connections: this.connectionGeneration,
+         destinations: this.destinationMalloyConfig,
+      };
+   }
+
+   /** Whether a copy made now would be made of the same, and plan no better. */
+   private isMadeOfNow(loaded: Package): boolean {
+      const then = this.madeOf.get(loaded);
+      const now = this.copiesAreMadeOf();
+      return (
+         then?.connections === now.connections &&
+         then.destinations === now.destinations &&
+         loaded.hasGoodExtractPlan()
+      );
+   }
 
    /** Whether `loaded` is of what is held now: a try may have found more since. */
    private isCurrentCopy(

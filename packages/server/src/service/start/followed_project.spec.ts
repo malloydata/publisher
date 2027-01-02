@@ -289,6 +289,25 @@ const refusal = {
    ],
 };
 
+it("reads the table in the project of now when its host names the same manifest again", async () => {
+   await publish(USERS);
+   const manifest = path.join(stand.directory, "host.json");
+   fs.writeFileSync(manifest, JSON.stringify({ entries: {} }));
+   const put = () =>
+      stand.server.environment
+         .getVersionService()!
+         .setManifest("pkg", "1.0.0", manifest);
+   const bound = await put();
+   expect(await put()).toBe(bound);
+   // Right behind the edit, and once the version is compiled again.
+   await edit({ project: "q" }, { waits: false });
+   expect(await put()).not.toBe(bound);
+   expect(await ask("users")).toMatchObject(rows(5));
+   await settled();
+   await put();
+   expect(await ask("users")).toMatchObject(rows(5));
+}, 60_000);
+
 it("reads the table in the project of now, and back, with the contract as it was", async () => {
    await publish(USERS);
    expect(await ask("users")).toMatchObject(rows(2));

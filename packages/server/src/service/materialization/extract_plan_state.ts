@@ -80,6 +80,16 @@ export class ExtractPlanState {
       return this.pending;
    }
 
+   /** Whether the plan in force is the last one started, and leaves nothing open. */
+   get isDecided(): boolean {
+      return (
+         this.landed &&
+         !this.hasFailed &&
+         !this.pending &&
+         !this.plan.some((p) => p.refusal?.undecided)
+      );
+   }
+
    /** Whether no plan is in force because its planning failed. */
    get failedFirst(): boolean {
       return this.hasFailed && !this.landed;
@@ -113,11 +123,7 @@ export class ExtractPlanState {
       landed: () => Promise<void>,
    ): Promise<void> {
       if (this.pending) return;
-      const isDecided =
-         this.landed &&
-         !this.hasFailed &&
-         !this.plan.some((p) => p.refusal?.undecided);
-      if (isDecided) return;
+      if (this.isDecided) return;
       const planning = this.underway ?? this.start(plan, landed);
       await within(planning, this.timeoutMs, () => undefined, { unref: true });
    }

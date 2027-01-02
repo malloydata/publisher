@@ -139,6 +139,11 @@ export interface VersionHost<P> {
          needsManifest: boolean;
       },
    ): Promise<PreparedCopy<P>>;
+   /**
+    * Whether `loaded` answers from the manifest that `row` names, so that a bind of it
+    * would change nothing. Called under the version's lock.
+    */
+   isBoundAlready?(row: Version, loaded: P): Promise<boolean>;
    /** See {@link VersionCacheHooks.isCurrent}: of a host that holds its versions. */
    isCurrent?(packageName: string, versionId: string, loaded: P): boolean;
    /** Release a loaded version's connections; it is no longer served. */
@@ -2214,19 +2219,35 @@ export class VersionService<P = unknown> {
       const { packageName, versionId, contentHash } = current;
       if (current.archived) throw versionArchived(packageName, versionId);
       const row = await this.restoreIfMissing(current);
+      const answers = this.cache.peek(packageName, versionId);
+      // Where its row says all that the bind would write.
+      const mayBeBound =
+         manifestLocation !== null &&
+         manifestLocation === current.manifestPath &&
+         isHostOwner(rowOwner(current)) &&
+         !contract &&
+         !bindingRecord &&
+         !ofPackage;
       const prepared = await this.sharingManifestFetches(
-         () =>
-            host.prepareVersion(
-               { ...row, manifestPath: manifestLocation },
-               {
-                  ...(contract && {
-                     publish: { contract, accepted: true },
-                  }),
-                  needsManifest,
-               },
-            ),
+         async () =>
+            answers !== undefined &&
+            mayBeBound &&
+            (await host.isBoundAlready?.(row, answers))
+               ? { isBoundTo: answers }
+               : host.prepareVersion(
+                    { ...row, manifestPath: manifestLocation },
+                    {
+                       ...(contract && {
+                          publish: { contract, accepted: true },
+                       }),
+                       needsManifest,
+                    },
+                 ),
          preread,
       );
+      if ("isBoundTo" in prepared) {
+         return { loaded: prepared.isBoundTo, version: row, promoted: false };
+      }
       const { loaded } = prepared;
       let bound: Awaited<ReturnType<VersionRegistry["bindVersion"]>>;
       let isPassedOver = false;

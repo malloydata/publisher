@@ -60,6 +60,11 @@ interface VersionBinding {
    bound?: BoundVersion;
    /** What the bind read, which a later one may go on from. */
    reads?: BindReads;
+   /**
+    * One bind read each table of a manifest and left none out, so a bind of the same
+    * entries gives the same again. What changes it otherwise drops this.
+    */
+   isSettled?: true;
 }
 
 /** What there is of one model file. */
@@ -77,7 +82,6 @@ const NOTHING_BOUND: VersionBinding = { tables: {} };
 /** A version as one query sees it. */
 class ServedVersion {
    private readonly files: ReadonlyMap<string, ModelFile>;
-   private readonly facts = new Map<string, ModelFacts>();
    /**
     * Which load answers: another when the version's content, its inputs or what
     * is bound change. Undefined before the first compile.
@@ -89,6 +93,7 @@ class ServedVersion {
       readonly binding: VersionBinding,
       /** Why a save could not be made again, by key. A bind does not change it. */
       readonly lost: Map<string, Error>,
+      private readonly facts = new Map<string, ModelFacts>(),
    ) {
       this.files = new Map(
          compiled?.version.files.map((file) => [file.path, file]),
@@ -104,6 +109,28 @@ class ServedVersion {
                  ? { binding: tables }
                  : null,
          );
+   }
+
+   /** It answers from the same tables, whose manifest has these bytes now. */
+   withManifestDigest(digest: string): ServedVersion {
+      const { compiled, binding, lost, facts } = this;
+      const { bound } = binding;
+      return new ServedVersion(
+         compiled,
+         {
+            ...binding,
+            manifestDigest: digest,
+            ...(bound && {
+               bound: {
+                  ...bound,
+                  status: { ...bound.status, boundManifestDigest: digest },
+                  ...(bound.row && { row: { ...bound.row, digest } }),
+               },
+            }),
+         },
+         lost,
+         facts,
+      );
    }
 
    /** The model file at `path` in the package. Undefined: there is none. */
@@ -277,7 +304,7 @@ export class VersionRecord {
    }
 
    private withoutPassedKeys(addresses: ReadonlySet<string>): void {
-      const { bound, written, ...binding } = this.now.binding;
+      const { bound, written, isSettled: _, ...binding } = this.now.binding;
       if (!bound) return;
       this.bind({
          ...binding,
@@ -294,6 +321,11 @@ export class VersionRecord {
    forgetFacts(): void {
       const { compiled, binding, lost } = this.now;
       this.now = new ServedVersion(compiled, binding, lost);
+   }
+
+   /** The manifest that is bound was written again, and holds the same entries. */
+   isWrittenAgain(digest: string): void {
+      this.now = this.now.withManifestDigest(digest);
    }
 
    /** Bind `next` in place of all that is bound. */
