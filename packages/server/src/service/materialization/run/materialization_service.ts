@@ -359,7 +359,7 @@ function extractInstructionsSplit(
  * answers, the answer leaves an upstream unread or changes the columns, or
  * a table's age is unknown. Never the origin's raw rows.
  */
-async function storedReadFor(
+export async function storedReadFor(
    order: ExtractBuildOrder,
    run: Pick<RunScope, "startedAt" | "orchestrated">,
    target: RunTarget,
@@ -389,7 +389,24 @@ async function storedReadFor(
          "this server cannot route its query over stored tables",
       );
    }
-   const answered = await target.pkg.storedReadOf(p, built.entries);
+   // Each table's anchor, as the run stamps it: its build's start, or the
+   // oldest table that build read; a carried or untouched table keeps
+   // its own. The query is routed over them stamped: a table with a bound
+   // and no age reads as past it.
+   const stamped = stampDataAsOf(
+      built.entries,
+      declaredFreshnessIndex(
+         target.pkg.getBuildPlan({ mechanism: "stored" }),
+         target.pkg.getExtractPlan?.(),
+      ),
+      new Set([
+         ...Object.keys(derived.carried),
+         ...Object.keys(derived.untouched ?? {}),
+      ]),
+      new Date(run.startedAt),
+      built.readFrom,
+   );
+   const answered = await target.pkg.storedReadOf(p, stamped);
    if ("notAnswered" in answered) {
       if (answered.code === EXTRACT_GATE_REFUSAL) {
          throw new ExtractCallerDependentError(answered.notAnswered);
@@ -411,28 +428,12 @@ async function storedReadFor(
       const { sql, compiled } = answered;
       return { sql, compiled, upstreams: [], isFromOrigin: true };
    }
-   // Each table's anchor, as the run stamps it: its build's start, or the
-   // oldest table that build read; a carried or untouched table keeps
-   // its own.
-   const anchors = stampDataAsOf(
-      built.entries,
-      declaredFreshnessIndex(
-         target.pkg.getBuildPlan({ mechanism: "stored" }),
-         target.pkg.getExtractPlan?.(),
-      ),
-      new Set([
-         ...Object.keys(derived.carried),
-         ...Object.keys(derived.untouched ?? {}),
-      ]),
-      new Date(run.startedAt),
-      built.readFrom,
-   );
    return {
       sql: answered.sql,
       compiled: answered.compiled,
       upstreams: [...answered.reads].sort().map((id) => {
          const entry = built.entries[id];
-         const dataAsOf = anchors[id]?.dataAsOf;
+         const dataAsOf = stamped[id]?.dataAsOf;
          // The build read: its generation; an entry written before stored
          // generations (read until 1.0.0) is named by its builtAt.
          // deprecation:stored-entry-without-generation

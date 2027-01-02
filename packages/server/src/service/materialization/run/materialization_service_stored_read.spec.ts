@@ -4,12 +4,13 @@
 /**
  * The checks an extract over stored tables' routed read must pass before it
  * is built from it (materialization_service.ts, `storedAnswerProblem`): one
- * that leaves a stored upstream unread would read the origin in its place.
+ * that leaves a stored upstream unread would read the origin in its place. And
+ * what its query is routed over (`storedReadFor`): each table with its age.
  */
 
 import { describe, expect, it } from "bun:test";
 import type { PlannedExtract } from "../domain/extract_generation";
-import { storedAnswerProblem } from "./materialization_service";
+import { storedAnswerProblem, storedReadFor } from "./materialization_service";
 
 const upstream = (sourceEntityId: string, origin: string, label: string) => ({
    sourceEntityId,
@@ -81,5 +82,54 @@ describe("an extract's stored read, checked before it is built from", () => {
       expect(
          storedAnswerProblem(p, answer(["m_addr"], { columns: ["id"] })),
       ).toContain("answers the columns id, where it holds id, total");
+   });
+});
+
+describe("the tables an extract's query is routed over", () => {
+   it("each have their age, one that this run built as old as the run", async () => {
+      const startedAt = Date.parse("2026-01-02T00:00:00.000Z");
+      const keptAsOf = "2026-01-01T00:00:00.000Z";
+      const table = (name: string) => ({
+         physicalTableName: name,
+         generation: 1,
+      });
+      const ages: Record<string, string | undefined> = {};
+      const read = await storedReadFor(
+         {
+            planned: planned([
+               upstream("new", "materialize", "n"),
+               upstream("kept", "materialize", "k"),
+            ]),
+         } as never,
+         { startedAt, orchestrated: false },
+         {
+            pkg: {
+               getBuildPlan: () => null,
+               storedReadOf: async (
+                  _planned: unknown,
+                  entries: Record<string, { dataAsOf?: string }>,
+               ) => {
+                  for (const [id, e] of Object.entries(entries)) {
+                     ages[id] = e.dataAsOf;
+                  }
+                  return answer(["new", "kept"], { sql: "SELECT 1" });
+               },
+            },
+         } as never,
+         { carried: { kept: {} } } as never,
+         {
+            entries: {
+               new: table("t_new"),
+               kept: { ...table("t_kept"), dataAsOf: keptAsOf },
+            },
+         } as never,
+      );
+      const expected = { new: "2026-01-02T00:00:00.000Z", kept: keptAsOf };
+      expect(ages).toEqual(expected);
+      expect(
+         Object.fromEntries(
+            read.upstreams.map((u) => [u.sourceEntityId, u.dataAsOf]),
+         ),
+      ).toEqual(expected);
    });
 });
