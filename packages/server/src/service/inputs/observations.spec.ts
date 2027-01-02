@@ -123,6 +123,10 @@ describe("InputObservations", () => {
          );
          expect(observations.seen("e", "other", text, of)).toBeUndefined();
          expect(hash).toHaveBeenCalledTimes(3);
+         // Another text of the same kind.
+         const other = { ...text, asked: "SELECT 2" };
+         expect(observations.seen("e", "db", other, of)).toBeUndefined();
+         expect(hash).toHaveBeenCalledTimes(4);
          // A check found something else since.
          await record(2, GONE, { input: text });
          expect(seenOf(text)).toBeNull();
