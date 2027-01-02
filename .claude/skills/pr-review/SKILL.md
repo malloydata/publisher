@@ -77,9 +77,8 @@ diff needs ([Review depth](../../../docs/release-process.md#review-depth)).
    (REVIEW.md item 5, "Rollback safety").
 3. **A delta review** reads only the commits since the head you last reviewed. It checks each
    earlier finding against the code now, and comments only on changed lines, with no nits.
-   **A batch** of PRs that share files gets one review, of its range-diffs and conflict resolutions,
-   and one run of the checks
-   ([Batches of PRs that share files](../../../docs/release-process.md#batches-of-prs-that-share-files)).
+   **A group** of reviewed PRs gets one run of the checks, on its combined version
+   ([Groups tested once](../../../docs/release-process.md#groups-tested-once)).
 4. **The cap.** A PR gets at most two counted delta reviews. If fixes need a third, stop and hand the
    PR to the maintainer with the open findings: a third round means the change or the review went
    wrong, which a person decides. A patch's fix stops after
@@ -97,11 +96,12 @@ evidence when there is one: the head SHA you reviewed, the verdict line from REV
 each finding with its label, file and line. The verdict holds only for that SHA. You do not write
 the ledger; whoever started you records your report.
 
-For a PR into a `release/<minor>` branch, which runs no CI, you also run the local checks yourself,
+For a PR into a `release/<minor>` branch you also run the local checks yourself, beside
+[its full runs](../../../docs/release-process.md#the-full-runs) on GitHub, which the coordinator dispatches,
 never taking the author's word for them (every agent pushes as the maintainer, so an author's run is
 self-reported): in a scratch worktree of the head you reviewed (`git worktree add <dir> <sha>` under your scratchpad, then
 `bun install`), run `bun run test:drift`, the typecheck, lint and prettier on the
-touched files, and the specs for what changed (not the full suites, which run on the branch). Run
+touched files, and the specs for what changed (not the full suites, which the full runs cover). Run
 them as `node scripts/release/review-tier.mjs <base>..<head> --run` in that worktree: it derives the
 list from the diff (drift, typecheck and lint; the specs the diff touches; each changed module's
 own spec; the specs importing a changed module, one hop out, or for a golden spec through its test helpers; the specs that read a changed file from disk) and prints the result block,
@@ -110,7 +110,7 @@ A spec file that ran no test prints as `spec:<path>=skipped`: say in your report
 The block names the head by its full 40-character sha, as printed: a shorter prefix reads as a fail. The block is your run, never the author's claim: do not accept one the author pasted. Put the block in your report, as printed, with `fail` in place of `pass` while a major finding
 remains. Only the maintainer's main session posts it on the PR, as the end of your verdict's
 comment, as it alone posts approvals; you never post it, and neither does the agent that started
-you. It is the one marker `merge-when-green.mjs` needs to merge it, unless
+you. With the full runs passed at the same head, it is what `merge-when-green.mjs` needs to merge it, unless
 [the maintainer is asked](../../../docs/release-process.md#what-the-agent-decides-and-what-it-asks). On a
 release-branch PR, posting the marker and marking the PR ready (`gh pr ready <pr>`) are one step,
 so a marked PR is never left as a draft.
@@ -169,7 +169,7 @@ a staged rollout, is what earns a role more trust (decided 2026-12-20).
 ## Decide, ask, never
 
 - **Decide:** whether a finding is real, its label, and whether a delta is trivial.
-- **Ask** (in the report, for the coordinator's digest): a finding that turns on something
+- **Ask** (in the report, for the coordinator's status page): a finding that turns on something
   the maintainer is asked about. Rules:
   [What the agent decides, and what it asks](../../../docs/release-process.md#what-the-agent-decides-and-what-it-asks).
 - **Never:** fix the code yourself, approve or merge, review a PR you wrote or helped write, or

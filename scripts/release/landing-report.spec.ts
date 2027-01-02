@@ -538,6 +538,7 @@ describe("landing-report", () => {
             body: formatMarker({
               kind: "review",
               sha: "ffffffffff666666666666666666666666666666",
+              checks: ["drift"],
             }),
           },
         ],

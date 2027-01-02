@@ -371,6 +371,8 @@ describe("--generate", () => {
       "`file:line`",
       "**The failing test first,**",
       "**Conflicts**",
+      "gh workflow run build.yml --ref",
+      "gh workflow run connection-integration-tests.yml --ref",
       "**Ask categories**",
       "**Warning:** this row crosses 2 domains",
       "plan-check.mjs docs/plans/0.99.0-plan.md --row C1",

@@ -34,6 +34,7 @@ import {
   withFirstFailure,
 } from "./branch-watch.mjs";
 import { TransientError } from "./required-checks.mjs";
+import { FULL_RUNS } from "./merge-when-green.mjs";
 
 const NOW = Date.parse("2026-12-20T20:00:00Z");
 type Check = {
@@ -1637,6 +1638,12 @@ describe("acting on a red branch", () => {
     expect(create).toContain("branch-fix");
     expect(create).toContain("release/0.29");
     expect(create.join(" ")).toContain(FAILED[0].url);
+    // It merges only after the full runs on its own head, so the body starts with them.
+    for (const w of FULL_RUNS) {
+      expect(create.join(" ")).toContain(
+        `gh workflow run ${w} --ref revert/c0ffee1234`,
+      );
+    }
     // A second poll finds the open revert and opens no other.
     expect(step(redState(FIX_WINDOW_MINUTES + 6))).toBe("await-revert");
     expect(creates(w)).toHaveLength(1);

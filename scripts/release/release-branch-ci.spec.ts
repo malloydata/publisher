@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { evaluate } from "./actions-expression";
 import { PATH_FILTERED_WORKFLOWS, WINDOWS_ROLLUP } from "./branch-watch.mjs";
+import { FULL_RUNS } from "./merge-when-green.mjs";
 import {
   everyWindowsJob,
   MAC_JOBS,
@@ -25,8 +26,8 @@ import {
 } from "./unavailable-macs.mjs";
 
 // CI for release branches (docs/release-process.md, "What runs where"): a PR
-// into release/<minor> runs no CI (its independent reviewer's clean local run
-// stands in, and DCO is a GitHub App), while every push to release/<minor>, one
+// into release/<minor> starts no CI (its full runs are dispatched, and
+// merge-when-green.mjs reads them; DCO is a GitHub App), while every push to release/<minor>, one
 // per merge, runs what a push to main runs plus the Playwright suite and the
 // path-filtered suites, and is never cancelled, so the branch watcher can map a
 // red run to its merge. The
@@ -99,8 +100,17 @@ describe("release branch CI", () => {
     },
   );
 
-  // What still reaches a PR into a release branch is advisory: no merge waits
-  // on it (merge-when-green.mjs reads only DCO there). The Release check is a
+  // A PR into a release branch merges on its own full runs, dispatched on its
+  // branch: no event starts them, so each must take a dispatch.
+  it.each(FULL_RUNS)(
+    "%s can be dispatched on the branch of a PR into a release branch",
+    (file) => {
+      expect("workflow_dispatch" in on(file)).toBe(true);
+    },
+  );
+
+  // What still reaches a PR into a release branch by itself is advisory: no
+  // merge waits on it. The Release check is a
   // title lint; the platform suites run there only with their label.
   it("only the advisory workflows reach a PR into a release branch", () => {
     const reached = readdirSync(WORKFLOWS)

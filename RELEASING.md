@@ -264,7 +264,7 @@ changes nothing about what ships.
                        (each step marks the commit: publisher/npm, /docker, /release)
 ```
 
-Agents merge a PR into `main` with `merge-when-green.mjs`, an admin merge pinned to the reviewed head; a
+Agents merge a PR, into `main` or a release branch, only with `merge-when-green.mjs`, an admin merge pinned to the reviewed head; a
 person uses the merge queue, which may land several PRs in one push. The jobs live in
 `.github/workflows/release.yml`, and the gates in `.github/workflows/release-gates.yml`.
 
@@ -362,8 +362,8 @@ fails.
 ## Minor releases: release branches
 
 From 0.29.0 a minor is built on a release branch, `release/<major>.<minor>`: its PRs squash-merge
-into it with an agent review and the reviewer's clean local run (no CI on the PR; CI runs on each
-merge, watched by `scripts/release/branch-watch.mjs`), `main` is merged into it once, at the end,
+into it with an agent review, the reviewer's clean local run, and the full Linux build and connection
+tests dispatched on the PR's head (CI also runs on each merge, watched by `scripts/release/branch-watch.mjs`), `main` is merged into it once, at the end,
 and the branch lands on `main` as one merge commit after a single release review.
 [docs/release-process.md](docs/release-process.md#2-build-the-release-branch) is the process;
 `scripts/release/merge-when-green.mjs` merges and `scripts/release/surface-report.mjs` writes the

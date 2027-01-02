@@ -40,7 +40,8 @@
 // The schema is the release-run skill's shape plus, per step, `regressionTest`
 // and `rolloutCheck` (required on a patch's `fix-` steps), and per release
 // `patchGates` (required on a patch), `namedExceptions`, `routedOut` (to a
-// version or "backlog") and `waivers` (a process rule set aside, by whom).
+// version or "backlog") and `waivers` (a process rule set aside, by whom; one
+// of PATCH_LIMITS also has `items` and `quote`).
 // `caps.fixes` (required on a patch) counts a patch's user-visible `fix-` steps; a step with
 // `"userVisible": false` is behaviour-preserving work (refactor, dead code,
 // tests, docs) that rides without a slot, and once done it must record a
@@ -135,7 +136,15 @@ const RUN_KEYS = [
 ];
 /** A patch-gate id: `<surface>:<item>`, the surface one the gate reports. */
 const SURFACE_NAMES = SURFACES.map(([name]) => name);
-const WAIVER_KEYS = ["rule", "why", "approvedBy", "date"];
+const WAIVER_KEYS = ["rule", "why", "approvedBy", "date", "items", "quote"];
+/** The most user-visible fixes in one patch. */
+export const FIX_LIMIT = 5;
+/**
+ * The two limits of a patch that its landing is held to (patch-landing.mjs). A
+ * waiver of one names, in `items`, what goes past it (patch-gate ids, or the
+ * `fix-` steps beyond the limit), and quotes the maintainer's yes in `quote`.
+ */
+export const PATCH_LIMITS = { gate: "patch gate", fixes: "five fixes" };
 /** Where a fix routed out of a release goes: another release, or the backlog. */
 export const BACKLOG = "backlog";
 const isRouteTarget = (v) => v === BACKLOG || VERSION.test(String(v));
@@ -168,6 +177,12 @@ const isIssue = (v) => Number.isInteger(v) && v > 0;
 export function isPatch(release) {
   return VERSION.test(release ?? "") && !release.endsWith(".0");
 }
+
+/** The user-visible fix steps of a patch, the ones that take a slot. */
+export const fixSlots = (ledger) =>
+  (Array.isArray(ledger?.steps) ? ledger.steps : []).filter(
+    (s) => isObject(s) && /^fix-/.test(s.id ?? "") && s.userVisible !== false,
+  );
 
 /** Whether one evidence item records a patch-gate pass: an object with
  * `"patchGate": "pass"` and a `run` link. */
@@ -337,6 +352,16 @@ export function validate(ledger, { now = new Date() } = {}) {
         for (const k of ["rule", "why", "approvedBy"]) {
           if (!isText(w[k])) bad(`${at}.${k} must be text`);
         }
+        const limit = Object.values(PATCH_LIMITS).includes(w.rule);
+        if ((limit || "quote" in w) && !isText(w.quote)) {
+          bad(`${at}.quote must be the maintainer's words`);
+        }
+        if (
+          (limit || "items" in w) &&
+          !(Array.isArray(w.items) && w.items.length && w.items.every(isText))
+        ) {
+          bad(`${at}.items must list what goes past the rule`);
+        }
         if (!isDate(w.date)) {
           bad(`${at}.date must be a date such as 2026-12-20`);
         }
@@ -453,9 +478,7 @@ export function validate(ledger, { now = new Date() } = {}) {
     }
   }
   // A patch's fixes cap counts only its user-visible fix steps.
-  const slots = steps.filter(
-    (s) => isObject(s) && /^fix-/.test(s.id ?? "") && s.userVisible !== false,
-  ).length;
+  const slots = fixSlots(ledger).length;
   if (patch && !Number.isFinite(ledger.caps?.fixes)) {
     bad(`${ledger.release} is a patch: it needs "caps.fixes"`);
   } else if (patch && slots > ledger.caps.fixes) {
@@ -583,7 +606,7 @@ export function summary(ledger) {
     out.push("", "## Waivers", "");
     for (const w of ledger.waivers) {
       out.push(
-        `- ${w.rule}: waived, ${stop(w.why)} Approved by ${w.approvedBy} on ${w.date}.`,
+        `- ${w.rule}: waived, ${stop(w.why)} Approved by ${w.approvedBy} on ${w.date}${w.quote ? `: "${w.quote}"` : ""}.${w.items ? ` Covers: ${w.items.join("; ")}.` : ""}`,
       );
     }
   }

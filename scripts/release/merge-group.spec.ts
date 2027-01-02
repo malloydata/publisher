@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { formatGroupMarker, newestGroupMarker } from "./markers.mjs";
-import { combine, defaultGit, GROUP_BASES, groupChecks, mergeGroup, parseArgs, runGroup } from "./merge-group.mjs";
+import { combine, defaultGit, groupChecks, mergeGroup, parseArgs, runGroup } from "./merge-group.mjs";
 import { parseCodeowners } from "./merge-when-green.mjs";
 
 const BASE = "release/0.31";
@@ -92,6 +92,17 @@ function world() {
     git(work, "push", "-q", "origin", `HEAD:${BASE}`);
   };
 
+  /** The dispatched runs, by workflow: what `gh` lists of a branch. */
+  const runs: Record<string, object[]> = { build: [], "connection-integration-tests": [] };
+  /** Both full runs of a version, as `over` says they went. */
+  const ran = (tree: string, over: object = {}) => {
+    for (const list of Object.values(runs)) {
+      list.push({
+        id: list.length + 1, branch: `group/${tree}`, event: "workflow_dispatch", sha: "0".repeat(40), tree,
+        status: "completed", conclusion: "success", url: "https://github.com/o/r/actions/runs/1", ...over,
+      });
+    }
+  };
   const merges: string[][] = [];
   const hooks: { beforeMerge?: (n: number) => void; afterMerge?: (n: number) => void; required?: string; answer?: (n: number) => { status: number; stderr: string } | null } = {};
   const squash = (n: number, subject: string) => {
@@ -132,6 +143,11 @@ function world() {
       return json({ headRefOid: p.head, title: p.title, viewerMergeBodyText: p.body });
     }
     if (url.includes("/rules/branches/")) return ok(hooks.required ?? "DCO\n");
+    const full = /\/actions\/workflows\/([a-z-]+)\.yml\/runs\?event=workflow_dispatch&branch=([^&]+)&/.exec(url);
+    if (full) {
+      const on = decodeURIComponent(full[2]);
+      return ok(runs[full[1]].filter((x) => (x as { branch: string }).branch === on).map((x) => JSON.stringify(x)).join("\n"));
+    }
     if (url.includes("/check-runs") || url.includes("/actions/runs")) return ok("");
     if (url.endsWith("/permission")) return ok("write\n");
     if (url.includes("/git/ref/heads/")) return ok(`${git(origin, "rev-parse", url.split("/git/ref/heads/")[1])}\n`);
@@ -160,7 +176,7 @@ function world() {
   const steps = (prs: number[], base = tip()) =>
     combine({ base, pulls: prs.map((pr) => ({ pr, head: pulls.get(pr)!.head, message: `${pulls.get(pr)!.title} (#${pr})\n` })), git: localGit });
   /** Post the marker a clean --run prints, changed by `over`. */
-  const tested = (prs: number[], over: object = {}) => {
+  const tested = (prs: number[], over: object = {}, full: object | null = {}) => {
     const base = tip();
     const made = steps(prs, base);
     const results = Object.fromEntries(groupChecks(made, localGit).map((c: string) => [c, "pass"]));
@@ -169,6 +185,7 @@ function world() {
       tree: made.at(-1)!.tree, results, ...over,
     });
     pulls.get(prs.at(-1)!)!.comments.push(by(marker));
+    if (full) ran(made.at(-1)!.tree, full);
     return made;
   };
   const merge = async (prs: number[], opts: object = {}) => {
@@ -179,7 +196,7 @@ function world() {
     });
     return { ...r, lines: lines.join("\n") };
   };
-  return { work, origin, git, localGit, write, open, pulls, tip, push, merges, hooks, steps, tested, merge, start, squash };
+  return { work, origin, git, localGit, write, open, pulls, tip, push, merges, hooks, steps, tested, merge, start, squash, ran };
 }
 
 /** Three PRs, two of which change one page. */
@@ -192,11 +209,11 @@ function three() {
 }
 
 describe("the arguments", () => {
-  it("take one listed base and 1 to 5 PRs, in order", () => {
-    expect(GROUP_BASES).toEqual([BASE, "release/0.32"]);
+  it("take one release branch and 1 to 5 PRs, in order", () => {
     expect(parseArgs(["--base", BASE, "--merge", "9", "7"])).toEqual({ base: BASE, mode: "merge", dryRun: false, prs: [9, 7] });
-    for (const base of ["main", "release/0.33", "release/0.31.1"]) {
-      expect(() => parseArgs(["--base", base, "1"])).toThrow("a group lands only on release/0.31");
+    for (const base of ["release/0.33", "release/0.33.1"]) expect(parseArgs(["--base", base, "1"]).base).toBe(base);
+    for (const base of ["main", "release/next", "fix/x"]) {
+      expect(() => parseArgs(["--base", base, "1"])).toThrow("a group lands only on a release branch");
     }
     expect(() => parseArgs(["1"])).toThrow("a group lands only on");
     expect(() => parseArgs(["--base", BASE])).toThrow("1 to 5");
@@ -352,6 +369,30 @@ describe("landing a group", () => {
     const r = await w.merge([3, 4]);
     expect(r.landed).toEqual([3, 4]);
     expect(r.lines).toContain("ran no test: scripts/new.spec.ts");
+  });
+  it("needs the full runs once, on the combined version, for every PR of the group", async () => {
+    const w = three();
+    w.open(4, { "scripts/new.mjs": "x\n" }, {}, "medium");
+    const group = [1, 4];
+    const last = w.tested(group, {}, null).at(-1)!;
+    await refused(w, group, `no dispatched run on the combined version (tree ${last.tree.slice(0, 10)}) of build.yml and connection-integration-tests.yml`);
+    expect((await w.merge(group)).why).toMatch(
+      // The commit is made again each time, with its own date; the tree stays.
+      new RegExp(`git push origin [0-9a-f]{40}:refs/heads/group/${last.tree} && gh workflow run build\\.yml --ref group/${last.tree}`),
+    );
+    w.ran(last.tree, { tree: "e".repeat(40) }); // another version, pushed to the same branch
+    await refused(w, group, "no dispatched run");
+    w.ran(last.tree, { conclusion: "failure" });
+    await refused(w, group, "did not pass on the combined version");
+    w.ran(last.tree, { status: "in_progress", conclusion: null });
+    await refused(w, group, "not finished on the combined version");
+    w.ran(last.tree);
+    expect(await w.merge(group)).toMatchObject({ landed: group, why: null });
+  });
+  it("needs no full runs for a group that is documentation only", async () => {
+    const w = three();
+    w.tested([1, 2, 3], {}, null);
+    expect((await w.merge([1, 2, 3])).landed).toEqual([1, 2, 3]);
   });
   it("refuses when the branch moved since the test", async () => {
     const w = three();

@@ -278,7 +278,7 @@ default given.
 ## 13. Done
 
 What must be true before the merge to `main`. Each criterion is checked by a script or a named
-person.
+person. From 0.34.0 two of them are limits: the memory a start needs, and the time of a usual restart.
 
 | Criterion | Checked by |
 | --------- | ---------- |
@@ -321,6 +321,14 @@ From 0.32.0 two more steps are here:
 - `sync-release-branch`: the one sync of `main`, after the last large PR and before the final test
   runs. Its Depends on names the last large PR's row.
 
+From 0.34.0 three more are here:
+
+- `restart-check-halfway` and `restart-check-scope`: the memory a start needs and the time of a usual restart, measured beside the
+  halfway load test and again before the scope closes, against the limits part 13 names
+  ([section 2](../release-process.md#2-build-the-release-branch), step 9).
+- `upgrade-before-scope`: the upgrade run that comes before the maintainer is asked about the scope
+  ([section 1](../release-process.md#1-plan-the-release)). Its done check is the written record of what users see and do.
+
 With part 4 this table seeds the ledger
 (`plan-check.mjs --generate`); status, leases, outputs and evidence are kept there, not here.
 
@@ -335,24 +343,24 @@ The reviewer marks each of the sixteen parts pass or fail. Kickoff is gated per 
 Design, Reservations), and lands only once it is ready to land (Consumers, Rollout, Monitoring).
 The release review needs every part passing, the three design reviews included.
 
-| Part               | Passes when                                                                                                                                                                                                            | Pass/fail |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| Scope              | Every item has an outcome and an issue; the deferred list exists                                                                                                                                                       |           |
-| Design             | No behavior change lacks a linked, approved design; the design-doc diff is present or "none" holds                                                                                                                     |           |
-| Breaking changes   | Every breaking item has its upgrade row and register entry                                                                                                                                                             |           |
-| PR breakdown       | No PR holds two features, crosses two domains or is likely over 100 files or about 5,000 changed lines; the minor has at most one large change; every dependency is a real code dependency; the critical path is named |           |
-| Reservations       | No number or name is claimed twice, here or in open PRs                                                                                                                                                                |           |
-| Consumers          | Every consumer change names its consumer PR, confirmer and date; every removal has a usage scan                                                                                                                        |           |
-| Deploy order       | Each change works with its neighbor one deploy older, in both directions                                                                                                                                               |           |
-| Test plan          | Every PR has its tiers; every platform-sensitive or storage change has a checkpoint; from 0.31.0, each heavy job has an owner, a time limit and a priority, and each major engine upgrade has its comparison           |           |
-| Risks and rollback | The floor is stated: the oldest version that can serve what this release wrote, proven by a test                                                                                                                       |           |
-| Decisions          | None marked "settle before kickoff" is open; each names the rows it blocks                                                                                                                                             |           |
-| Autonomy           | The ask list and the never list are written down                                                                                                                                                                       |           |
-| Budget and trigger | The target date is set; the trigger is written as conditions; each cap is set or `default`; no effort estimate                                                                                                         |           |
-| Done               | Each exit criterion can be checked by a script or a named person                                                                                                                                                       |           |
-| Rollout            | Every stage has a validation, a watch window, a promoter and a rollback trigger                                                                                                                                        |           |
-| Monitoring         | Every signal is a runnable query with a threshold and a previous-tag baseline; each breaking change has a signal showing it works                                                                                      |           |
-| Steps              | Every step has its dependencies, inputs and done check; from 0.31.0, the first full load test is a step at the halfway point; from 0.32.0, so are the early speed check of a large change and the one sync of `main`   |           |
+| Part               | Passes when                                                                                                                                                                                                                                                                   | Pass/fail |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| Scope              | Every item has an outcome and an issue; the deferred list exists                                                                                                                                                                                                              |           |
+| Design             | No behavior change lacks a linked, approved design; the design-doc diff is present or "none" holds                                                                                                                                                                            |           |
+| Breaking changes   | Every breaking item has its upgrade row and register entry                                                                                                                                                                                                                    |           |
+| PR breakdown       | No PR holds two features, crosses two domains or is likely over 100 files or about 5,000 changed lines; the minor has at most one large change; every dependency is a real code dependency; the critical path is named                                                        |           |
+| Reservations       | No number or name is claimed twice, here or in open PRs                                                                                                                                                                                                                       |           |
+| Consumers          | Every consumer change names its consumer PR, confirmer and date; every removal has a usage scan                                                                                                                                                                               |           |
+| Deploy order       | Each change works with its neighbor one deploy older, in both directions                                                                                                                                                                                                      |           |
+| Test plan          | Every PR has its tiers; every platform-sensitive or storage change has a checkpoint; from 0.31.0, each heavy job has an owner, a time limit and a priority, and each major engine upgrade has its comparison                                                                  |           |
+| Risks and rollback | The floor is stated: the oldest version that can serve what this release wrote, proven by a test                                                                                                                                                                              |           |
+| Decisions          | None marked "settle before kickoff" is open; each names the rows it blocks                                                                                                                                                                                                    |           |
+| Autonomy           | The ask list and the never list are written down                                                                                                                                                                                                                              |           |
+| Budget and trigger | The target date is set; the trigger is written as conditions; each cap is set or `default`; no effort estimate                                                                                                                                                                |           |
+| Done               | Each exit criterion can be checked by a script or a named person                                                                                                                                                                                                              |           |
+| Rollout            | Every stage has a validation, a watch window, a promoter and a rollback trigger                                                                                                                                                                                               |           |
+| Monitoring         | Every signal is a runnable query with a threshold and a previous-tag baseline; each breaking change has a signal showing it works                                                                                                                                             |           |
+| Steps              | Every step has its dependencies, inputs and done check; from 0.31.0, the first full load test is a step at the halfway point; from 0.32.0, so are the early speed check of a large change and the one sync of `main`; from 0.34.0, the two restart checks and the upgrade run |           |
 
 The three design reviews, marked with part 2:
 

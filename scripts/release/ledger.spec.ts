@@ -28,6 +28,7 @@ import {
   summary,
   transcriptUsage,
   validate,
+  PATCH_LIMITS,
 } from "./ledger.mjs";
 
 // The two live patch ledgers, as release-state/0281 and release-state/0282
@@ -383,6 +384,22 @@ describe("routed out to the backlog, the gates commit, waivers", () => {
     expect(validate(l, { now }).problems.join("\n")).toContain(
       "waivers[0].date must be a date",
     );
+    // A patch limit's waiver names what goes past it and quotes the yes.
+    l.waivers = [
+      {
+        rule: PATCH_LIMITS.fixes,
+        why: "a crash",
+        approvedBy: "the maintainer",
+        date: "2026-12-20",
+      },
+    ];
+    expect(validate(l, { now }).problems).toEqual([
+      "waivers[0].quote must be the maintainer's words",
+      "waivers[0].items must list what goes past the rule",
+    ]);
+    Object.assign(l.waivers[0], { quote: "yes", items: ["fix-6"] });
+    expect(validate(l, { now }).problems).toEqual([]);
+    expect(summary(l)).toContain('on 2026-12-20: "yes". Covers: fix-6.');
     l.waivers = {};
     expect(validate(l, { now }).problems).toContain("waivers must be a list");
   });

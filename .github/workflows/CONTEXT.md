@@ -12,7 +12,8 @@ workflow owns what, and the publishing rules that bite.
 
 `build.yml` is the entry point (pushes and PRs, a push to a release branch, `release/**`, as for
 `main` but coalesced, one group per branch and never cancelled, so every merge is covered by a run,
-while a PR into a release branch runs nothing here,
+while a PR into a release branch starts nothing here: this workflow and `connection-integration-tests.yml` are dispatched
+on its branch, and `merge-when-green.mjs` needs both passed on the head it merges,
 and the retired merge train's tip: a push to `train/**`, or a
 dispatch whose `checkpoint` input also starts `release-gates.yml` and `hammer-nightly.yml` on the
 train; docs/release-process.md). It does not run the test suites itself: it holds

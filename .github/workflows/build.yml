@@ -8,9 +8,10 @@ on:
   # sync merge of main) runs everything, as a push to main does. Runs are
   # coalesced, never cancelled (concurrency, below): every merge is covered by
   # a run, and the branch watcher bisects the merges a red run covers to find
-  # the one that caused it (docs/release-process.md, "The branch watcher"). A PR into a release branch runs nothing here: its independent
-  # reviewer's clean local run stands in, and the branch's push run tests it
-  # once merged. A PR stacked on another PR's branch still runs. train/** is the retired
+  # the one that caused it (docs/release-process.md, "The branch watcher"). A PR into a release branch starts nothing here: this
+  # workflow is dispatched on its branch, merge-when-green.mjs needs the run
+  # passed on the head it merges, and the branch's push run tests the
+  # combination. A PR stacked on another PR's branch still runs. train/** is the retired
   # merge train's tier, kept until 0.28's train is gone: a boarding's commit
   # carries `[skip ci]`, so GitHub starts no run for it; the coordinator pushes
   # a tip without it, or dispatches this workflow on the train.
