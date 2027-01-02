@@ -80,3 +80,9 @@ These are in earlier releases too.
   that could not be read, and that input can be read later while the column types of another table cannot. The source is
   then answered live, or refused under `freshness.fallback="refuse"`, until the types can be read.
   ([#3542](https://github.com/malloydata/publisher/issues/3542))
+- **A version that is deleted and published again with the same number can be refused.** This happens while work of the
+  deleted version still runs. The publish answers 424 `INPUTS_REFUSED`, and says "Cannot access file" of the package's own
+  files. Its advice, to restore the table or to correct the login, does not help here. Wait a short time and publish again,
+  or publish under a new version number. Rarely, waiting does not help, and a restart of the server does. No wrong data is
+  answered. The next release corrects it.
+  ([#3629](https://github.com/malloydata/publisher/issues/3629))
