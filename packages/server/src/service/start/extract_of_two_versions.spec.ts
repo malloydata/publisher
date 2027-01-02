@@ -38,7 +38,7 @@ type Project = keyof typeof ROWS;
 let bigQuery: BigQueryOverHttp;
 let lake: FileLake;
 let stand: HeldServer;
-/** The managed connection's session, whose catalog has the copies. */
+/** The storage destination's session, which has the lake and answers from the copies. */
 let session: DuckDBConnection;
 let restores: (() => void)[];
 
@@ -54,17 +54,21 @@ beforeEach(async () => {
    restores = [askedWithoutCredential(bigQuery.host)];
    lake = await fileLake();
    const attached = spyOn(DUCKLAKE.destination!, "attach").mockImplementation(
-      async (given, alias) => {
-         session = given;
-         // The lake of files stands in for it.
-         await attachDuckLakeReadWrite(
-            session,
-            alias,
-            lake.destination.ducklakeConnection!,
-         );
-         await session.runSQL(
-            `CREATE SCHEMA IF NOT EXISTS "${alias}".extracts`,
-         );
+      async (given, alias, _, { origin }) => {
+         if (origin === "storage-destination") {
+            session = given;
+            // The lake of files stands in for it.
+            await attachDuckLakeReadWrite(
+               given,
+               alias,
+               lake.destination.ducklakeConnection!,
+            );
+         } else {
+            // The managed connection's own session, which reads no copy. A lake of files
+            // takes one session at a time: on Windows a second cannot open its catalog.
+            await given.runSQL(`ATTACH IF NOT EXISTS ':memory:' AS "${alias}"`);
+         }
+         await given.runSQL(`CREATE SCHEMA IF NOT EXISTS "${alias}".extracts`);
          return true;
       },
    );
