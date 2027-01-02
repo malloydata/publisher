@@ -48,7 +48,7 @@ the full note for each change. A row marked "(additive)" is not a breaking chang
 
 ### Rolling back
 
-Go back to a 0.32.x release. Each of them opens the store that 0.33.0 used. What else changes:
+Go back to the newest 0.32.x release. Each 0.32.x opens the store that 0.33.0 used, if the store is in the server root. With `store.directory` set, move the store back first, as below. What else changes:
 
 <!-- rollback -->
 
