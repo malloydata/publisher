@@ -16,6 +16,7 @@ import { pollUntil } from "../../test_helpers/poll";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
 import type { StartingEnvironment } from "../environment/environment";
+import type { BindFrom } from "../materialization/bind_version";
 import { NotMadeError } from "../compile/saves/kept_versions";
 import { SaveStore } from "../compile/saves/save_store";
 import type { VersionContract } from "../inputs/contract";
@@ -299,6 +300,43 @@ describe("a lost save that gets another key", () => {
       }
       expect(await rows(stand)).toMatchObject({ rows: ['{"n":1}'] });
       expect(await stand.restart()).toBe(0);
+   }, 60_000);
+
+   it("is not taken for bound already, when its manifest is named again", async () => {
+      await publish(stand);
+      await stand.restart();
+      const name = {
+         environmentName: stand.held.all()[0]!.environmentName,
+         packageName: "pkg",
+         versionId: "1.0.0",
+      };
+      const tables: BindFrom = {
+         from: "manifest",
+         location: "host.json",
+         digest: "0".repeat(64),
+         tables: {},
+         extracts: {},
+      };
+      expect(await stand.held.rebind(name, { tables })).toBeUndefined();
+      expect(await stand.held.bindsTheSame(name, tables)).toBe(true);
+
+      project = "q";
+      await holdUnder(["q"], stand);
+      await lose(stand, held(stand).save);
+      const prepare = spyOn(stand.held, "prepare").mockRejectedValue(
+         new NotMadeError("It cannot be.", {
+            cause: undefined,
+            isRefused: true,
+         }),
+      );
+      try {
+         await rows(stand).catch(() => undefined);
+         await pollUntil(() => prepare.mock.calls.length > 0, 20_000);
+         expect(prepare).toHaveBeenCalled();
+         expect(await stand.held.bindsTheSame(name, tables)).toBe(false);
+      } finally {
+         prepare.mockRestore();
+      }
    }, 60_000);
 
    it.each([

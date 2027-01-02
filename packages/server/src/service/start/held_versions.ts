@@ -9,6 +9,7 @@
  */
 
 import { setTimeout as sleep } from "timers/promises";
+import { isDeepStrictEqual } from "util";
 import {
    ContractUnavailableError,
    ModelCompilationError,
@@ -118,6 +119,8 @@ type HeldVersion = StartedVersion & {
    /** When this state was found. A later bind does not change it. */
    loadedAt: Date;
 };
+
+type FromManifest = Extract<BindFrom, { location: string }>;
 
 interface Entry {
    version: HeldVersion;
@@ -814,6 +817,79 @@ export class HeldVersions implements VersionHolder {
          this.hold(unbound(version));
       }
       return error;
+   }
+
+   async bindsTheSame(name: VersionName, tables: BindFrom): Promise<boolean> {
+      const entry = this.#entries.get(keyOf(name));
+      const environment = this.given.environment(name.environmentName);
+      if (!entry || !environment || tables.from !== "manifest") return false;
+      if (!this.#isSettledOn(entry, tables)) return false;
+      const { version } = entry;
+      if (version.state !== "loaded") return false;
+      const { record, row, saves } = version;
+      const { location, digest, extracts } = tables;
+      if (digest === null) return false;
+      if (record.current.binding.manifestDigest === digest) {
+         environment.isBoundTo(row, tables);
+         return true;
+      }
+      let isSame = false;
+      await record.beginBind()(async () => {
+         const isStill = () =>
+            this.#holds(entry) &&
+            entry.version === version &&
+            this.#isSettledOn(entry, tables);
+         if (!isStill()) return;
+         // As a bind does: the row first, since a host drops older tables by the digest.
+         const isKept = await environment.keepBound(row, {
+            named: { location, digest, tables: tables.tables, extracts },
+            models: { keys: saves, isWhole: true },
+         });
+         if (!isKept || !isStill()) return;
+         record.isWrittenAgain(digest);
+         entry.version = { ...version, tables };
+         environment.isBoundTo(row, tables);
+         isSame = true;
+      });
+      return isSame;
+   }
+
+   /** Whether a bind of `tables` would give what is bound, as nothing moved since. */
+   #isSettledOn(entry: Entry, tables: FromManifest) {
+      const { version } = entry;
+      if (version.state !== "loaded" || version.tables?.from !== "manifest") {
+         return false;
+      }
+      const isMoving =
+         entry.running !== undefined ||
+         entry.stale !== undefined ||
+         entry.again?.isRunning === true ||
+         this.#edited.get(version.environmentName)?.entries.has(entry) ===
+            true ||
+         this.#isOutdated(entry);
+      const isPart =
+         version.lacks !== undefined ||
+         version.uncaptured === true ||
+         version.missing.length > 0 ||
+         // A bind in full has another record, which makes them again.
+         version.record.current.lost.size > 0 ||
+         this.#anew.has(version.record);
+      const { isSettled, manifestDigest } = version.record.current.binding;
+      // The digest is of the bytes, which its host may write anew for the same entries.
+      const entriesOf = (from: FromManifest) =>
+         [
+            from.location,
+            from.tables,
+            from.extracts,
+            from.skipped ?? {},
+         ] as const;
+      return (
+         !isMoving &&
+         !isPart &&
+         isSettled === true &&
+         manifestDigest !== undefined &&
+         isDeepStrictEqual(entriesOf(version.tables), entriesOf(tables))
+      );
    }
 
    /**

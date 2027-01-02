@@ -160,17 +160,21 @@ export async function bindAtStart(
       const now = connections.get(name);
       return now && JSON.stringify([now.identity, now.login]);
    };
-   const { columns, observed, readColumns } = columnsNow(environment, row, {
-      record,
-      readerOf,
-      away,
-      known: known?.columns,
-      isRetry: lacked !== undefined,
-      serving: {
-         tables: serving,
-         columns: readBefore?.columns,
+   const { columns, observed, stoodIn, readColumns } = columnsNow(
+      environment,
+      row,
+      {
+         record,
+         readerOf,
+         away,
+         known: known?.columns,
+         isRetry: lacked !== undefined,
+         serving: {
+            tables: serving,
+            columns: readBefore?.columns,
+         },
       },
-   });
+   );
    const bound = await bindVersion({
       environmentName,
       packageName,
@@ -212,6 +216,20 @@ export async function bindAtStart(
       (name) => !connections.has(name),
    );
    const lacksTable = outcome.unread.length > 0 || unresolved.length > 0;
+   const lacksManifest = tables === null || tables.from === "row";
+   const isWhole =
+      !lacksManifest && !lacksTable && hasModels && stringsAreRead(strings);
+   // Nothing was left out, and it read each table itself: no try before it did.
+   const isSettled =
+      isWhole &&
+      tables.from === "manifest" &&
+      !lacked &&
+      stoodIn.size === 0 &&
+      bound.planFailed === undefined &&
+      outcome.declined.length === 0 &&
+      outcome.leftOut.size === 0 &&
+      outcome.incompatible.length === 0 &&
+      outcome.contractMissing.length === 0;
    const lands = await landed(async () => {
       const last = record.current.binding.bound;
       // Told of only when the row holds it: a host drops older tables by the digest.
@@ -233,6 +251,7 @@ export async function bindAtStart(
          reports,
          bound,
          reads: { connections, columns },
+         ...(isSettled && { isSettled }),
       });
       if (tables) {
          environment.isBoundTo(row, tables);
@@ -266,14 +285,10 @@ export async function bindAtStart(
       }
    });
    if (!lands) return undefined;
-   const lacksManifest = tables === null || tables.from === "row";
    return {
       saves: savesOf(written),
       tables,
-      ...((lacksManifest ||
-         lacksTable ||
-         !hasModels ||
-         !stringsAreRead(strings)) && {
+      ...(!isWhole && {
          lacks: {
             manifest: lacksManifest,
             connections,
@@ -457,7 +472,10 @@ function columnsNow(
 ): Pick<BindVersion, "readColumns"> & {
    columns: ReadonlyMap<string, ObservedColumns>;
    observed: ReadonlyMap<string, ObservedColumns>;
+   /** The tables that are as the last bind read them, by address. */
+   stoodIn: ReadonlySet<string>;
 } {
+   const stoodIn = new Set<string>();
    const columns = new Map(known);
    const all = new Map<string, ObservedColumns>();
    const readColumns: BindVersion["readColumns"] = async (entries, sources) => {
@@ -530,13 +548,14 @@ function columnsNow(
             isDeepStrictEqual(serving?.tables[address], entries[address])
          ) {
             observed.set(address, last);
+            stoodIn.add(address);
             columns.set(place, last);
          }
          all.set(address, observed.get(address)!);
       }
       return observed;
    };
-   return { columns, observed: all, readColumns };
+   return { columns, observed: all, stoodIn, readColumns };
 }
 
 /** Whether a read says nothing of its table, but that it could not be asked now. */

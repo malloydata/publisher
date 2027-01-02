@@ -230,7 +230,6 @@ it("does not count a stored entry with no generation, which each bind of the ver
    const { generation: _, ...old } = built as { generation?: number };
    const at = fs.mkdtempSync(path.join(os.tmpdir(), "no-generation-"));
    const manifest = path.join(at, "manifest.json");
-   fs.writeFileSync(manifest, JSON.stringify({ entries: { [address]: old } }));
    const metrics = await startMetricsHarness();
    resetDeprecatedUsageMetricsForTest();
    const counted = () =>
@@ -240,6 +239,12 @@ it("does not count a stored entry with no generation, which each bind of the ver
    try {
       const versions = server.environment.getVersionService()!;
       for (const binds of [1, 2]) {
+         // Of the same entries it would be no bind.
+         const entry = { ...old, dataAsOf: `2026-12-0${binds}T00:00:00Z` };
+         fs.writeFileSync(
+            manifest,
+            JSON.stringify({ entries: { [address]: entry } }),
+         );
          await versions.setManifest(...KEY, manifest);
          expect(await counted()).toBe(binds);
       }
