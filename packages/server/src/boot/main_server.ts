@@ -610,6 +610,8 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       }),
    );
    if (!buildHost) {
+      retrieval.startBegins();
+      onShutdownBegin(() => retrieval.stop());
       environmentStore.setPackageServingHook((environment, pkg) =>
          retrieval.beforePackageServes(environment, pkg),
       );
@@ -717,19 +719,21 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    trackBackgroundWorkAfter(environmentStore.finishedInitialization, () =>
       materializationService.reclaimer.reclaimArchivedVersions(),
    );
+   // The search indexes of what the start loaded, once it compiles no more.
    // Under simulation, every watched environment must have loaded and watch
    // mode must be running before the server reads as ready: otherwise it
    // would serve, authoring nothing. A failure exits with
    // PUBLISHER_INIT_FAILED in place of PUBLISHER_READY.
-   if (simulationActive()) {
-      environmentStore.setReadyGate((environments) =>
-         startSimulationWatch(
+   environmentStore.setReadyGate(async (environments) => {
+      await retrieval.indexWhatStarted();
+      if (simulationActive()) {
+         await startSimulationWatch(
             settings.get("watchEnvironments"),
             environments,
             watchModeController,
-         ),
-      );
-   }
+         );
+      }
+   });
    // Every hook is installed: open storage and load the environments.
    markStarting();
    void environmentStore.start();

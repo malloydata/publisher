@@ -11,6 +11,9 @@
  *   stored, answers at once. Only when a row is missing is a build queued,
  *   once the package serves. One index per Package instance; a reload is a
  *   new Package, and the content keys make its index cheap.
+ * - **A start** makes the indexes after its last compile, one at a time, before
+ *   the server is ready (`RetrievalService.indexWhatStarted`): beside the
+ *   compiles they would raise the peak of the memory.
  * - **A bind** of new data queues one ({@link refreshValuesAfterBind}).
  * - **Once a minute** {@link checkIndexes} queues what came due: a build that
  *   failed, after PROVIDER_FAILURE_COOLDOWN_MS or as soon as a credential
