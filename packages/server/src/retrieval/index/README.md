@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Builds, stores and refreshes each package's search index: the thing a ranked `get_context` call searches. A load makes a package's index from stored rows before the package serves; only when a row is missing does a build run, in the background. Rows are cached by content, so an unchanged package costs no model or embedding call. It also holds the table ranking behind `search_database_schema` ([`schema_index.ts`](schema_index.ts)) and the purge a deleted package or environment owes.
+Builds, stores and refreshes each package's search index: the thing a ranked `get_context` call searches. A load makes a package's index from stored rows before the package serves (a start makes them after its last compile, one at a time, before it is ready); only when a row is missing does a build run, in the background. Rows are cached by content, so an unchanged package costs no model or embedding call. It also holds the table ranking behind `search_database_schema` ([`schema_index.ts`](schema_index.ts)) and the purge a deleted package or environment owes.
 
 It does not answer a request; that is [`../search/`](../search/). It does not read the compiled model into entities and a catalog; that is [`../model/`](../model/). It does not talk to vendors; that is [`../llm/`](../llm/README.md). The user-facing behaviour (when indexing starts, what leaves the machine, the readiness route) is in [docs/configuration.md, "Embeddings"](../../../../../docs/configuration.md#embeddings), ["Source summaries"](../../../../../docs/configuration.md#source-summaries) and ["Dimension value search"](../../../../../docs/configuration.md#dimension-value-search).
 

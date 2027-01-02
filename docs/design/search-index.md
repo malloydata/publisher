@@ -65,8 +65,11 @@ The chat model's doc parts and questions stay in two tables of `publisher.db`.
    So a database that is always down costs its own values, and not the whole answer after each restart.
 2. **When it serves,** that index is in force at once. Text of the chat model's that is missing, and values that came due, queue a build behind
    it. With no index, the first build is queued.
-3. **A bind of new data** queues a build.
-4. **Once a minute** a check looks at each served package and queues what is due: a build that failed, a key that arrived, vectors made at an
+3. **A start makes its indexes last.** While the server starts, no load makes an index. Once every load of the start has ended, whether it failed or not, the
+   indexes are made one at a time, and then the server is ready. An index reads all the models of a package again, which takes about as much memory as a compile,
+   so beside the compiles it would raise the peak. A package that loads after ready gets its index at its own load, as in 1 and 2.
+4. **A bind of new data** queues a build.
+5. **Once a minute** a check looks at each served package and queues what is due: a build that failed, a key that arrived, vectors made at an
    address that is no longer the one called, and values to read again.
 
 **When the provider's address moves, a search answers `indexing` at once,** as after a change of the model. The older vectors and a search text embedded at

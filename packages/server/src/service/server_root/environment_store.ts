@@ -1303,8 +1303,8 @@ export class EnvironmentStore
     * ready (markReady and PUBLISHER_READY). Handed the loaded environments,
     * since a lookup through the store would wait for this very
     * initialization. A throw fails initialization (PUBLISHER_INIT_FAILED,
-    * `initError`). Set before {@link start}; simulated materialization uses
-    * it to start watching before the server reads as ready.
+    * `initError`). Set before {@link start}; the search indexes of a start are
+    * made in it, and simulated materialization starts watching.
     */
    public setReadyGate(
       gate: (
