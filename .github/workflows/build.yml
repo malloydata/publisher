@@ -146,10 +146,11 @@ jobs:
             Cross Platform Tests / Linux: server component (1/3)
             Cross Platform Tests / Linux: server component (2/3)
             Cross Platform Tests / Linux: server component (3/3)
-            Cross Platform Tests / Linux: server unit (1/4)
-            Cross Platform Tests / Linux: server unit (2/4)
-            Cross Platform Tests / Linux: server unit (3/4)
-            Cross Platform Tests / Linux: server unit (4/4)
+            Cross Platform Tests / Linux: server unit (1/5)
+            Cross Platform Tests / Linux: server unit (2/5)
+            Cross Platform Tests / Linux: server unit (3/5)
+            Cross Platform Tests / Linux: server unit (4/5)
+            Cross Platform Tests / Linux: server unit (5/5)
             Cross Platform Tests / Linux: server integration
             Cross Platform Tests / Linux: SDK, Console, skills, examples, scripts, CLI, scaffolder
       # Whether the change reaches what the dlt-sync lifecycle runs against: the skill, and the
