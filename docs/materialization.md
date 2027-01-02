@@ -937,6 +937,11 @@ failed, not on a transient database error, a timeout or this server's session br
 once, then left to the next poll or bind, since reading it again only repeats the failure. A change made after a bind is read at the next bind that reads (a changed
 manifest, a reload, a restart), or found when a query's read of the table fails.
 
+**A table that is gone needs a new build, not another read.** The tables on a package's own `duckdb` connection are
+in memory ([where it lives](local-state.md)), so a restart of the server loses them. The warning then gives the reason `not_found`, and until the
+next run builds the table, the source is answered live or as its `freshness.fallback` says. An environment's DuckDB
+connection with a file keeps its tables.
+
 **A column the served copy cannot carry sends a `#(materialize)` source live as a whole.** A
 `#(materialize)` source leaves a column out per query only when the column is stored: a
 list (a DuckDB `BIGINT[]`, a BigQuery `ARRAY<INT64>`), a struct holding such an integer, a MAP, a
