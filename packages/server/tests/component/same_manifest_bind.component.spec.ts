@@ -393,6 +393,24 @@ describe("binds in full", () => {
       expect(await put(anew)).toBe(bound);
    });
 
+   it("once after an edit of the connection that leads nowhere else", async () => {
+      const before = copy();
+      const { binding } = recordNow().current;
+      await edit(connection("a", "z"));
+      // The edit binds the version again by itself, and makes no other copy.
+      expect(
+         await pollUntil(() => {
+            const now = recordNow().current.binding;
+            return now !== binding && now.isSettled === true;
+         }, 30_000),
+      ).toBe(true);
+      expect(copy()).toBe(before);
+      const bound = await put(both());
+      expect(bound).not.toBe(before);
+      expect(await put(both())).toBe(bound);
+      expect([await total("one"), await total("two")]).toEqual([42, 42]);
+   }, 60_000);
+
    it("once cleared", async () => {
       const cleared = await versions().setManifest(PKG, V, null);
       expect(await total("one")).toBe(1);

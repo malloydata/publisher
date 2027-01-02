@@ -373,6 +373,11 @@ export class PlanLifecycle {
       return this.extracts.isPending;
    }
 
+   /** Whether the last planning landed and left nothing open. */
+   get isExtractPlanDecided(): boolean {
+      return this.extracts.isDecided;
+   }
+
    /** Whether the first planning failed, so none is in force. */
    get extractPlanFailed(): boolean {
       return this.extracts.failedFirst;

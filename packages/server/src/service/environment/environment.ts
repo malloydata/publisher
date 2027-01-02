@@ -7084,7 +7084,7 @@ export class Environment {
          !held ||
          held.error ||
          held.record !== this.recordsOf.get(loaded) ||
-         this.destinationsOf.get(loaded) !== this.destinationMalloyConfig
+         !this.isMadeOfNow(loaded)
       ) {
          return false;
       }
@@ -7100,6 +7100,8 @@ export class Environment {
       if (
          !tables ||
          tables === "away" ||
+         // An edit, or a plan begun, while the manifest was read.
+         !this.isMadeOfNow(loaded) ||
          !(await this.versionHolder.bindsTheSame(name, tables))
       ) {
          return false;
@@ -7251,7 +7253,7 @@ export class Environment {
       { dryRun = false, isPublish = false } = {},
    ): Promise<Package> {
       const { packageName } = held.row;
-      const destinations = this.destinationMalloyConfig;
+      const madeOf = this.copiesAreMadeOf();
       const isUnversioned = held.row.versionId === UNVERSIONED;
       const versionId = isUnversioned ? undefined : held.row.versionId;
       // One with no version is held to no contract.
@@ -7314,7 +7316,7 @@ export class Environment {
          ...this.versionHolder.served(held),
       });
       this.recordsOf.set(loaded, held.record);
-      this.destinationsOf.set(loaded, destinations);
+      this.madeOf.set(loaded, madeOf);
       // An extract plan that lands after the load may add to the warnings
       // of its access rules, which no read carries: they are logged then.
       if (!dryRun) {
@@ -7668,10 +7670,32 @@ export class Environment {
    /** The record that each copy answers from. */
    private readonly recordsOf = new WeakMap<Package, unknown>();
    /**
-    * The storage destinations that each copy planned its extracts over. An edit of them
-    * tells no version, so a bind in full is what plans those again.
+    * What each copy was made of. An edit binds its version again at most, and never
+    * makes another copy, so a bind in full is what plans its extracts over the edit.
     */
-   private readonly destinationsOf = new WeakMap<Package, unknown>();
+   private readonly madeOf = new WeakMap<
+      Package,
+      ReturnType<Environment["copiesAreMadeOf"]>
+   >();
+
+   /** What of the environment a copy takes in as it is made. */
+   private copiesAreMadeOf() {
+      return {
+         connections: this.connectionGeneration,
+         destinations: this.destinationMalloyConfig,
+      };
+   }
+
+   /** Whether a copy made now would be made of the same, and plan no better. */
+   private isMadeOfNow(loaded: Package): boolean {
+      const then = this.madeOf.get(loaded);
+      const now = this.copiesAreMadeOf();
+      return (
+         then?.connections === now.connections &&
+         then.destinations === now.destinations &&
+         loaded.hasGoodExtractPlan()
+      );
+   }
 
    /** Whether `loaded` is of what is held now: a try may have found more since. */
    private isCurrentCopy(

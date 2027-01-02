@@ -4519,6 +4519,22 @@ export class Package implements LoadGatedPackage {
       return moved;
    }
 
+   /**
+    * Whether each of its extracts is planned, and nothing is refused, open or
+    * reported of one: a load would not plan them better.
+    */
+   public hasGoodExtractPlan(): boolean {
+      const binder = extractBinderOf(this.malloyConfig);
+      const { plan } = this.mz;
+      return (
+         !binder ||
+         (plan.isExtractPlanDecided &&
+            !binder.planUndecided &&
+            !binder.outlastsFinding &&
+            plan.extractPlan.every((planned) => !planned.refusal))
+      );
+   }
+
    private configuredConnections(): readonly object[] {
       return extractBinderOf(this.malloyConfig)?.configuredConnections() ?? [];
    }

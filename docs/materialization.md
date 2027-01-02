@@ -780,7 +780,7 @@ query: for a database table, one catalog query per schema or dataset
 per table, at most four at once, each bounded by 15 seconds; the tables it did not read are
 unread. A rebind of the manifest already bound, holding the same entries, with nothing
 changed since (no other bind, reload or re-derived plan, no edit of a connection or a storage destination,
-and no source kept serving over an upstream a refresh could not read), after a bind that read every table, left no entry out for any reason and found none incompatible,
+no source kept serving over an upstream a refresh could not read, and every extract planned with none refused), after a bind that read every table, left no entry out for any reason and found none incompatible,
 reads nothing and commits nothing; the top-level `builtAt` and the order of the entries do not
 count. So it does not notice a table altered since the last bind: a changed entry, a restart, or
 clearing the binding and naming the manifest again reads the tables.
