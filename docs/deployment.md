@@ -472,6 +472,10 @@ the commands below set `PUBLISHER_MCP_HOST=0.0.0.0`. The ports are published on 
 neither REST nor MCP authenticates anyone by default, and whoever reaches a port can read what the
 models can: to serve other machines, put an authenticating gateway in front
 ([security-posture.md](security-posture.md#operating-model-a-microservice-behind-your-gateway)).
+That keeps other machines out, but not a web page in a browser on this one: on `0.0.0.0` the server does
+not check the `Host` name ([the trust boundary](security-posture.md#the-trust-boundary)). Setting
+`PUBLISHER_AUTH_BEARER_TOKENS` closes that, but then each client sends the token, and the Console works
+only through a proxy that adds it ([bearer tokens](security-posture.md#bearer-token-authentication)).
 
 Without that mount the server still starts and reports `operationalState: serving`, with no
 environments and an empty catalog. That is a supported way to run, since environments can be created
