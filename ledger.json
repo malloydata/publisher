@@ -1,0 +1,192 @@
+{
+  "release": "0.32.5",
+  "previous": "0.32.4",
+  "plan": "This ledger (patch plan). One fix, from the branch fix/0325-reload-unopened-connection straight into main: there was no release/0.32.5 branch and no separate landing PR. Written after the release, from the pull requests, the runs, the GitHub release and the announcement: no ledger was kept while the patch was made, so no step here was claimed. The spent counts were not kept and read 0.",
+  "patchGates": "patch-gate.mjs v0.32.4 v0.32.5: PASS, run again on the two tags on 2027-01-02.",
+  "caps": {
+    "fixes": 5
+  },
+  "spent": {
+    "linuxMinutes": 0,
+    "crossPlatformMinutes": 0,
+    "toolCalls": 0
+  },
+  "steps": [
+    {
+      "id": "cut",
+      "dependsOn": [
+        "0.32.4/release"
+      ],
+      "inputs": {},
+      "doneCheck": "the main commit that the fix is based on is named here",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "commit": "eb26501909be675ed8bf242a66ff5d79268ad9b6"
+      },
+      "evidence": [
+        "No release branch was cut: #3533 targets main at eb26501909be675ed8bf242a66ff5d79268ad9b6, the landing that v0.32.4 tags"
+      ]
+    },
+    {
+      "id": "fix-3532",
+      "dependsOn": [
+        "cut"
+      ],
+      "inputs": {
+        "pr": 3533,
+        "title": "A reload whose connection cannot be opened keeps the last good model",
+        "issue": 3532
+      },
+      "doneCheck": "a regression test; an independent review passed at the final head; patch changeset; on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3533,
+        "head": "afa66cd85a71cbc91e2ea671b4e0bf108b27700d",
+        "mergeCommit": "1fa29bbedcd42eea89d42642d0799ba408b15c87"
+      },
+      "evidence": [
+        "red first: 10 of the new spec's 17 tests fail over the base, all 17 pass with the fix (#3533)",
+        "independent review pass at the head (comment 8257371601 on #3533)"
+      ],
+      "regressionTest": "src/service/start/held_unopened_connection.spec.ts: a reload or a save whose connection is refused leaves the package as it answers, until one that opens",
+      "rolloutCheck": "refuse a connection of a package that serves, reload it, and see that its queries answer as before and GET /status says so"
+    },
+    {
+      "id": "branch-green",
+      "dependsOn": [
+        "fix-3532"
+      ],
+      "inputs": {},
+      "doneCheck": "the GitHub build, the integration tests, Windows, the upgrade and the main-thread checks pass on the head that lands; no Mac holds it",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "commit": "afa66cd85a71cbc91e2ea671b4e0bf108b27700d"
+      },
+      "evidence": [
+        "the full GitHub build, the Postgres suites, the upgrade test and the main-thread check passed on the head before the merge; the Windows server shards were still running and passed afterwards, in release gates run 52982275989"
+      ]
+    },
+    {
+      "id": "landing",
+      "dependsOn": [
+        "branch-green"
+      ],
+      "inputs": {},
+      "doneCheck": "the review marker is at the head; the maintainer approved; on main",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3533,
+        "mergeCommit": "1fa29bbedcd42eea89d42642d0799ba408b15c87"
+      },
+      "evidence": [
+        "squash-merged 2026-12-31T14:56:42Z; the maintainer's approval of the landing and the release is comment 8257372050 on #3533"
+      ]
+    },
+    {
+      "id": "gates-on-main",
+      "dependsOn": [
+        "landing"
+      ],
+      "inputs": {},
+      "doneCheck": "the Windows, upgrade and main-thread gates pass on the landing commit, or on the head with the same tree where the release started without the marks",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "commit": "1fa29bbedcd42eea89d42642d0799ba408b15c87"
+      },
+      "evidence": [
+        "No mark was made on the landing commit: the release started with skip_gates, and its GitHub release says so. The landing commit has the tree of the pull request's head, where release gates run 52982275989 passed. It was still running when the release started"
+      ]
+    },
+    {
+      "id": "announce",
+      "dependsOn": [
+        "gates-on-main"
+      ],
+      "inputs": {
+        "issue": 2227
+      },
+      "doneCheck": "a comment on #2227 names the commit",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": [
+        "announced on #2227 (comment 8257384914)"
+      ]
+    },
+    {
+      "id": "release",
+      "dependsOn": [
+        "announce"
+      ],
+      "inputs": {},
+      "doneCheck": "the maintainer's yes to publish; 0.32.5 on npm and Docker; hold-release set again",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "commit": "1fa29bbedcd42eea89d42642d0799ba408b15c87"
+      },
+      "evidence": [
+        "release run 52986025549 succeeded; tag v0.32.5 on 1fa29bbedcd42eea89d42642d0799ba408b15c87; GitHub release published 2026-12-31T15:08:12Z"
+      ]
+    },
+    {
+      "id": "confirm",
+      "dependsOn": [
+        "release"
+      ],
+      "inputs": {},
+      "doneCheck": "0.32.5 is on npm and Docker, the hold is back on, and the Mac results are written here",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": [
+        "npm @malloy-publisher/server and sdk at 0.32.5; Docker ms2data/malloy-publisher 0.32.5; hold-release back on #2227 at 2026-12-31T15:09:19Z",
+        "Mac run 52982360072 on the head: server (1/3) and (2/3) failed, (3/3) passed. No diagnosis is linked here"
+      ]
+    },
+    {
+      "id": "rollout-checks",
+      "dependsOn": [
+        "confirm"
+      ],
+      "inputs": {},
+      "doneCheck": "each fix's rollout check passed downstream",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": [
+        "No result is recorded in this repository. Whoever promotes the release downstream records it here."
+      ]
+    }
+  ],
+  "routedOut": [],
+  "namedExceptions": [],
+  "waivers": [
+    {
+      "rule": "the two-hour hold window after the announcement",
+      "why": "The maintainer's approval lifted the two-hour hold of #2227 early; the announcement says so",
+      "approvedBy": "kylenesbit",
+      "date": "2026-12-31"
+    },
+    {
+      "rule": "the gate marks on the landing commit before a release",
+      "why": "The maintainer chose not to wait for Windows and macOS. The same tree had passed the other checks (comment 8257372050 on #3533)",
+      "approvedBy": "kylenesbit",
+      "date": "2026-12-31"
+    }
+  ]
+}
