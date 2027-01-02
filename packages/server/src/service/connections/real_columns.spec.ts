@@ -268,25 +268,26 @@ describe("the real columns of Snowflake's tables", () => {
             kind: "COLUMN",
          },
       ];
-      const readWith = (says: { database?: string; schema?: string }) =>
-         new Promise<string[]>((resolve, reject) => {
-            overCatalog(setup, async (rows) => {
-               const found = await readRealColumns(
-                  "snowflake",
-                  ["db.s.t"],
-                  async (sql) => {
-                     if (sql.startsWith("DESCRIBE")) return described;
-                     if (!sql.startsWith("SHOW")) return rows(sql);
-                     const value = sql.includes(" IN DATABASE ")
-                        ? says.database
-                        : says.schema;
-                     return value === undefined ? [] : [{ value }];
-                  },
-                  { snowflakeText: true },
-               );
-               resolve([...((found.get("db.s.t") ?? []) as string[])].sort());
-            }).catch(reject);
+      const readWith = async (says: { database?: string; schema?: string }) => {
+         let columns: string[] = [];
+         await overCatalog(setup, async (rows) => {
+            const found = await readRealColumns(
+               "snowflake",
+               ["db.s.t"],
+               async (sql) => {
+                  if (sql.startsWith("DESCRIBE")) return described;
+                  if (!sql.startsWith("SHOW")) return rows(sql);
+                  const value = sql.includes(" IN DATABASE ")
+                     ? says.database
+                     : says.schema;
+                  return value === undefined ? [] : [{ value }];
+               },
+               { snowflakeText: true },
+            );
+            columns = [...((found.get("db.s.t") ?? []) as string[])].sort();
          });
+         return columns;
+      };
       const none = ["ID", "OK"];
       expect(await readWith({ database: "", schema: "" })).toEqual([
          ...none,
