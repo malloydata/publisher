@@ -2962,6 +2962,7 @@ export class Package implements LoadGatedPackage {
                ...finding,
                detail: { ...finding.detail, virtualName },
             })),
+            now.handle,
          );
       });
    }
@@ -3117,9 +3118,13 @@ export class Package implements LoadGatedPackage {
    private toldOfInput(
       row: InputRowWire & { state?: string },
       found: readonly LoadFinding[],
+      /** Where it is read now. */
+      place = row.handle,
    ): InputRowWire & { findings?: LoadFinding[] } {
       const key = inputKey(row.connectionName, row.handle);
-      const byHost = this.inputVerdicts?.get(key);
+      const byHost =
+         this.inputVerdicts?.get(key) ??
+         this.verdictsNow()?.get(inputKey(row.connectionName, place));
       const own = findingsOn(found, row);
       const isChecked = row.state === "bound" || row.state === "broken";
       if (!byHost && !isChecked && own.length === 0) return row;
@@ -3520,7 +3525,14 @@ export class Package implements LoadGatedPackage {
 
    /** The handles of this copy bound to the refusal provider. */
    public refusedInputCount(): number {
-      return this.refusedInputs().size;
+      const refused = this.refusedInputs();
+      if (!this.storedContract) return refused.size;
+      // By the contract in the store, as `GET …/inputs` lists them.
+      return this.storedContract.inputs.filter((input) =>
+         this.placesOfInput(input).some((place) =>
+            refused.has(inputKey(input.connectionName, place)),
+         ),
+      ).length;
    }
 
    /** Each input that refuses the sources reading it, by its key. */

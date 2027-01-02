@@ -173,6 +173,46 @@ export class ConnectionFit {
    }
 
    /**
+    * What an operator is to know of the version's table names: `refused`, those that
+    * lead to another table than it reads; `inSeveral`, those that its contract holds
+    * under several projects, and where it reads each, while nothing is followed.
+    */
+   namesToTell(
+      environmentId: string,
+      held: HeldNames | undefined,
+   ): { refused: object[]; inSeveral: object[] } {
+      const names = this.namesOf(environmentId, held);
+      if (!held || !names) return { refused: [], inSeveral: [] };
+      const follows =
+         this.connections(environmentId)?.tableMoves?.() === "follow";
+      const reads = new Map(
+         held.compiled.readAt.map(({ connection, asked, held: at }) => [
+            inputKey(connection, asked),
+            at,
+         ]),
+      );
+      return {
+         refused: [...names.refused].map(([key, { asked, held: at, now }]) => ({
+            connection: inputOfKey(key).connectionName,
+            asked,
+            reads: at,
+            leadsTo: now,
+         })),
+         inSeveral: (held.shortNames ?? []).flatMap(
+            ({ connection, asked, places }) => {
+               const at = reads.get(inputKey(connection, asked));
+               return follows ||
+                  places.length < 2 ||
+                  !at ||
+                  names.refused.has(inputKey(connection, at))
+                  ? []
+                  : [{ connection, asked, reads: at, contractHas: places }];
+            },
+         ),
+      };
+   }
+
+   /**
     * Opens each connection of `on` whose dialect only that tells, and waits as long as a
     * read waits for a check. The queries that come together share one opening, and one
     * that failed is not tried again for a while. It never rejects.

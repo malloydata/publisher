@@ -260,6 +260,35 @@ const refused = (says: string) => ({
 
 const USERS = "source: users is warehouse.table('d.users')\n";
 
+/** For {@link publish}: the contract holds `d.users` under two projects. */
+const underBoth = ((input: InputContract) => {
+   if (input.handle !== "p.d.users") return input;
+   const handle = "q.d.users";
+   const schema = { ...(input.schema as object), tablePath: handle };
+   return [input, { ...input, handle, schema }];
+}) as never;
+
+/** A host's refusal of `p.d.users`, as its record says it. */
+const refusal = {
+   connectionName: "warehouse",
+   handle: "p.d.users",
+   verdict: "refused",
+   reason: "refused",
+   findings: [
+      {
+         id: "h1",
+         code: "load-column-removed",
+         severity: "error",
+         scope: "source",
+         cause: "origin",
+         phase: "load",
+         message: "Refused by the host.",
+         why: "",
+         detectedAt: "2027-01-01T00:00:00.000Z",
+      },
+   ],
+};
+
 it("reads the table in the project of now, and back, with the contract as it was", async () => {
    await publish(USERS);
    expect(await ask("users")).toMatchObject(rows(2));
@@ -681,29 +710,14 @@ source: stored is users -> { group_by: id }
             generation,
             handles: [
                {
-                  connectionName: "warehouse",
-                  handle: "p.d.users",
+                  ...refusal,
+                  ...(verdict === "bound" && {
+                     verdict,
+                     reason: "healed",
+                     findings: undefined,
+                  }),
                   // As `GET …/inputs` lists it.
                   target: (await listed())!.relation!,
-                  ...(verdict === "bound"
-                     ? { verdict, reason: "healed" }
-                     : {
-                          verdict,
-                          reason: "refused",
-                          findings: [
-                             {
-                                id: "h1",
-                                code: "load-column-removed",
-                                severity: "error",
-                                scope: "source",
-                                cause: "origin",
-                                phase: "load",
-                                message: "Refused by the host.",
-                                why: "",
-                                detectedAt: new Date().toISOString(),
-                             },
-                          ],
-                       }),
                },
             ],
          } as never,
@@ -721,6 +735,7 @@ source: stored is users -> { group_by: id }
       }
       expect(await ask("in_full")).toMatchObject(rows(7));
       expect(await listed()).toMatchObject({ verdict: "refused", relation });
+      expect((await loaded()).refusedInputCount()).toBe(1);
    };
 
    await push(1, "refused");
@@ -742,6 +757,83 @@ source: stored is users -> { group_by: id }
    await push(4, "bound");
    expect(await ask("users")).toMatchObject(rows(2));
 }, 120_000);
+
+it("lists a name that is held under two projects as refused, whichever of them its host refused", async () => {
+   await publish(USERS, underBoth, undefined, { starts: false });
+   project = "q";
+   await nameProject();
+   await stand.restart();
+   expect(await ask("users")).toMatchObject(rows(5));
+   const refusedOnes = async () =>
+      (await loaded())
+         .inputsAnswer()
+         .inputs!.filter(({ verdict }) => verdict === "refused")
+         .map(({ handle }) => handle);
+   expect(await refusedOnes()).toEqual([]);
+   await stand.server.environment.pushBindingRecord(
+      "pkg",
+      "1.0.0",
+      { generation: 1, handles: [refusal] } as never,
+      await loaded(),
+   );
+   expect(await ask("users")).toMatchObject(
+      refused("the input of a source it reads"),
+   );
+   expect((await refusedOnes()).sort()).toEqual(["p.d.users", "q.d.users"]);
+   expect((await loaded()).refusedInputCount()).toBe(2);
+}, 60_000);
+
+describe("the log of a version's table names", () => {
+   let warned: ReturnType<typeof spyOn<typeof logger, "warn">>;
+   beforeEach(() => {
+      warned = spyOn(logger, "warn");
+      restores.push(() => warned.mockRestore());
+      tableMoves = "refuse";
+   });
+   const told = (says: string) =>
+      (warned.mock.calls as unknown[][]).flatMap(([message, more]) =>
+         String(message).includes(says)
+            ? [(more as { inputs: object[] }).inputs]
+            : [],
+      );
+
+   it("says once, for an edit and for a start, which lead elsewhere", async () => {
+      await publish(USERS);
+      await edit({});
+      expect(told("lead to other tables")).toEqual([]);
+      const led = [
+         {
+            connection: "warehouse",
+            asked: "d.users",
+            reads: "p.d.users",
+            leadsTo: "q.d.users",
+         },
+      ];
+      await edit({ project: "q" });
+      await ask("users");
+      expect(told("lead to other tables")).toEqual([led]);
+      await stand.restart();
+      expect(told("lead to other tables")).toEqual([led, led]);
+   }, 60_000);
+
+   it("says at a start which project a name is read in that the contract holds under two", async () => {
+      await publish(USERS, underBoth, undefined, { starts: false });
+      project = "q";
+      await nameProject();
+      await stand.restart();
+      expect(told("under several projects")).toEqual([
+         [
+            {
+               connection: "warehouse",
+               asked: "d.users",
+               reads: "q.d.users",
+               contractHas: ["p.d.users", "q.d.users"],
+            },
+         ],
+      ]);
+      expect(told("lead to other tables")).toEqual([]);
+   }, 60_000);
+});
 
 it("answers from the tables that read no moved name while it cannot be compiled again", async () => {
    await publish(`##! experimental.persistence
@@ -1038,18 +1130,7 @@ source: items is warehouse.table('p.d.items')
 #(materialize) name="d.stored_items"
 source: stored_items is items -> { group_by: id }
 `,
-         ((input: InputContract) => {
-            if (input.handle !== "p.d.users") return input;
-            const handle = "q.d.users";
-            return [
-               input,
-               {
-                  ...input,
-                  handle,
-                  schema: { ...(input.schema as object), tablePath: handle },
-               },
-            ];
-         }) as never,
+         underBoth,
       );
       const { build } = stand.server;
       for (const at of ["p", ""]) {

@@ -21,6 +21,7 @@ import {
 } from "../core/background_work";
 import { UNVERSIONED } from "../core/identity";
 import { logger } from "../../logger";
+import { redactSecretsDeep } from "../../redaction";
 import { recordRebind } from "../../materialization_metrics";
 import { TransientTableReadError } from "../../transient_database_errors";
 import type {
@@ -222,6 +223,7 @@ export class HeldVersions implements VersionHolder {
       const key = keyOf(nameOf(version));
       const before = this.#entries.get(key);
       noteMoves(before?.version, version);
+      this.#warnOfNames(version);
       const again = before?.again && longer(before.again.wait);
       const tries = new CaptureTries();
       if (version.state === "loaded") tries.ended(version.missing);
@@ -881,12 +883,38 @@ export class HeldVersions implements VersionHolder {
          outdated.map(({ version }) => keyOf(nameOf(version))),
          true,
       );
+      for (const { version } of held) this.#warnOfNames(version);
       const errors = await this.#bindAgain(held, {});
       for (const [i, entry] of held.entries()) {
          const error = errors[i];
          if (!error) continue;
          entry.stale ??= failedAgain(entry, error);
          entry.waitsFor = entry.wait = this.#soon;
+      }
+   }
+
+   /** Logs which table names of the version lead elsewhere, and which its contract holds under several projects. */
+   #warnOfNames(version: StartedVersion): void {
+      if (version.state !== "loaded" || isUnversioned(version.row)) return;
+      const { checks } = this.given.checks();
+      // It is compiled again, and told of then.
+      if (!checks || checks.isOutdated(version.row)) return;
+      const { refused, inSeveral } = checks.namesToTell(version.row);
+      const shown = (inputs: object[]) => ({
+         ...nameOf(version),
+         inputs: redactSecretsDeep(inputs, "operator"),
+      });
+      if (refused.length > 0) {
+         logger.warn(
+            "Table names of a version lead to other tables than it reads: what reads them is refused until the connection is set back or a new version is published",
+            shown(refused),
+         );
+      }
+      if (inSeveral.length > 0) {
+         logger.warn(
+            "The contract of a version holds a table name under several projects, and the version reads one of them: publish a new version to hold it under one",
+            shown(inSeveral),
+         );
       }
    }
 
@@ -1732,6 +1760,7 @@ export class HeldVersions implements VersionHolder {
             holdContract();
             noteMoves(entry.version, found);
             entry.version = { ...found, loadedAt: new Date() };
+            this.#warnOfNames(found);
          })
          .catch((error: unknown) => {
             if (signal.aborted) return;
