@@ -11,6 +11,7 @@ import {
    openTempStorage,
    type TempStorage,
 } from "../../test_helpers/temp_storage";
+import * as inputKeys from "../address/input_key";
 import type { InputContract } from "./contract";
 import { duckdbFields } from "./duckdb_contract_types";
 import { judge as judgeBy } from "./judge";
@@ -101,6 +102,36 @@ describe("InputObservations", () => {
          });
          await restart();
          expect(seen()).toEqual(before);
+      }
+   });
+
+   it("hashes a text once for the object it is of, and again when the text is another", async () => {
+      const text = { kind: "sql" as const, asked: "SELECT 1" };
+      await record(1, { columns: ID }, { input: text });
+      await record(1, GONE);
+      const of = {};
+      const hash = spyOn(inputKeys, "inputKey");
+      try {
+         const seenOf = (input: NonNullable<Parameters<typeof seen>[0]>) =>
+            observations.seen("e", "db", input, of)?.malloy;
+         for (const _ of [1, 2, 3]) expect(seenOf(text)).toBeUndefined();
+         expect(hash).toHaveBeenCalledTimes(1);
+         // The object was changed in place, or a virtual() handle is another table.
+         expect(seenOf(ORDERS)).toBeNull();
+         expect(observations.seen("e", "db", { ...text }, of)?.catalog).toEqual(
+            ID,
+         );
+         expect(observations.seen("e", "other", text, of)).toBeUndefined();
+         expect(hash).toHaveBeenCalledTimes(3);
+         // Another text of the same kind.
+         const other = { ...text, asked: "SELECT 2" };
+         expect(observations.seen("e", "db", other, of)).toBeUndefined();
+         expect(hash).toHaveBeenCalledTimes(4);
+         // A check found something else since.
+         await record(2, GONE, { input: text });
+         expect(seenOf(text)).toBeNull();
+      } finally {
+         hash.mockRestore();
       }
    });
 

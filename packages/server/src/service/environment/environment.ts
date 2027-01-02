@@ -6600,35 +6600,6 @@ export class Environment {
       this.applyToVersionSlots(packageName, { type: "packageRetired" });
    }
 
-   /** `/status` `degraded` for this environment's loaded versions (docs/inputs.md, §6). */
-   public degradedForStatus(): {
-      package: string;
-      versionId: string;
-      refused: { source: string; code: string; findingId: string }[];
-      hiddenRefused: number;
-      refusedInputs: number;
-      appliedGeneration?: number;
-   }[] {
-      return (this.versionService?.cache.entries() ?? []).flatMap(
-         ([packageName, versionId, loaded]) => {
-            const degraded = loaded.degradedForStatus();
-            const generation = this.appliedGenerationOf(packageName, versionId);
-            return degraded
-               ? [
-                    {
-                       package: packageName,
-                       versionId,
-                       ...degraded,
-                       ...(generation !== null
-                          ? { appliedGeneration: generation }
-                          : {}),
-                    },
-                 ]
-               : [];
-         },
-      );
-   }
-
    /** How many inputs of this environment's loaded versions are refused. */
    public refusedInputCount(): number {
       let n = 0;
@@ -6646,33 +6617,58 @@ export class Environment {
     */
    private bindEntryFoundAt = new Map<string, string>();
 
-   /** `/status` `inputFindings` for this environment's loaded versions. */
-   public inputFindingsForStatus(): {
-      package: string;
-      versionId: string;
-      findings: LoadFinding[];
-   }[] {
+   /**
+    * What `/status` says of this environment's loaded versions: `inputFindings`
+    * (docs/inputs.md, §4) and `degraded` (§6).
+    */
+   public problemsForStatus(): {
+      inputFindings: {
+         package: string;
+         versionId: string;
+         findings: LoadFinding[];
+      }[];
+      degraded: ({
+         package: string;
+         versionId: string;
+         appliedGeneration?: number;
+      } & NonNullable<ReturnType<Package["degradedForStatus"]>>)[];
+   } {
+      const told: ReturnType<Environment["problemsForStatus"]> = {
+         inputFindings: [],
+         degraded: [],
+      };
       // Read off the copies the cache holds: a version is reported only
       // while an accepted copy of it is served (a refused publish's copy
       // never enters the cache; an evicted or deleted one leaves it).
       const since = new Map<string, string>();
-      const reported = (this.versionService?.cache.entries() ?? []).flatMap(
-         ([packageName, versionId, loaded]) => {
-            const findings = loaded.getInputFindings().map((f) => {
-               if (!BIND_ENTRY_CODES.has(f.code)) return statusFinding(f);
-               // Held from the first read that found it, across the copies
-               // a re-check or a sweep loads, while every read finds it.
-               const at = this.bindEntryFoundAt.get(f.id) ?? f.detectedAt;
-               since.set(f.id, at);
-               return statusFinding({ ...f, detectedAt: at });
+      const copies = this.versionService?.cache.entries() ?? [];
+      for (const [packageName, versionId, loaded] of copies) {
+         const problems = loaded.problemsForStatus();
+         const findings = problems.findings.map((f) => {
+            if (!BIND_ENTRY_CODES.has(f.code)) return statusFinding(f);
+            // Held from the first read that found it, across the copies
+            // a re-check or a sweep loads, while every read finds it.
+            const at = this.bindEntryFoundAt.get(f.id) ?? f.detectedAt;
+            since.set(f.id, at);
+            return statusFinding({ ...f, detectedAt: at });
+         });
+         const version = { package: packageName, versionId };
+         if (findings.length > 0) {
+            told.inputFindings.push({ ...version, findings });
+         }
+         if (problems.degraded) {
+            const generation = this.appliedGenerationOf(packageName, versionId);
+            told.degraded.push({
+               ...version,
+               ...problems.degraded,
+               ...(generation !== null
+                  ? { appliedGeneration: generation }
+                  : {}),
             });
-            return findings.length > 0
-               ? [{ package: packageName, versionId, findings }]
-               : [];
-         },
-      );
+         }
+      }
       this.bindEntryFoundAt = since;
-      return reported;
+      return told;
    }
 
    /**

@@ -779,6 +779,14 @@ export function buildPackageSandbox(packagePath: string): DuckDBConnection {
    });
 }
 
+/** How a copy's inputs stand, as one look at them found. */
+interface InputsNow {
+   /** What the checks say of them; undefined with no permits. */
+   ofChecks: readonly LoadFinding[] | undefined;
+   /** Those that refuse the sources reading them, by their keys. */
+   refused: ReadonlyMap<string, InputVerdict>;
+}
+
 const isError = ({ severity }: LoadFinding): boolean => severity === "error";
 
 /** The finding of the file `path`, which did not compile, as `error` says. */
@@ -3133,25 +3141,42 @@ export class Package implements LoadGatedPackage {
    /** Keeps what its publish found of its extracts' origins, once its row is written. */
    public keepOriginFindings: (() => Promise<void>) | undefined;
 
+   /** What `/status` says of this copy's inputs, from one look at how they stand. */
+   public problemsForStatus(): {
+      findings: readonly LoadFinding[];
+      degraded: ReturnType<Package["degradedForStatus"]>;
+   } {
+      const now = this.inputsNow();
+      return {
+         findings: this.getInputFindings(now),
+         degraded: this.degradedForStatus(now.refused),
+      };
+   }
+
+   /** What the checks say of the inputs now, and which of them are refused. */
+   private inputsNow(): InputsNow {
+      const ofChecks = this.permits && this.findingsOfChecks(this.permits);
+      return { ofChecks, refused: this.refusedInputs(ofChecks) };
+   }
+
    /** The binding check's findings at this load (docs/inputs.md, §4); reported only. */
-   public getInputFindings(): readonly LoadFinding[] {
+   public getInputFindings(now = this.inputsNow()): readonly LoadFinding[] {
       const bound = [
          ...this.storedWidenedFindings(),
          ...this.entryMissingFindings(),
       ];
       const { permits } = this;
       if (permits) {
-         const ofChecks = this.findingsOfChecks(permits);
          return [
             // What the load said of an input holds until the checks say it.
             ...this.inputFindings.filter((f) => !isToldByChecks(f)),
-            ...ofChecks,
+            ...(now.ofChecks ?? []),
             ...this.typeConflictFindings(permits.loadedAt),
-            ...this.nothingServedFinding(ofChecks),
+            ...this.nothingServedFinding(now),
             ...bound,
          ];
       }
-      const told = [...this.nothingServedFinding(), ...bound];
+      const told = [...this.nothingServedFinding(now), ...bound];
       return told.length > 0
          ? [...this.inputFindings, ...told]
          : this.inputFindings;
@@ -3240,18 +3265,19 @@ export class Package implements LoadGatedPackage {
     * `load-nothing-servable` of a held version, found when its last input was
     * refused, or its last model file.
     */
-   private nothingServedFinding(
-      ofChecks: readonly LoadFinding[] = [],
-   ): LoadFinding[] {
+   private nothingServedFinding({
+      ofChecks = [],
+      refused,
+   }: InputsNow): LoadFinding[] {
       if (!this.held) return [];
       const found = [
-         ...Array.from(this.refusedInputs(ofChecks).values(), ({ at }) => at),
+         ...Array.from(refused.values(), ({ at }) => at),
          ...Array.from(
             this.refusedFiles.values(),
             ({ detectedAt }) => detectedAt,
          ),
       ].sort();
-      if (found.length === 0 || !this.servesNothing()) return [];
+      if (found.length === 0 || !this.servesNothing(refused)) return [];
       return [
          finishFinding(
             nothingServable(),
@@ -3286,7 +3312,7 @@ export class Package implements LoadGatedPackage {
     * `freshness.fallback`, and this is the one place `/status` says so. None
     * while no host's manifest is bound: a standalone server's run store
     * binds what it has built. `detectedAt` holds for this copy; `/status`
-    * holds it across copies (`Environment.inputFindingsForStatus`).
+    * holds it across copies (`Environment.problemsForStatus`).
     */
    private entryMissingFindings(): LoadFinding[] {
       const state = this.mz.binding.bindingState();
@@ -3494,7 +3520,7 @@ export class Package implements LoadGatedPackage {
     * by its input, or with its model file. A copy whose every model file
     * that compiled declares none serves nothing once a file is refused.
     */
-   public servesNothing(): boolean {
+   public servesNothing(refused = this.refusedInputs()): boolean {
       if (this.held) {
          const sources = Object.values(
             this.held.version.listing.reaches,
@@ -3504,7 +3530,7 @@ export class Package implements LoadGatedPackage {
             const { version } = this.held;
             return version.paths.some((path) => version.errorOf(path));
          }
-         return this.refusedSources().length >= sources.length;
+         return this.refusedSources(refused).length >= sources.length;
       }
       let total = 0;
       for (const model of this.models.values()) {
@@ -3524,7 +3550,7 @@ export class Package implements LoadGatedPackage {
          }
       }
       if (total === 0) return this.refusedModelPaths().size > 0;
-      return this.refusedSources().length >= total;
+      return this.refusedSources(refused).length >= total;
    }
 
    /** Each input's verdict (docs/inputs.md, §3), by handle key; undefined when nothing is refused here. */
@@ -3568,8 +3594,7 @@ export class Package implements LoadGatedPackage {
    }
 
    /** The handles of this copy bound to the refusal provider. */
-   public refusedInputCount(): number {
-      const refused = this.refusedInputs();
+   public refusedInputCount(refused = this.refusedInputs()): number {
       if (!this.storedContract) return refused.size;
       // By the contract in the store, as `GET …/inputs` lists them.
       return this.storedContract.inputs.filter((input) =>
@@ -3629,13 +3654,12 @@ export class Package implements LoadGatedPackage {
     * refused, as `/status` reports a degraded version: by model and source,
     * with the code that refused it.
     */
-   public refusedSources(): {
+   public refusedSources(verdicts = this.refusedInputs()): {
       modelPath: string;
       sourceName: string;
       code: string;
       findingId: string;
    }[] {
-      const verdicts = this.refusedInputs();
       if (verdicts.size === 0) return [];
       const out: {
          modelPath: string;
@@ -3694,14 +3718,14 @@ export class Package implements LoadGatedPackage {
     * published surface only counted, so `/status` names nothing a curated
     * package hides.
     */
-   public degradedForStatus():
+   public degradedForStatus(refusedNow = this.refusedInputs()):
       | {
            refused: { source: string; code: string; findingId: string }[];
            hiddenRefused: number;
            refusedInputs: number;
         }
       | undefined {
-      const refusedInputs = this.refusedInputCount();
+      const refusedInputs = this.refusedInputCount(refusedNow);
       if (refusedInputs === 0) return undefined;
       const surface = this.publishedSurface();
       const visible = surface
@@ -3714,7 +3738,7 @@ export class Package implements LoadGatedPackage {
          : undefined;
       const refused: { source: string; code: string; findingId: string }[] = [];
       let hiddenRefused = 0;
-      for (const r of this.refusedSources()) {
+      for (const r of this.refusedSources(refusedNow)) {
          if (visible && !visible.get(r.modelPath)?.has(r.sourceName)) {
             hiddenRefused++;
             continue;

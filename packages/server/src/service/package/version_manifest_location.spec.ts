@@ -1420,8 +1420,8 @@ describe("a stored table a host's bound manifest leaves out", () => {
    /** The `/status` findings of `load-table-entry-missing` for version 1.0.0. */
    const entryMissing = () =>
       env
-         .inputFindingsForStatus()
-         .filter((v) => v.versionId === "1.0.0")
+         .problemsForStatus()
+         .inputFindings.filter((v) => v.versionId === "1.0.0")
          .flatMap((v) => v.findings)
          .filter((f) => f.code === "load-table-entry-missing");
 
@@ -1511,8 +1511,8 @@ describe("a stored table a host's bound manifest leaves out", () => {
    /** The `/status` `load-table-entry-declined` findings, across versions. */
    const declinedFindings = () =>
       env
-         .inputFindingsForStatus()
-         .flatMap((v) => v.findings)
+         .problemsForStatus()
+         .inputFindings.flatMap((v) => v.findings)
          .filter((f) => f.code === "load-table-entry-declined");
 
    it("is load-table-entry-declined for an entry the manifest's split leaves out: an unusable name, or none", async () => {
@@ -1564,8 +1564,8 @@ describe("a stored table a host's bound manifest leaves out", () => {
       await versions().setManifest(PKG, "1.0.0", file);
       expect(entryMissing()).toEqual([]);
       const declined = env
-         .inputFindingsForStatus()
-         .flatMap((v) => v.findings)
+         .problemsForStatus()
+         .inputFindings.flatMap((v) => v.findings)
          .filter((f) => f.code === "load-table-entry-declined");
       expect(declined).toHaveLength(1);
       expect(declined[0]).toMatchObject({

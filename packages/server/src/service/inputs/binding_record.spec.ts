@@ -361,7 +361,7 @@ describe("a host's push of a version's binding record", () => {
          // The copy served is the one loaded before: nothing compiled.
          expect(await version(env, "1.0.0")).toBe(loaded);
          expect(loaded.refusedInputCount()).toBe(1);
-         expect(env.degradedForStatus()).toEqual([
+         expect(env.problemsForStatus().degraded).toEqual([
             expect.objectContaining({
                versionId: "1.0.0",
                refused: [
@@ -385,7 +385,7 @@ describe("a host's push of a version's binding record", () => {
             reason: "healed",
          });
          expect(loaded.refusedInputCount()).toBe(0);
-         expect(env.degradedForStatus()).toEqual([]);
+         expect(env.problemsForStatus().degraded).toEqual([]);
          expect(creates).toHaveBeenCalledTimes(0);
          // The applied generation, on GET …/inputs and the status entry.
          expect(
@@ -891,7 +891,7 @@ describe("a binding record on a placement and a manifest bind (I16)", () => {
       );
       expect(placed.refusedInputCount()).toBe(1);
       expect(env.appliedGenerationOf(PKG, "1.1.0")).toBe(4);
-      expect(env.degradedForStatus()).toEqual([
+      expect(env.problemsForStatus().degraded).toEqual([
          expect.objectContaining({ versionId: "1.1.0", appliedGeneration: 4 }),
       ]);
    });

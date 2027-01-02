@@ -24,7 +24,9 @@ import {
    duckDBCallsInFlight,
    isDuckDBConnectionClosed,
 } from "../duckdb/duckdb_hard_close";
+import * as inputKeys from "../address/input_key";
 import * as judging from "../inputs/judge";
+import { LiveChecks } from "../inputs/live_checks";
 import { VersionPermits } from "../inputs/version_permits";
 import type { StartingEnvironment } from "../environment/environment";
 import { withModel } from "../package/load_package";
@@ -385,7 +387,7 @@ it("warns of a bound table that is not there, until a bind reads it", async () =
 it("lists a column that is gone on /status, and names no table or source there", async () => {
    await server.publish(FILES);
    await server.warehouse.runSQL("ALTER TABLE orders RENAME region TO area");
-   const listed = () => server.environment.inputFindingsForStatus();
+   const listed = () => server.environment.problemsForStatus().inputFindings;
    await server.environment.checkVersionInputs("pkg", NAME.versionId);
    const [{ versionId, findings }] = listed() as [
       ReturnType<typeof listed>[number],
@@ -401,9 +403,80 @@ it("lists a column that is gone on /status, and names no table or source there",
          /\b(orders|kept)\b/,
       );
    }
-   expect(server.environment.degradedForStatus()).toMatchObject([
+   expect(server.environment.problemsForStatus().degraded).toMatchObject([
       { package: "pkg", versionId: NAME.versionId, refusedInputs: 1 },
    ]);
+}, 60_000);
+
+it("hashes no input's text and asks once how a version's inputs stand, on a poll of /status", async () => {
+   const { environment, warehouse } = server;
+   await server.publish({
+      "orders.malloy": `source: orders is warehouse.table('orders')
+source: texts is warehouse.sql("SELECT region, amount FROM orders")`,
+   });
+   const poll = () => environment.problemsForStatus();
+   poll();
+   const hash = spyOn(inputKeys, "inputKey");
+   const found = spyOn(LiveChecks.prototype, "findings");
+   const standing = spyOn(LiveChecks.prototype, "standing");
+   try {
+      expect(poll()).toEqual({ inputFindings: [], degraded: [] });
+      expect(hash).not.toHaveBeenCalled();
+      expect(found).toHaveBeenCalledTimes(1);
+      expect(standing).not.toHaveBeenCalled();
+
+      await warehouse.runSQL("ALTER TABLE orders RENAME region TO area");
+      await environment.checkVersionInputs("pkg", NAME.versionId);
+      for (const spy of [hash, found, standing]) spy.mockClear();
+      expect(poll()).toMatchObject({ degraded: [{ refusedInputs: 2 }] });
+      expect(hash).not.toHaveBeenCalled();
+      expect(found).toHaveBeenCalledTimes(1);
+   } finally {
+      for (const spy of [hash, found, standing]) spy.mockRestore();
+   }
+}, 60_000);
+
+it("says on the next poll of /status what an edit, a reload, a new version and a delete changed", async () => {
+   const { environment, warehouse } = server;
+   const files = (column: string) => ({
+      "orders.malloy": `source: texts is warehouse.sql("SELECT ${column} FROM orders")`,
+   });
+   const poll = () =>
+      environment
+         .problemsForStatus()
+         .degraded.map(({ versionId, refusedInputs }) => [
+            versionId,
+            refusedInputs,
+         ]);
+   await server.publish(files("region"));
+   expect(poll()).toEqual([]);
+
+   // Another kind of database, and back.
+   const [config] = environment.atStart().connections();
+   told = {
+      connections: () => [
+         { ...config!, type: "postgres", postgresConnection: {} } as never,
+      ],
+   };
+   expect(poll()).toEqual([["1.0.0", 1]]);
+   told = {};
+   expect(poll()).toEqual([]);
+
+   await warehouse.runSQL("ALTER TABLE orders RENAME region TO area");
+   await environment.checkVersionInputs("pkg", "1.0.0");
+   expect(poll()).toEqual([["1.0.0", 1]]);
+   unloadVersion(environment, ...KEY);
+   await now();
+   expect(poll()).toEqual([["1.0.0", 1]]);
+
+   await server.publish(files("area"), { version: "1.1.0" });
+   await versions().getLoaded("pkg", "1.1.0");
+   expect(poll()).toEqual([["1.0.0", 1]]);
+   await versions().deleteVersion(...KEY);
+   expect(poll()).toEqual([]);
+   await warehouse.runSQL("ALTER TABLE orders RENAME area TO region");
+   await environment.checkVersionInputs("pkg", "1.1.0");
+   expect(poll()).toEqual([["1.1.0", 1]]);
 }, 60_000);
 
 it("compares no input's columns on a poll of /status, however many a version reads, until a check finds a change", async () => {
@@ -418,15 +491,14 @@ it("compares no input's columns on a poll of /status, however many a version rea
          .join("\n"),
    });
    const poll = () => ({
-      findings: environment.inputFindingsForStatus(),
-      degraded: environment.degradedForStatus(),
+      ...environment.problemsForStatus(),
       refused: environment.refusedInputCount(),
    });
    poll();
    const judge = spyOn(judging, "judge");
    const states = spyOn(VersionPermits.prototype, "findings");
    try {
-      expect(poll()).toEqual({ findings: [], degraded: [], refused: 0 });
+      expect(poll()).toEqual({ inputFindings: [], degraded: [], refused: 0 });
       expect(judge).not.toHaveBeenCalled();
       // One read of the version for its findings; the others only ask if one broke.
       expect(states).toHaveBeenCalledTimes(1);
@@ -435,7 +507,9 @@ it("compares no input's columns on a poll of /status, however many a version rea
       await environment.checkVersionInputs("pkg", NAME.versionId);
       judge.mockClear();
       expect(poll()).toMatchObject({
-         findings: [{ findings: [{ code: "load-type-field-missing" }, {}] }],
+         inputFindings: [
+            { findings: [{ code: "load-type-field-missing" }, {}] },
+         ],
          degraded: [{ refused: [{ source: "many_3" }], refusedInputs: 1 }],
          refused: 1,
       });
@@ -458,8 +532,8 @@ query: asked is narrow -> { group_by: region }`,
    });
    const refused = () =>
       environment
-         .degradedForStatus()
-         .flatMap((one) => one.refused.map(({ source }) => source));
+         .problemsForStatus()
+         .degraded.flatMap((one) => one.refused.map(({ source }) => source));
    const names = async () =>
       (await now())
          .getInputFindings()

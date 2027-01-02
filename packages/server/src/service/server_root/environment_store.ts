@@ -3731,24 +3731,22 @@ export class EnvironmentStore
       if (connections.length > 0) {
          status.connections = connections;
       }
+      const problems = [...this.environments].map(
+         ([environment, held]) =>
+            [{ environment }, held.problemsForStatus()] as const,
+      );
       // The binding check's findings (docs/inputs.md, §4): reported only.
       // Absent, not empty, when every checked version matches its contract.
-      const inputFindings = [...this.environments].flatMap(
-         ([environmentName, environment]) =>
-            environment
-               .inputFindingsForStatus()
-               .map((v) => ({ environment: environmentName, ...v })),
+      const inputFindings = problems.flatMap(([of, told]) =>
+         told.inputFindings.map((v) => ({ ...of, ...v })),
       );
       if (inputFindings.length > 0) {
          status.inputFindings = inputFindings;
       }
       // The versions serving with refused sources (docs/inputs.md, §6).
       // Absent, not empty, when nothing is refused.
-      const degraded = [...this.environments].flatMap(
-         ([environmentName, environment]) =>
-            environment
-               .degradedForStatus()
-               .map((v) => ({ environment: environmentName, ...v })),
+      const degraded = problems.flatMap(([of, told]) =>
+         told.degraded.map((v) => ({ ...of, ...v })),
       );
       if (degraded.length > 0) {
          status.degraded = degraded;
