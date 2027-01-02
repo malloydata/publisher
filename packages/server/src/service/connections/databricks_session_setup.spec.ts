@@ -210,6 +210,24 @@ describe("a Databricks session's setup", () => {
       });
    });
 
+   it("is over before the schema read of a SQL text, which sends what it did", async () => {
+      await withConnection(async (connection) => {
+         const { fetchSelectSchema } = connection as unknown as {
+            fetchSelectSchema(ref: object): Promise<unknown>;
+         };
+         await fetchSelectSchema.call(connection, { selectStr: "SELECT 1" });
+         expect(sessions).toHaveLength(1);
+         const [view, describe, drop, ...rest] = sessions[0].statements.slice(
+            SETUP.length,
+         );
+         expect(sessions[0].statements.slice(0, SETUP.length)).toEqual(SETUP);
+         expect(view).toStartWith("CREATE OR REPLACE TEMPORARY VIEW");
+         expect(describe).toStartWith("DESCRIBE TABLE");
+         expect(drop).toStartWith("DROP VIEW");
+         expect(rest).toEqual([]);
+      });
+   });
+
    it("is the connection's fault when it fails, never the statement's", async () => {
       await withConnection(async (connection) => {
          failing = "SET b = 2";
