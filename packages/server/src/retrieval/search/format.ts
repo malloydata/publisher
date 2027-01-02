@@ -38,6 +38,7 @@
  * a target's first field.
  */
 
+import { redactSecrets } from "../../redaction";
 import type { AccessIdentity } from "../../service/governance/access_record";
 import type { PackageLookup } from "../../service/server_root/environment_ports";
 import type { ValueFetcher } from "./values";
@@ -150,23 +151,8 @@ function entityAt(node: CatalogNode, modelPath: string) {
  * The sentence a field reached through a join carries. No article depends
  * on the source's name ("a row of order_items", never "a order_items row").
  */
-function populationNote(home: string, path: string): string {
+export function populationNote(home: string, path: string): string {
    return `Reached from ${home} through ${path}, a left join: a row of ${home} with no match keeps a null here, so grouping or counting by it follows ${home}'s rows.`;
-}
-
-/**
- * A joined field's description: its own doc, ended as a sentence, then the
- * population note.
- */
-export function joinedDescription(
-   doc: string | undefined,
-   home: string,
-   path: string,
-): string {
-   const note = populationNote(home, path);
-   const own = doc?.trim();
-   if (!own) return note;
-   return `${/[.!?:…]["')\]]*$/.test(own) ? own : `${own}.`} ${note}`;
 }
 
 /**
@@ -189,11 +175,8 @@ function joinedRow(
       environmentName: request.environmentName,
       packageName: request.packageName,
       modelPath,
-      doc: joinedDescription(
-         node.displayDoc,
-         source.name,
-         field.joinPath ?? "",
-      ),
+      doc: node.displayDoc ?? "",
+      docNote: populationNote(source.name, field.joinPath ?? ""),
       ...(node.doc ? { embedDoc: node.doc } : {}),
       ...(node.docSource ? { docSource: node.docSource } : {}),
       ...(node.docInheritedFrom
@@ -626,7 +609,14 @@ async function valuesFor(
       }));
    } catch (error) {
       warnings.push(
-         `The values of ${label} were not searched: ${(error instanceof Error ? error.message.slice(0, 200) : String(error)).replace(/\.+$/, "")}. ${entered.gated ? "The source has an access gate; send the givens it needs, or read its values with execute_query." : "Read its values with execute_query."}`,
+         `The values of ${label} were not searched: ${redactSecrets(
+            error instanceof Error ? error.message : String(error),
+         )
+            .slice(0, 200)
+            .replace(
+               /\.+$/,
+               "",
+            )}. ${entered.gated ? "The source has an access gate; send the givens it needs, or read its values with execute_query." : "Read its values with execute_query."}`,
       );
       return [];
    }

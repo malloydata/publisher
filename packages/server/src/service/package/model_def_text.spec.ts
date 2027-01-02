@@ -105,6 +105,7 @@ describe("a model whose modelDef is too large to write", () => {
             getPackage: async () => ({
                getModel: () => model,
                getModelFileText: async () => "",
+               hiddenSources: async () => new Set(),
                importedModelPaths: () => [],
                isBuildPlanUnavailable: () => true,
             }),

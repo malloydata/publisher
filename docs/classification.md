@@ -209,7 +209,8 @@ in the review's control register, where a check proves it.
 
 - **Discovery reports it.** Every dimension and measure card `get_context` returns carries
   `classifications` when the field has any, declared or inferred, on the source's own fields and
-  on the copies reached through a join (`patient.ssn` carries the classes `ssn` declares). An
+  on the copies reached through a join (`patient.ssn` carries the classes `ssn` declares), unless
+  the joined source is hidden from the caller: then the copy has a name and a type only. An
   inferred set comes with `classification_inferred: true` and `classification_inputs`, the
   classified fields the expression reads, nearest first, each with its classes; a declared set on
   a derived field reports its inputs too. It is never doc text: a field with a class and no
@@ -217,7 +218,7 @@ in the review's control register, where a check proves it.
   sent to a ranking model.
 - **REST carries it verbatim.** The model endpoint's `sourceInfos` hold each field's annotations
   as written, so a REST reader parses the `#(classification)` line itself; lineage is a
-  discovery-side computation.
+  discovery-side computation. What a join reaches in a hidden source has no annotations there.
 - **Two spellings of one column share one set.** When discovery folds `dimension: state is ST`
   and `dimension: raw_state is ST` into one entity (see `aliases` in
   [ai-agents.md](ai-agents.md)), the classes declared on either spelling are the entity's,

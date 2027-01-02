@@ -33,6 +33,7 @@ import {
    connectionTypeOf,
 } from "../connections/connection_type";
 import { sessionBrokerRefusal } from "../../errors";
+import { redactSecrets } from "../../redaction";
 import { packageLoadDeadlineEpochMs } from "../sessions/package_load_deadline";
 import { markTurnedAway } from "./describe_turned_away";
 import {
@@ -276,7 +277,7 @@ export async function describeExtractColumns(
       refusal(
          "extract-origin-unreachable",
          options,
-         `${connection.name} could not describe ${options.target !== undefined ? targetText(options.target) : "the extract query"}: ${err instanceof Error ? err.message : String(err)}`,
+         `${connection.name} could not describe ${options.target !== undefined ? targetText(options.target) : "the extract query"}: ${redactSecrets(err instanceof Error ? err.message : String(err))}`,
          "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
       );
    const deadline = new DescribeDeadline(

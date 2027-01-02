@@ -178,7 +178,8 @@ describe("value index build", () => {
 
    it("reports a failed read and goes on", async () => {
       const failing: IndexValueFetcher = async (req) => {
-         if (req.source === "cities") throw new Error("table not found");
+         if (req.source === "cities")
+            throw new Error("table not found at postgres://u:FAKEPW9@h/db");
          return fetcher(req);
       };
       const { report } = await buildValueIndex({
@@ -189,7 +190,10 @@ describe("value index build", () => {
       });
       expect(report.dimensionsRead).toBe(1);
       expect(report.skipped).toEqual([
-         { dimension: CITY, reason: "the read failed: table not found" },
+         {
+            dimension: CITY,
+            reason: "the read failed: table not found at postgres://u:***@h/db",
+         },
       ]);
    });
 

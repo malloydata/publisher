@@ -61,6 +61,11 @@ export function publishedSurface(
 ): {
    boundaries: Map<string, QueryBoundaryPolicy>;
    sourceAddresses: Map<string, { modelFilePath: string; sourceName: string }>;
+   /**
+    * Each source a listed file exports, by its identity, whatever a query may
+    * reach. Undefined: the package lists no files, so every source is listed.
+    */
+   listedSources: Set<string> | undefined;
 } {
    const { mode, explores, indexModel } = settings;
    const curated = mode === "declared" && explores !== null;
@@ -70,7 +75,8 @@ export function publishedSurface(
       string,
       { modelFilePath: string; sourceName: string }
    >();
-   if (curated) {
+   const listedSources = explores ? new Set<string>() : undefined;
+   if (explores) {
       const add = (
          into: Map<string, Set<string>>,
          { name, identity }: ExportedDefinition,
@@ -95,8 +101,10 @@ export function publishedSurface(
          if (file.report) continue;
          const exported = file.exports();
          for (const source of exported.sources) {
-            add(sources, source);
             const { name, identity } = source;
+            if (identity) listedSources?.add(identity);
+            if (!curated) continue;
+            add(sources, source);
             if (name && identity && !sourceAddresses.has(identity)) {
                sourceAddresses.set(identity, {
                   modelFilePath: file.path,
@@ -125,5 +133,5 @@ export function publishedSurface(
          derivationText: report?.text,
       });
    }
-   return { boundaries, sourceAddresses };
+   return { boundaries, sourceAddresses, listedSources };
 }

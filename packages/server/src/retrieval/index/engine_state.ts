@@ -30,6 +30,7 @@
  * it does for any other provider error.
  */
 
+import { redactSecrets } from "../../redaction";
 import { credentialDigest, noCredentialIn } from "../llm/credential_file";
 import type {
    ChatModel,
@@ -1073,7 +1074,7 @@ export function fcjStatusOf(
       return {
          engine: "fcj",
          status: "error",
-         lastError: { message: state.message },
+         lastError: { message: redactSecrets(state.message) },
       };
    }
    return {

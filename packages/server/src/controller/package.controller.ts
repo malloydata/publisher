@@ -533,7 +533,7 @@ export class PackageController {
       return pkg.entitiesAtAddresses(
          includeHiddenFilesAndSources
             ? (pkg.getEntities() ?? [])
-            : pkg.getSurfaceEntities(),
+            : await pkg.getSurfaceEntities(),
       );
    }
 

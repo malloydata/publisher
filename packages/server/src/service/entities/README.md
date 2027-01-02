@@ -23,7 +23,7 @@ never re-derived here.
 
 ## Interface
 
-**Public files:** `extract.ts`, `plan.ts` and `to_api.ts`.
+**Public files:** `extract.ts`, `plan.ts`, `to_api.ts` and `hidden_targets.ts`.
 
 Each, as [`module_public.mjs`](../../../module_public.mjs) declares it:
 
@@ -35,6 +35,8 @@ Each, as [`module_public.mjs`](../../../module_public.mjs) declares it:
   `service/package/package.ts`.
 - [`to_api.ts`](./to_api.ts): `toApiEntities`, the internal shapes as the
   `ModelEntities` payload. Called by `service/package/package.ts`.
+- [`hidden_targets.ts`](./hidden_targets.ts): `entitiesWithoutHiddenTargets`, the
+  report as the default read shows it, each join to a hidden source cut.
 
 Allowlisted outside imports of internals (`module_public.mjs`):
 `package/package.ts` reads `explore_walk.ts`, `index_reach_record.ts` and
