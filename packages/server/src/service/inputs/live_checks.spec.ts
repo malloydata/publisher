@@ -18,15 +18,21 @@ import {
    type InputContract,
    type VersionContract,
 } from "./contract";
-import { type ConnectionSettings, LiveChecks } from "./live_checks";
+import type { ConnectionSettings } from "./connection_fit";
+import { LiveChecks } from "./live_checks";
 import { InputObservations } from "./observations";
 
 const VERSION = { environmentId: "e", packageName: "p", versionId: "1" };
 
 let lake: DuckDBConnection;
 let settings: ConnectionSettings | undefined;
+let edits: number;
 let checks: LiveChecks;
 let opens: number;
+/** By `edits`, what the connection said that it is once it was opened. */
+let opened: Map<number, string>;
+/** Opens the connection; a spec may hold it up or have it fail. */
+let openLake: () => Promise<string>;
 let checkedByAge: string[];
 /** How far the clock is ahead. */
 let aheadMs: number;
@@ -43,7 +49,10 @@ beforeEach(async () => {
       config: { name: "lake", type: "duckdb" } as ConnectionSettings["config"],
       editedAt: new Date(0),
    };
+   edits = 0;
    opens = 0;
+   opened = new Map();
+   openLake = async () => "duckdb";
    aheadMs = 0;
    checkedByAge = ["duckdb"];
    checks = new LiveChecks({
@@ -52,9 +61,14 @@ beforeEach(async () => {
          putInputObservations: async () => {},
       }),
       connections: () => ({
+         edits: () => edits,
          settings: () => settings,
+         openedDialect: () => opened.get(edits),
          open: async () => {
             opens += 1;
+            // As a server does: an edit takes a config of its own.
+            const at = edits;
+            opened.set(at, await openLake());
             return lake as unknown as Connection;
          },
       }),
@@ -372,6 +386,340 @@ describe("LiveChecks", () => {
       await permit();
       checks.release(VERSION);
       expect(await permit()).toEqual({ waiting: true });
+   });
+});
+
+describe("a name that leads to another table", () => {
+   const onProject = (defaultProjectId?: string) => {
+      edits += 1;
+      settings = {
+         config: {
+            name: "lake",
+            type: "bigquery",
+            bigqueryConnection: { defaultProjectId },
+         } as ConnectionSettings["config"],
+         editedAt: new Date(0),
+      };
+   };
+   const input: InputContract = {
+      ...tableT,
+      handle: "p.d.t",
+      schema: {
+         type: "table",
+         dialect: "standardsql",
+         tablePath: "p.d.t",
+         fields: [],
+      },
+   };
+   const compiledFor = {
+      readAt: [{ connection: "lake", asked: "d.t", held: "p.d.t" }],
+      dialects: [{ name: "lake", dialect: "standardsql" }],
+   };
+   const LED = {
+      refused: {
+         kind: "input",
+         finding: {
+            kind: "resolves_elsewhere",
+            asked: "d.t",
+            held: "p.d.t",
+            now: "q.d.t",
+         },
+      },
+   };
+   const read = async () =>
+      checks.recordReadings("e", [
+         {
+            input: {
+               connectionName: "lake",
+               kind: "table",
+               asked: "p.d.t",
+               columns: [{ name: "k", nativeType: "INTEGER" }],
+            },
+            reading: { columns: [{ name: "k", nativeType: "INTEGER" }] },
+            startedAt: now(),
+            identity: connectionIdentity(settings!.config),
+         },
+      ]);
+   const query = {
+      compiled: over("p.d.t"),
+      runs: true,
+      reportsBreaks: true,
+   };
+
+   beforeEach(async () => {
+      onProject("p");
+      checks.hold(VERSION, contract(input), { compiledFor });
+      await read();
+   });
+
+   it("refuses a query and a step of a build, also where a broken input is only reported, until it is set back", async () => {
+      const ask = () => checks.permit({ ...asked(new Date(0)), ...query });
+      expect(await ask()).toHaveProperty("permit");
+      onProject("q");
+      expect(await ask()).toMatchObject(LED);
+      expect(
+         await checks.permitToBuild({
+            ...asked(now()),
+            reportsBreaks: true,
+            forms: { built: over("p.d.t"), written: over("p.d.t") },
+         }),
+      ).toMatchObject(LED);
+      expect(checks.standing(VERSION)).toMatchObject([
+         { state: "broken", refusesAlways: true },
+      ]);
+      expect(
+         checks.findings(VERSION, () => ["s"]).map(({ finding }) => finding),
+      ).toMatchObject([{ code: "load-table-resolves-elsewhere" }]);
+      onProject("p");
+      expect(await ask()).toHaveProperty("permit");
+      expect(checks.standing(VERSION)).toMatchObject([
+         { state: "bound", healed: true },
+      ]);
+      // The settings alone say it.
+      expect(opens).toBe(0);
+   });
+
+   it("refuses it also as a table that Publisher built, and one that the contract holds no more", async () => {
+      onProject("q");
+      const ask = () =>
+         checks.permit({ ...asked(now()), ...query, isStored: () => true });
+      expect(await ask()).toMatchObject(LED);
+      checks.hold(VERSION, contract(), { compiledFor });
+      expect(await ask()).toMatchObject(LED);
+   });
+
+   it("refuses by an edit that is made while the query waits", async () => {
+      const { compiled } = query;
+      const facts = [
+         {
+            connection: "lake",
+            what: "A .sql() source",
+            sql: "SELECT 1",
+            definitions: [],
+            reads: [],
+         },
+      ];
+      const answer = checks.permit({
+         ...asked(now()),
+         facts,
+         compiled,
+         runs: true,
+         connectionOf: async () => {
+            onProject("q");
+            return lake as unknown as Connection;
+         },
+      });
+      expect(await answer).toMatchObject(LED);
+   });
+
+   it("refuses nothing where the settings cannot say: the columns are read again", async () => {
+      onProject();
+      expect(checks.standing(VERSION)).toMatchObject([{ state: "waiting" }]);
+      await read();
+      expect(
+         await checks.permit({ ...asked(new Date(0)), ...query }),
+      ).toHaveProperty("permit");
+   });
+
+   it("forgets it when the version is released", async () => {
+      onProject("q");
+      checks.release(VERSION);
+      checks.hold(VERSION, contract(input));
+      await read();
+      expect(checks.standing(VERSION)).toMatchObject([{ state: "bound" }]);
+   });
+});
+
+describe("a connection that is another kind of database", () => {
+   const connect = (type: string) => {
+      edits += 1;
+      settings = {
+         config: { name: "lake", type } as ConnectionSettings["config"],
+         editedAt: new Date(0),
+      };
+   };
+   const compiledFor = {
+      readAt: [{ connection: "lake", asked: "t", held: "t" }],
+      dialects: [{ name: "lake", dialect: "duckdb" }],
+   };
+   const OTHER = {
+      refused: {
+         kind: "input",
+         finding: {
+            kind: "dialect_changed",
+            expected: "duckdb",
+            found: "postgres",
+         },
+      },
+   };
+   const WAITING = { waiting: true as const, unread: "input" as const };
+   const ask = (more: Partial<Parameters<LiveChecks["permit"]>[0]> = {}) =>
+      checks.permit({
+         ...asked(new Date(0)),
+         compiled: over("t"),
+         runs: true,
+         reportsBreaks: true,
+         ...more,
+      });
+
+   beforeEach(async () => {
+      checks.hold(VERSION, contract(tableT), { compiledFor });
+      expect(await ask()).toHaveProperty("permit");
+      opens = 0;
+   });
+
+   /** A contract that was captured again since. */
+   const replaced = {
+      ...tableT,
+      schema: { ...(tableT.schema as object), dialect: "postgres" },
+   };
+
+   it("refuses a query, a stored table and a step of a build, also where a broken input is only reported, until it is set back", async () => {
+      connect("postgres");
+      expect(await ask()).toMatchObject(OTHER);
+      expect(await ask({ isStored: () => true })).toMatchObject(OTHER);
+      expect(await ask({ runs: false })).toMatchObject(OTHER);
+      expect(
+         await checks.permitToBuild({
+            ...asked(now()),
+            reportsBreaks: true,
+            forms: { built: over("t"), written: over("t") },
+         }),
+      ).toMatchObject(OTHER);
+      expect(checks.standing(VERSION)).toMatchObject([
+         { state: "broken", refusesAlways: true },
+      ]);
+      expect(
+         checks.findings(VERSION, () => ["s"]).map(({ finding }) => finding),
+      ).toMatchObject([{ code: "load-table-unreadable" }]);
+      connect("duckdb");
+      expect(await ask()).toHaveProperty("permit");
+      expect(opens).toBe(0);
+   });
+
+   it("goes by what the version was compiled for, whatever its contract says now", async () => {
+      checks.hold(VERSION, contract(replaced), { compiledFor });
+      connect("postgres");
+      expect(await ask()).toMatchObject(OTHER);
+   });
+
+   it("refuses an extract that writes there and reads nothing of it", async () => {
+      checks.hold(VERSION, contract(), {
+         compiledFor: { readAt: [], dialects: compiledFor.dialects },
+      });
+      connect("postgres");
+      const none = { query: undefined, contents: {}, givens: undefined };
+      const write = (connectionName: string) =>
+         checks.permitToBuild({
+            ...asked(now()),
+            forms: { built: none, written: none },
+            writesTo: { connectionName, table: `${connectionName}.copy` },
+         });
+      expect(await write("lake")).toMatchObject(OTHER);
+      expect(await write("other")).toHaveProperty("permit");
+   });
+
+   it("is opened once for all that ask, where only that tells its kind", async () => {
+      connect("publisher");
+      openLake = async () => {
+         await Bun.sleep(20);
+         return "postgres";
+      };
+      for (const answer of await Promise.all([ask(), ask(), ask()])) {
+         expect(answer).toMatchObject(OTHER);
+      }
+      expect(await ask()).toMatchObject(OTHER);
+      expect(opens).toBe(1);
+   });
+
+   it("lets SQL be shown that is sent nowhere, and waits for no connection to open", async () => {
+      connect("publisher");
+      openLake = () => new Promise(() => {});
+      const started = Date.now();
+      expect(await ask({ runs: false })).toHaveProperty("permit");
+      expect(Date.now() - started).toBeLessThan(1_000);
+   });
+
+   it("holds up no query again for a while after it failed to open", async () => {
+      connect("publisher");
+      openLake = async () => {
+         throw new Error("It is down.");
+      };
+      expect(await Promise.all([ask(), ask()])).toEqual([WAITING, WAITING]);
+      expect(await ask()).toEqual(WAITING);
+      expect(opens).toBe(1);
+      openLake = async () => "duckdb";
+      aheadMs = MINUTE;
+      expect(await ask()).toHaveProperty("permit");
+   });
+
+   it("is opened at once after an edit, where it failed to open before", async () => {
+      connect("publisher");
+      openLake = async () => {
+         throw new Error("It is down.");
+      };
+      expect(await ask()).toEqual(WAITING);
+      openLake = async () => "duckdb";
+      connect("publisher");
+      expect(await ask()).toHaveProperty("permit");
+   });
+
+   it("holds up the queries once where it never opens, and tries again later", async () => {
+      connect("publisher");
+      openLake = () => new Promise(() => {});
+      const first = ask();
+      // The wait of a query is of the opening, so one that comes late waits for the rest.
+      aheadMs = 5_000;
+      const started = Date.now();
+      expect(await ask()).toEqual(WAITING);
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(opens).toBe(1);
+      expect(await first).toEqual(WAITING);
+      openLake = async () => "duckdb";
+      aheadMs = MINUTE;
+      expect(await ask()).toHaveProperty("permit");
+      expect(opens).toBeGreaterThan(1);
+   }, 20_000);
+
+   it("is asked again after an edit and an edit back", async () => {
+      connect("publisher");
+      openLake = async () => "postgres";
+      expect(await ask()).toMatchObject(OTHER);
+      connect("duckdb");
+      expect(await ask()).toHaveProperty("permit");
+      connect("publisher");
+      const before = opens;
+      expect(await ask()).toMatchObject(OTHER);
+      expect(opens).toBe(before + 1);
+      // Its remote may have become the right kind meanwhile.
+      openLake = async () => "duckdb";
+      connect("publisher");
+      expect(await ask()).toHaveProperty("permit");
+   });
+
+   it("is compared also for a copy that is released while the query waits", async () => {
+      checks.hold(VERSION, contract(replaced), { compiledFor });
+      connect("publisher");
+      openLake = async () => {
+         checks.release(VERSION);
+         return "postgres";
+      };
+      expect(await ask()).toMatchObject(OTHER);
+   });
+
+   it("is not told by an opening from before an edit", async () => {
+      connect("publisher");
+      const gate = Promise.withResolvers<string>();
+      openLake = () => gate.promise;
+      const inFlight = ask();
+      await Bun.sleep(5);
+      openLake = async () => "duckdb";
+      connect("publisher");
+      gate.resolve("postgres");
+      expect(await inFlight).toEqual(WAITING);
+      expect(await ask()).toHaveProperty("permit");
+      connect("postgres");
+      expect(await ask()).toMatchObject(OTHER);
    });
 });
 

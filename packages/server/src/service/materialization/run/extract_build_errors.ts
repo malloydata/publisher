@@ -21,6 +21,7 @@ import {
 import type { SourceFailure } from "../domain/types";
 import { classifyBuildError, refusedInputFields } from "./build_failure_class";
 import { brokerRefusalFields } from "./build_failure_class";
+import { redactConnectionSecrets } from "./connection_redaction";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -146,11 +147,13 @@ const BUILD_FAILURE_WHY: Readonly<Record<string, string>> = {
  * key, a lost race), one built from its code and text with no fix. Any
  * other failure reports its text alone. It is retryable unless the build
  * refused it, the copy could not take a value the origin sent, or the
- * classifier reads it as deterministic; a lost race always is.
+ * classifier reads it as deterministic; a lost race always is. `configs`: of
+ * the connections it reads and writes through, whose secrets its text loses.
  */
 export function extractFailureOf(
    order: ExtractBuildOrder,
    error: unknown,
+   configs: readonly unknown[] = [],
 ): SourceFailure {
    const { planned } = order;
    // A newer owner wrote the address: its own code, never retried.
@@ -186,7 +189,9 @@ export function extractFailureOf(
    const prefix = `extract ${planned.target} generation ${order.generation}: `;
    // A DuckDB INTERNAL or FATAL error is recorded as fixed words, as a load
    // records it: its text can quote a value or a server path.
-   const text = withheldFatalMessage(error) ?? errMessage(error);
+   const text =
+      withheldFatalMessage(error) ??
+      redactConnectionSecrets(errMessage(error), ...configs);
    const reason = finding
       ? finding.message
       : conflict

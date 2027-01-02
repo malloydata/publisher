@@ -18,6 +18,7 @@ import {
 import { logger } from "../../logger";
 import type { VersionRecord } from "../compile/saves/version_record";
 import type { ContractServer } from "../../test_helpers/contract_server";
+import { putContractLocation } from "../../test_helpers/contract_location";
 import { answerTo } from "../../test_helpers/every_query";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
 import { installSettings } from "../../test_helpers/settings_env";
@@ -194,9 +195,9 @@ it("answers from what the tables hold now over a contract of a later release, an
    const { store } = server;
    const whole = (await kept())!;
    let keeps = 0;
-   await store.setVersionContractLocation(
-      "env-1",
-      ...KEY,
+   await putContractLocation(
+      server.db,
+      ["env-1", ...KEY],
       location,
       (await row()).contentHash,
    );

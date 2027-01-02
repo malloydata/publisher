@@ -48,23 +48,89 @@ answers live under `live`, provided its upstream is bound, and answers `409 SOUR
 table with no window and no `freshness.max` never expires. The full rules, including what a
 failed stored read does, are in [materialization](materialization.md#freshness-a-window-and-a-fallback).
 
-**`refuse` applies while the build plan has the table.** Until the table is built, a query on its
+**`refuse` holds whether or not the table can be built.** Until the table is built, a query on its
 source answers `409 SOURCE_REFUSED` with `load-table-unbuilt`. That includes a table whose target
-schema does not exist yet (`container_not_found`), since the plan keeps it. The same holds, with no
-table in the plan, when Publisher could not read a table the source reads (`upstream_unread`) or
-could not work out the stored table's address (`address_unresolved`), until a later load can plan
-the table; for some sources, such as one that reads a `virtual()` source, that needs a change to
-the model.
+schema does not exist yet (`container_not_found`), since the plan keeps it. From 0.33.0 it also
+includes a source, a view or a named query that can never be built as the model is written: for
+example, its stored query reads a given (`reads_given`). Before, such a source ran live. The package
+still loads, with a warning that names the source and the reason (`materialize-not-built`,
+`materialize-view-not-built` or `materialize-query-not-built`) and says `neverLive: true`. The 409
+carries the same reason code, and does not clear by itself. Either
 
-For almost every other reason to refuse the declaration, there is no table to wait for: for
-example, the stored query itself reads a given (`reads_given`). The source is then answered as if
-it had no `#(materialize)`, under `refuse` too: live, or from the stored source it reads, which may
-itself refuse. The package loads with a warning that names the source and the reason
-(`materialize-not-built`, or `rollup-not-built` for a rollup). To keep such a source from running
-live, change its text so that it can be stored: a filter that reads a given, for example, can go in
-the source's own `extend { where: … }`, outside the stored query. The stored query must then output
-the field the filter reads. The API's `RefusedSource.reason` lists every reason and what a query
-gets.
+- change what the reason names, so that the source can be stored: a filter that reads a given, for
+  example, can go in the source's own `extend { where: … }`, outside the stored query, which must
+  then output the field the filter reads; or
+- go back to `freshness.fallback="live"`, the default, which answers such a source live.
+
+Two reasons clear on a later load with no change to the model: Publisher could not read a table the
+source reads (`upstream_unread`), or could not work out the stored table's address
+(`address_unresolved`; for some sources, such as one that reads a `virtual()` source, that needs a
+change to the model).
+
+Three cases differ:
+
+- **The connection can hold no table** (`connection_cannot_hold_table`; SQL Server): the source
+  answers live under `refuse` too, since the declaration means nothing there. Its warning says
+  `neverLive: false` from 0.33.0, so that the field and the answer agree.
+- **The source reads an extract's copy** (`extract_reader_stored`): its queries run over the copy,
+  never the origin.
+- **The source refines a stored one** (`source: refined is stored extend { … }`, in the same file or
+  another): the stored source's table answers it, with the refinement's own filters, fields and
+  access rules on top. It never runs live. A query that this table cannot answer gets the 409, and
+  while the table is not built, expired or withdrawn, the 409 has that table's code and a retry can
+  clear it. A stored source that is lost, or whose table is gone when the query
+  runs, answers `503 STORED_TABLE_UNAVAILABLE`. This holds also where the stored source may answer live: the refinement is the one
+  that refuses. Where the file's text does not show what the source refines, no table answers it.
+
+A refused `#(rollup)` over a live source whose fallback is `refuse`, its own or the package's, refuses
+the queries it would have answered, from 0.33.0 for every reason but `connection_cannot_hold_table`:
+the queries it covers, or, when it was refused before its table was planned, each query that
+aggregates its measure by its name, on its source or through a join, a view or another measure (not
+through a `rename:` of it, nor from a query-shaped source that stands on the whole of its source). Before, it did so for `upstream_unread` and `address_unresolved` alone. One
+over a stored source leaves its queries to that source, whose own fallback decides. The API's
+`RefusedSource.reason` lists every reason.
+
+Three rules hold from 0.33.0:
+
+- **It holds through files.** `a.malloy` declares a stored source with `refuse`, `b.malloy` extends
+  it, and `c.malloy` imports only `b.malloy`. A query in `c.malloy` on what `b.malloy` declares, or
+  on a source written over that, gets the stored source's table or the 409, as in a file that
+  imports `a.malloy`. Before, it could run live. The package's `warnings` carry one
+  `freshness-refuse-through-files` for each file with such sources, whether or not the table is
+  there now: it names up to ten and counts the rest. Neither the warning nor the 409 names the
+  refused source or its file, unless the reader can see it. Two kinds are held with no warning: a
+  source that `b.malloy` joins as it is (`join_one: s`), since the compiled source shows that to
+  every file, and all those of a version whose tables could not be planned. In some files
+  nothing leads to the table, so a query answers 409 there even when the table is good, and no build
+  changes that: import the stored source into the file too. So it is for a file that imports only a
+  named query (`import { q } from "b.malloy"`), or a source that reaches the stored one through a join
+  written in place (`join_one: j is s extend { … }`) or through a query in another file
+  (`source: rows is s -> { … }`, extended in the file that is imported). Two queries get that 409
+  although stored tables could answer them, with the same cure: one whose own text writes a join in
+  place over an extension that the file imports by name (`join_one: j is x extend { … }`), in a file
+  without the stored source that it extends, where that one is itself made from another source with
+  `refuse`; and one on `compose(s, t)`, in a file that reads only the table of `s`.
+
+  Two limits. A query that a good table cannot answer still runs live, as before and in any file: for
+  example, one on a source that the query's own text declares (`source: mine is s extend { … }`, then `run: mine`),
+  or one that compares text which the table may compare otherwise. And Publisher finds what a source
+  is written over from the compiled model and from the source's own text: were a source to show it in
+  neither, a query on it would run live, with no warning.
+
+  A **stored view or named query** is held only under its own name on its own source:
+  `run: far -> v`, where `far` extends the source that declares the stored view `v`, and a query
+  imported under another name run live, since no table can answer them. To hold those too, put
+  `refuse` on the source itself.
+- **A good table beside it changes nothing.** A query that is answered from another source's table
+  answers 409 all the same where it would compute a refused view, stored query or rollup measure on
+  the warehouse. A query that no such declaration covers still answers.
+- **What a plan left out is held** (`omittedSources` and `omittedFiles`), whatever the reason: each
+  source that declares `refuse`, itself or for a view or stored query that was left out, until a
+  later plan has it. A rollup that was left out holds its source only where the plan does not have
+  that source either. Trying again can help: a check that did not finish
+  (`upstream_check_incomplete`) is done again with no reload. What planning left out comes with a
+  `build-plan-incomplete` warning in the package's `warnings`. A source with no address when it is
+  bound has no such warning: under `refuse` it is refused by name (`address_unresolved`).
 
 ### 2.2 Where a window comes from
 
@@ -110,7 +176,7 @@ package warning:
 | 5   | `freshness-max-below-window`          | `freshness.max` shorter than the window the table takes from the package default or the table it follows                                                                                    |
 | 6   | `freshness-fallback-not-allowed`      | `freshness.fallback` on `#(index)`                                                                                                                                                          |
 | 7   | `materialization-key-unknown`         | a key under `materialization` other than `scope`, `schedule`, `freshness` and the deprecated `queryMetadata`; `freshness.max` there has its own message, pointing to the table's annotation |
-| 8   | `freshness-key-unknown`               | a key in `materialization.freshness` other than `window` and `fallback` (`check` included), and `refresh=` on `#(index)`; a model file's `## freshness` also reports it, and only warns     |
+| 8   | `freshness-key-unknown`               | a key in `materialization.freshness` other than `window` and `fallback` (`check` included), and `refresh=` on `#(index)`; from 0.33.0 a `freshness` at the root of `publisher.json`, and a note on `#(freshness)` or `##(freshness)`; a model file's `## freshness` also reports it, and only warns     |
 | 9   | `freshness-max-below-schedule-gap`    | under a schedule, `freshness.max` shorter than the longest gap between firings                                                                                                              |
 
 Some cases already fail the load with an older code, unchanged: `freshness.max` shorter than the
@@ -199,7 +265,8 @@ A value index re-reads a dimension's values when the index is built (at load, re
 and after a run binds new data for a stored table the dimension reads), and only when the stored
 read is more than 24 hours old or what it read changed
 ([configuration](configuration.md#dimension-value-search), "Reads are stored and reused"). A
-dimension over a live source is not re-read on any clock between builds.
+dimension over a live source is also re-read on a clock, for a package that is searched
+([configuration](configuration.md#dimension-value-search)).
 
 ## 3. Planned: freshness design v1
 

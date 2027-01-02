@@ -55,6 +55,13 @@ const BESIDE = [
    "@malloydata/render-validator",
 ];
 
+/** The packages that carry Malloy's own release number. */
+const MALLOY_RELEASED = new Set([
+   ...COMPILER,
+   "@malloydata/render",
+   "@malloydata/render-validator",
+]);
+
 const manifest = (name: string, from?: string) => {
    const own = path.join(MODULES, from ?? "", "node_modules", name);
    const dir = from && fs.existsSync(own) ? own : path.join(MODULES, name);
@@ -337,73 +344,65 @@ it("lists versions again after a change of what judges an author's SQL, and comp
    }
 });
 
-it("counts a row's models as good where only the plan of stored tables, the listings and the SQL rules have changed since", () => {
-   // What 0.32.3 to 0.32.7 state where this release's file differs.
-   const storedTables =
-      "bc3d8792f6fc0da08184b9742e679e985f477abbd386ac8299d2fd7c1027d071";
-   const sqlRules = {
-      ...stated.sqlRules,
-      "duckdb/duckdb_introspection.ts":
-         "a569130d6a640ce0cbef815b17ff25f9d7f8fd0b5bc1e964f8a399729d5a338f",
-      "duckdb/duckdb_lockdown.ts":
-         "f3124a4e73d8d821ed2529f542cec54c4575ceb2edc7c52e7203afbca84ab6ef",
-   };
-   const of0326 = outputsOf({
+it("plans versions again after a change of what is planned, and compiles no model", () => {
+   const now = outputsOf(stated);
+   const other = outputsOf({ ...stated, storedTables: "another" });
+   expect(other.versionOutput).not.toBe(now.versionOutput);
+   expect(other).toMatchObject({
+      compilerOutput: now.compilerOutput,
+      writtenOutput: now.writtenOutput,
+   });
+});
+
+it("counts a row's models as good only where this release wrote them", () => {
+   // 0.31.0 to 0.32.2 differ by more than their listings: a model file's key
+   // is made another way since (`changes`). An earlier release's `listings`
+   // goes into EARLIER_LISTINGS again once one differs by its listings alone.
+   expect([...outputsOfGoodModels(stated)]).toEqual([VERSION_OUTPUT]);
+   // Those releases were on Malloy 0.0.442, with its two patches, whatever
+   // Malloy the file states now.
+   const before = outputsOf({
       ...stated,
-      planChanges: [],
-      sqlRules,
-   }).versionOutput;
-   const of0323 = outputsOf({
-      ...stated,
-      storedTables,
-      planChanges: [],
-      sqlRules,
-   }).versionOutput;
-   expect([...outputsOfGoodModels(stated)].sort()).toEqual(
-      [VERSION_OUTPUT, of0323, of0326].sort(),
-   );
-   // 0.31.0 to 0.32.2 differ by more: a model file's key is made another way
-   // since (`changes`).
-   const before = {
-      ...stated,
-      storedTables,
-      planChanges: [],
-      sqlRules,
+      versions: Object.fromEntries(
+         Object.entries(stated.versions).map(([name, version]) => [
+            name,
+            MALLOY_RELEASED.has(name) ? "0.0.442" : version,
+         ]),
+      ) as typeof stated.versions,
+      patches: {
+         "@malloydata%2Fdb-duckdb@0.0.442.patch":
+            "0e69e8e91bc9b434edfb88fa9a304ac994f6f688fdddafc7d80a443562eb0e19",
+         "@malloydata%2Frender@0.0.442.patch":
+            "86bedc0c27a5514784805c36414f05e9ecdce45a1c22b0d91754d60fde5faff4",
+      } as unknown as typeof stated.patches,
       changes: stated.changes.slice(0, 1),
-   };
-   const of0320 = outputsOf(before);
-   const of031 = outputsOf({
-      ...before,
+      planChanges: [],
+      sqlRules: {
+         ...stated.sqlRules,
+         "duckdb/duckdb_introspection.ts":
+            "a569130d6a640ce0cbef815b17ff25f9d7f8fd0b5bc1e964f8a399729d5a338f",
+         "duckdb/duckdb_lockdown.ts":
+            "f3124a4e73d8d821ed2529f542cec54c4575ceb2edc7c52e7203afbca84ab6ef",
+      },
       listings:
          "38af39aed097b5b7a2786a7bdf439a3af282407123bb5bf9903892d51bfbe51b",
+      storedTables:
+         "bc3d8792f6fc0da08184b9742e679e985f477abbd386ac8299d2fd7c1027d071",
    });
-   for (const { versionOutput, compilerOutput } of [of0320, of031]) {
-      expect(outputsOfGoodModels(stated).has(versionOutput)).toBe(false);
-      expect(compilerOutput).not.toBe(COMPILER_OUTPUT);
-   }
-   // What those releases write in a binding's row. Once more than these four
-   // differ, take the first two out, here and in the list.
    if (path.sep === "/") {
-      expect([
-         of0326,
-         of0323,
-         of0320.versionOutput,
-         of031.versionOutput,
-      ]).toEqual([
-         "0c6c2f527bcd90c14e19047cd9c376521ef59043af97a953eb9c4da092562b6f",
-         "178cbee62f94d4886c8ea1d83f8be93d3be6cfe538e066b62ced55361238224c",
-         "f486185e7e390ae581d61f28f595d773c9452abe2fd10a0845ffc6e06912ebea",
+      // What 0.31.0 to 0.31.3 write in a binding's row.
+      expect(before.versionOutput).toBe(
          "cd3ebfec9bc788e882061ea95e38fe5d69d3103ee49b60df6c7b8ae1ba3ce005",
-      ]);
+      );
    }
+   expect(outputsOfGoodModels(stated).has(before.versionOutput)).toBe(false);
+   expect(before.compilerOutput).not.toBe(COMPILER_OUTPUT);
    for (const change of [
       { changes: [...stated.changes, "Another."] },
       { versions: { ...stated.versions, "@malloydata/malloy": "9.9.9" } },
       { storedTables: "other" },
    ]) {
       const good = outputsOfGoodModels({ ...stated, ...change });
-      expect(good.has(of0323)).toBe(false);
-      expect(good.has(of0326)).toBe(false);
       expect(good.has(VERSION_OUTPUT)).toBe(false);
    }
 });

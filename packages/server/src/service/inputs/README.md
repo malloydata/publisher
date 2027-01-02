@@ -33,12 +33,16 @@ What it does not do:
 
 ## Interface
 
-**Public files:** `binding_check.ts`, `capture.ts`, `capture_requests.ts`, `capture_tries.ts`, `check_state.ts`,
-`contract.ts`, `contract_config.ts`, `duckdb_contract_types.ts`,
-`duckdb_release_reads.ts`, `embedded_texts.ts`, `input_state.ts`, `kept_contract.ts`, `live_checks.ts`,
-`missing_inputs.ts`, `model_reads.ts`, `package_data.ts`, `permit.ts`, `permit_proof.ts`,
-`named_contract.ts`, `read_inputs.ts`, `release.ts`, `schema_reader.ts`, `schema_source.ts`, `uncached_schema_read.ts`,
-`untyped_reads.ts` and `version_permits.ts`.
+**Public files:** `asked_names.ts`, `binding_check.ts`, `capture.ts`,
+`capture_requests.ts`, `capture_tries.ts`, `check_state.ts`,
+`connection_fit.ts`, `contract.ts`, `contract_at_settings.ts`,
+`contract_config.ts`, `duckdb_contract_types.ts`, `duckdb_release_reads.ts`,
+`embedded_texts.ts`, `input_state.ts`, `input_type_changes.ts`,
+`kept_contract.ts`, `live_checks.ts`, `missing_inputs.ts`, `model_reads.ts`,
+`named_contract.ts`, `package_data.ts`, `package_fit.ts`, `permit.ts`,
+`permit_proof.ts`, `read_inputs.ts`, `release.ts`, `schema_reader.ts`,
+`schema_source.ts`, `uncached_schema_read.ts`, `untyped_reads.ts` and
+`version_permits.ts`.
 
 The other outside imports below are ratchet entries in
 `MODULE_PUBLIC_ALLOWLIST`.
@@ -89,6 +93,15 @@ The other outside imports below are ratchet entries in
   environment's connections and the contracts of the versions it holds
   ([`held_inputs.ts`](./held_inputs.ts)). It answers permits, checks a version
   on request, and says how its inputs stand.
+- [`connection_fit.ts`](./connection_fit.ts): whether the connections still fit what was
+  compiled, for a version (`live_checks.ts`) and for a package with none
+  ([`package_fit.ts`](./package_fit.ts), which `package/package.ts` asks through). It opens a
+  connection where only that tells its dialect, once for all that ask.
+- [`where_read.ts`](./where_read.ts): where a connection reads a table that a model asks
+  for, by its settings alone. [`asked_names.ts`](./asked_names.ts) compares that with where
+  a version read it (`readAt` and `dialects` of its version file): which tables a name no
+  longer leads to, which connections have another dialect, and what the settings cannot say.
+  Both are pure.
 - [`input_state.ts`](./input_state.ts): what an operator is told of an input, from
   the checker's state: its row in `GET …/inputs`, and its findings. Pure.
 - [`contract_location.ts`](./contract_location.ts): allowed locations and
@@ -134,6 +147,9 @@ The other outside imports below are ratchet entries in
 - [`uncached_schema_read.ts`](./uncached_schema_read.ts): used by
   `package/load/package_load_pool.ts`, `extracts/extract_binding.ts` and
   `materialization/run/live_upstream_types.ts`.
+- [`input_type_changes.ts`](./input_type_changes.ts): `inputTypeChanges`, what a publish
+  says of the columns whose type is another than in the version before. Pure.
+  Used by `environment/`.
 - [`untyped_reads.ts`](./untyped_reads.ts): the table columns whose type no
   database gives, over which nothing is stored. Pure. Used by `package/`,
   `extracts/` and `materialization/`.
@@ -260,7 +276,11 @@ passes or a host's record says so.
   on transient failures; [`contract_schemas.ts`](./contract_schemas.ts)
   (`ContractSchemas`) answers a compile's schema fetches from the stored
   contract, only for exactly the read asked for, so a served version
-  compiles as it did at capture.
+  compiles as it did at capture. It finds a table by the name asked for, at the
+  place that the version file records, or else that the settings say
+  (`where_read.ts`), or else one that the contract has. It trusts the
+  contract there, so no lookup may go without the check of `asked_names.ts`,
+  which every query and build asks.
 - **Check:** [`binding_check.ts`](./binding_check.ts) compares an inferred
   contract column by column with the live schema, read past the schema
   cache without writing it
@@ -272,8 +292,8 @@ passes or a host's record says so.
   into verdicts and refuses a query whole-source: when anything it reads
   (its source, every source it extends or joins, a nest's or named query's
   sources) reaches a refused handle. One walk over the compiled query
-  (`sourceIDsReached`, `relationsReached`) and one hook before the query
-  runs (`refusalOf`).
+  (`walkStructs`, [`reached_sources.ts`](../model/ir/reached_sources.ts))
+  and one hook before the query runs (`refusalOf`).
 - **Metrics:** [`inputs_metrics.ts`](./inputs_metrics.ts).
 
 **Concurrency and state.** No locks here. The per-version state lives on

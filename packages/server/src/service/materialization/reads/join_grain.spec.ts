@@ -76,7 +76,11 @@ describe("a sum of a stored column at the grain of a join", () => {
       ["a field of the join's own join", "aggregate: z is deep.sum()", true],
       ["a field over such a field", "aggregate: z is twice.sum()", true],
       ["in a nest", "nest: x is { aggregate: z is own.sum() }", true],
-      ["in a having", "aggregate: n; having: own.sum() > 1", true],
+      [
+         "in a having",
+         "group_by: id; aggregate: n; having: own.sum() > 1",
+         true,
+      ],
       ["sum at the source's grain", "aggregate: z is sum(own)", false],
       [
          "max, min and count",

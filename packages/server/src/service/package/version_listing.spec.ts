@@ -150,7 +150,7 @@ const WARNED = {
    "index.malloy": `import "a.malloy"\nexport { a }`,
    "a.malloy": [
       `##! experimental.givens`,
-      `#(pii) x`,
+      `#(docs) x`,
       `source: a is duckdb.sql("select 1 as id, 'x' as name") extend {`,
       `   measure: n is count()`,
       `   # line_chart {bogus=1}`,

@@ -15,22 +15,29 @@ import { storeServing } from "../../test_helpers/get_context_join_fixture";
 import { setRetrievalConfig } from "../../settings/retrieval_config";
 import { DEFAULT_FCJ_SETTINGS } from "../../service/package/package_retrieval_settings";
 import { createCatalogTables } from "../../storage/duckdb/schema";
+import type { DerivedStore } from "../../storage/derived_store";
 import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
 import {
    compileFcjFixture,
    openTempDb,
    type FcjFixture,
 } from "../../test_helpers/fcj_fixture";
+import {
+   catalogOf,
+   DERIVED_KINDS,
+} from "../../test_helpers/derived_store_fixture";
 import { fcjValueFetcher } from "../../test_helpers/fcj_index_fixture";
 import {
    numberedLines,
    scriptedChat,
    stubEmbeddingProvider,
 } from "../../test_helpers/get_context_llm_harness";
-import { deleteEngineRows, ENGINE_TABLES } from "./catalog_store";
+import { deletePackageRows } from "./purge";
 import { listItems, resolveDocParts, splitDocByRules } from "./doc_parts";
 import { buildFcjIndex } from "./index_build";
 import { callerKeyOf, lockedSourcesFor } from "./values_index";
+import { hashPackageTreeWithFiles } from "../../service/versions/package_content_hash";
+import { dataFilesDigest } from "../../service/versions/version_file_hashes";
 import { KeywordIndex, stem, terms } from "./keyword";
 import { VectorSyncError, type VectorProgress } from "./vectors";
 import { SyncRequestBudget } from "../llm/llm_calls";
@@ -285,13 +292,16 @@ describe("keyword index", () => {
    });
 });
 
+const OWNER = { environmentName: "env", packageName: "fixture" };
+
 describe("index build", () => {
    let fixture: FcjFixture;
    let db: DuckDBConnection;
+   let derived: DerivedStore;
    let close: () => Promise<void>;
    beforeEach(async () => {
       fixture = await compileFcjFixture();
-      ({ db, close } = await openTempDb(createCatalogTables));
+      ({ db, derived, close } = await openTempDb(createCatalogTables));
    });
    afterEach(async () => close());
 
@@ -299,6 +309,7 @@ describe("index build", () => {
       buildFcjIndex({
          pkgIndex: fixture.pkgIndex,
          db,
+         derived,
          provider: stubEmbeddingProvider(),
          environmentName: "env",
          packageName: "fixture",
@@ -318,6 +329,7 @@ describe("index build", () => {
       const again = await buildFcjIndex({
          pkgIndex: fixture.pkgIndex,
          db,
+         derived,
          provider: resized,
          environmentName: "env",
          packageName: "fixture",
@@ -334,6 +346,7 @@ describe("index build", () => {
       const built = await buildFcjIndex({
          pkgIndex: fixture.pkgIndex,
          db,
+         derived,
          provider: stubEmbeddingProvider(),
          environmentName: "env",
          packageName: "fixture",
@@ -389,6 +402,7 @@ describe("index build", () => {
          buildFcjIndex({
             pkgIndex: fixture.pkgIndex,
             db,
+            derived,
             provider: batched,
             environmentName: "env",
             packageName: "fixture",
@@ -430,6 +444,7 @@ describe("index build", () => {
          buildFcjIndex({
             pkgIndex: fixture.pkgIndex,
             db,
+            derived,
             provider: failing,
             environmentName: "env",
             packageName: "fixture",
@@ -442,8 +457,8 @@ describe("index build", () => {
       expect(err).toBeInstanceOf(VectorSyncError);
       expect(err!.message).toBe(
          "The vectors step failed after embedding 0 of 51 new rows (0 reused): " +
-            "Embedding request failed: timed out after 30000ms. Each embedding request of up to " +
-            "256 rows has a 30000 ms deadline (retrieval.embedding.timeoutMs), and a timeout, a 429 " +
+            "Embedding request failed: timed out after 30000ms. Each embedding request has a " +
+            "30000 ms deadline (retrieval.embedding.timeoutMs), and a timeout, a 429 " +
             "or a 5xx is retried up to 5 attempts. The rows already embedded are stored, so the " +
             "next build embeds only the rest.",
       );
@@ -470,6 +485,7 @@ describe("index build", () => {
          buildFcjIndex({
             pkgIndex: fixture.pkgIndex,
             db,
+            derived,
             provider,
             environmentName: "env",
             packageName: "fixture",
@@ -494,7 +510,7 @@ describe("index build", () => {
             embedded: 0,
             skipped: "no embedding provider is configured",
          });
-         const rows = await db.all("SELECT * FROM value_embeddings");
+         const rows = await derived.rows(OWNER, "value_vector");
          expect(rows).toEqual([]);
       });
 
@@ -508,22 +524,17 @@ describe("index build", () => {
          });
       });
 
-      it("leaves no row in any engine table once the package is deleted", async () => {
+      it("leaves no stored row once the package is deleted", async () => {
          await withValues();
-         const count = async (table: string) =>
-            Number(
-               (
-                  await db.all<{ n: number }>(
-                     `SELECT count(*) AS n FROM ${table} WHERE environment_name = 'env' AND package_name = 'fixture'`,
-                  )
-               )[0].n,
-            );
-         expect(await count("dimension_value_reads")).toBeGreaterThan(0);
-         expect(await count("value_embeddings")).toBeGreaterThan(0);
-         await deleteEngineRows(db, "env", "fixture");
-         for (const table of ENGINE_TABLES) {
-            expect([table, await count(table)]).toEqual([table, 0]);
-         }
+         const stored = async () =>
+            (
+               await Promise.all(
+                  DERIVED_KINDS.map((kind) => derived.rows(OWNER, kind)),
+               )
+            ).map((rows) => rows.length > 0);
+         expect(await stored()).toEqual([true, true, true, false]);
+         await deletePackageRows(catalogOf(db, derived), "env", "fixture");
+         expect(await stored()).toEqual([false, false, false, false]);
       });
 
       it("embeds each distinct stored value once, and reuses them on a rebuild", async () => {
@@ -538,12 +549,7 @@ describe("index build", () => {
             charsEmbedded: VALUES.join("").length,
             ms: first.report.valueVectors.ms,
          });
-         const rows = await db.all<{ node_key: string; facet: string }>(
-            "SELECT node_key, facet FROM value_embeddings ORDER BY node_key",
-         );
-         expect(rows.map((r) => [r.node_key, r.facet])).toEqual(
-            [...VALUES].sort().map((v) => [v, "value"]),
-         );
+         expect(await derived.rows(OWNER, "value_vector")).toHaveLength(4);
          // The field rows are untouched by the value rows.
          expect(first.report.vectors.rows).toBe(51);
          const second = await withValues();
@@ -569,7 +575,7 @@ describe("index build", () => {
             skipped: "retrieval.fcj.valueEmbeddings is false",
          });
          expect(off.values.embedded).toBe(0);
-         const rows = await db.all("SELECT * FROM value_embeddings");
+         const rows = await derived.rows(OWNER, "value_vector");
          expect(rows).toEqual([]);
       });
 
@@ -735,12 +741,13 @@ source: imported_ext is authorized extend {
          "env",
          "fixture",
       );
-      const { db, close } = await openTempDb(createCatalogTables);
+      const { db, derived, close } = await openTempDb(createCatalogTables);
       const asked: string[] = [];
       try {
          const built = await buildFcjIndex({
             pkgIndex,
             db,
+            derived,
             provider: stubEmbeddingProvider(),
             environmentName: "env",
             packageName: "fixture",
@@ -811,22 +818,28 @@ source: imported_ext is authorized extend {
 });
 
 describe("the value index of two versions of a package", () => {
-   it("holds each version's own values when only a data file differs, and reuses a version's reads", async () => {
+   it("reads a version's values when a data file differs, and reuses them when only model text does", async () => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "fcj-versions-"));
-      const { db, close } = await openTempDb(createCatalogTables);
+      const { db, derived, close } = await openTempDb(createCatalogTables);
       const opened: MalloyDuckDB[] = [];
       /** Builds `version`'s index over the store both versions share. */
-      const versionOf = async (version: string, city: string) => {
+      const versionOf = async (version: string, city: string, doc = "") => {
          const dir = path.join(root, version);
          fs.mkdirSync(dir);
          fs.writeFileSync(path.join(dir, "orders.csv"), `city\n${city}\n`);
          fs.writeFileSync(
             path.join(dir, "m.malloy"),
-            `source: orders is duckdb.table("orders.csv") extend {
+            `#(doc) Orders. ${doc}
+source: orders is duckdb.table("orders.csv") extend {
   #(index)
   dimension: town is city
 }`,
          );
+         fs.writeFileSync(
+            path.join(dir, "publisher.json"),
+            JSON.stringify({ name: "fixture", version }),
+         );
+         const { files } = await hashPackageTreeWithFiles(dir);
          const duckdb = new MalloyDuckDB("duckdb", ":memory:", dir);
          opened.push(duckdb);
          const model = await modelFromFile({
@@ -838,6 +851,7 @@ describe("the value index of two versions of a package", () => {
          const store = storeServing({
             getPackageName: () => "fixture",
             getPackagePath: () => dir,
+            versionDataFiles: () => dataFilesDigest(files),
             getRetrievalSettings: () => DEFAULT_PACKAGE_RETRIEVAL,
             defaultSkills: () => ({ skills: [], overrides: [] }),
             listModels: async () => [{ path: "m.malloy" }],
@@ -853,6 +867,7 @@ describe("the value index of two versions of a package", () => {
             const { values, report } = await buildFcjIndex({
                pkgIndex,
                db,
+               derived,
                provider: stubEmbeddingProvider(),
                environmentName: "env",
                packageName: "fixture",
@@ -887,6 +902,13 @@ describe("the value index of two versions of a package", () => {
             dimensionsReused: 1,
          });
          expect((await second()).values).toEqual(["Boulder"]);
+         const edited = await versionOf("2.0.1", "Boulder", "Edited.");
+         const third = await edited();
+         expect(third.values).toEqual(["Boulder"]);
+         expect(third.report.values).toMatchObject({
+            dimensionsRead: 0,
+            dimensionsReused: 1,
+         });
       } finally {
          await close();
          for (const duckdb of opened) await duckdb.close();

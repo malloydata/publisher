@@ -14,8 +14,7 @@
  */
 
 import {
-   CacheManager,
-   InMemoryModelCache,
+   type CacheManager,
    Malloy,
    Runtime,
    type Connection,
@@ -34,6 +33,7 @@ import { COMPILE_ROOT, compileFile } from "../../core/compile_root";
 import { logger } from "../../../logger";
 import { errMessage, importOutsidePackageProblem } from "../../../utils";
 import { withheldFatalMessage } from "../../../duckdb_fatal";
+import { FileImports } from "../../model/file_imports";
 import { importReadOrder } from "../../model/import_order";
 import { modelDefOfModel } from "../../model/ir/compiled_model";
 import {
@@ -53,12 +53,16 @@ import { readReportTagOfText } from "../../reports/report";
 import { reportReadingOf } from "../../reports/report_manifest";
 import { overlayKey } from "../../core/overlay_key";
 import type { AuthorModelInput } from "../../address/compiled_model_key";
+import { digest, sha256Hex } from "../../address/digest";
+import type { KeptVerdicts } from "../../extracts/extract_live_check";
+import { declaresStoredTable } from "../../extracts/extract_scan";
 import type { IndexedDimension } from "../../materialization/domain/index_upstreams";
 import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
 import type { BuildModels } from "../../materialization/plan/build_models";
 import type { AccessReads } from "../../materialization/domain/access_reads";
 import type { StringReads } from "../../materialization/domain/string_reads";
 import {
+   basesOfUnplanned,
    refusingDeclarations,
    StoredTablesPlanner,
    accessReadsOf,
@@ -104,6 +108,8 @@ export interface SavesJob {
    queriesLimited: boolean;
    /** Absent: the package's scan bound no extract. One that a file declares is then refused. */
    extracts?: BoundExtracts;
+   /** What was found of them before, for a job that is given none to compare. */
+   verdicts?: KeptVerdicts;
    /**
     * Edited texts, read in place of the package's files or beside them. Nothing is
     * saved then: the answer holds what would be, whole, for every file that an edit
@@ -524,7 +530,12 @@ class Maker {
          }
          return {
             ...(forBuilds
-               ? { buildModels: await planner.buildModels(this.addressed(job)) }
+               ? {
+                    buildModels: {
+                       ...(await planner.buildModels(this.addressed(job))),
+                       files: await this.buildFiles(),
+                    },
+                 }
                : { storedTables: await this.factsOf(planner, job) }),
             askedTables,
             diagnostics,
@@ -554,11 +565,35 @@ class Maker {
                ]
                   .sort(([a], [b]) => byCodepoint(a, b))
                   .map(([, r]) => r),
+               sourceBases: basesOfUnplanned(
+                  this.models,
+                  this.job.folder,
+                  refusing,
+               ),
             },
             askedTables,
             diagnostics,
          };
       }
+   }
+
+   /** What each model file says as written, for a run to know its tables' files by. */
+   private async buildFiles(): Promise<NonNullable<BuildModels["files"]>> {
+      const files: NonNullable<BuildModels["files"]> = {};
+      for (const path of this.job.paths) {
+         if (!path.endsWith(MODEL_FILE_SUFFIX)) continue;
+         const texts: [path: string, hash: string][] = [];
+         for (const reached of await this.keys.reachedBy(path)) {
+            const text = await this.files.authorTextOf(reached);
+            texts.push([reached, sha256Hex(text ?? "")]);
+         }
+         const own = await this.files.authorTextOf(path);
+         files[path] = {
+            texts: digest(["author-texts", ...texts.sort()]),
+            storesTables: own !== undefined && declaresStoredTable(own),
+         };
+      }
+      return files;
    }
 
    private async factsOf(
@@ -707,7 +742,7 @@ class Maker {
                written.get(overlayKey(url)) ?? readURL(url),
          },
          connections,
-         cacheManager: new SavedImports(own, async (url) =>
+         cacheManager: new SavedImports({ connections }, own, async (url) =>
             (await this.readsOneOf(written, url))
                ? undefined
                : this.savedImport(url),
@@ -741,9 +776,11 @@ class Maker {
    /** The saved model of the import at `url`. Undefined: Malloy compiles its text. */
    private async savedImport(url: string): Promise<ModelDef | undefined> {
       const path = this.files.pathOf(new URL(url));
-      // Malloy asks by the decoded URL. Where that is another spelling, the
-      // saved model names its file in a way its importers do not.
-      if (path === undefined || this.files.urlOf(path).href !== url) {
+      // An import can name a package's file by a folder outside the compile's: the reader refuses it.
+      if (
+         path === undefined ||
+         this.files.urlOf(path).href !== overlayKey(url)
+      ) {
          return undefined;
       }
       const key = await this.keys.ofFile(path);
@@ -803,23 +840,22 @@ async function modelOf(
 }
 
 /** Hands a compile the saved models of its imports, never its own, and keeps nothing. */
-class SavedImports extends CacheManager {
+class SavedImports extends FileImports {
    constructor(
+      over: FileImports["over"],
       private readonly own: string | undefined,
       private readonly modelOf: (url: string) => Promise<ModelDef | undefined>,
    ) {
-      super(new InMemoryModelCache());
+      super(over);
    }
 
    override async getCachedModelDef(
-      ...[, url]: Parameters<CacheManager["getCachedModelDef"]>
+      ...[reader, url]: Parameters<CacheManager["getCachedModelDef"]>
    ): ReturnType<CacheManager["getCachedModelDef"]> {
       const modelDef = url === this.own ? undefined : await this.modelOf(url);
-      return modelDef && { modelDef, invalidationKeys: {} };
-   }
-
-   override async setCachedModelDef(): Promise<boolean> {
-      return false;
+      return modelDef
+         ? { modelDef, invalidationKeys: {} }
+         : super.getCachedModelDef(reader, url);
    }
 }
 

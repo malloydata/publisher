@@ -29,15 +29,16 @@ schema cache decide whether a stored table still serves a source
 
 - `getPackageLoadPool()` → `PackageLoadPool`, with `loadPackage(job)`,
   `makeSaves(...)`, `jobsAfterReady()` (for when the server
-  is ready: two jobs run at once from then on, or one where `packageLoad.workers` is 1, and the
-  workers past that number stop), `stopIdleWorkers()` (the memory governor's release
+  is ready: from then on `packageLoad.jobsAfterReady` jobs run at once, never more than
+  `packageLoad.workers`, and the workers past that number stop), `stopIdleWorkers()` (the memory governor's release
   pass, through `currentPackageLoadPool()`) and `shutdown()`. Called by `../package.ts`,
   `service/compile/compile_source.ts`, `service/server_root/health.ts`
   (a lazy import), `boot/main_server.ts` and `boot/load_and_exit.ts`.
   `service/environment/environment.ts` reads only
   `getPackageLoadWorkerCount()`.
-- `getPackageLoadWorkerCount()`, `getPackageLoadSchemaCacheBytes()`: the
-  configured pool size and schema cache bound.
+- `getPackageLoadWorkerCount()`, `getPackageLoadJobsAfterReady()`,
+  `getPackageLoadSchemaCacheBytes()`: the configured pool size, jobs at once
+  after ready and schema cache bound.
 
 Inside `service/package/`, `model.ts`, `package.ts` and
 `package_load_gates.ts` also read [`protocol.ts`](./protocol.ts),

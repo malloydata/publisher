@@ -82,6 +82,7 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
          formatInvalidExplores: () => invalidMsg,
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
       };
       const unloadPackage = sinon.stub().resolves(undefined);
       const deletePackage = sinon.stub().resolves(undefined);
@@ -130,6 +131,7 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
          formatInvalidExplores: () => invalidMsg,
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
       };
       const versions = versionsPublishing(mockPackage);
       const unloadPackage = sinon.stub().resolves(undefined);
@@ -174,6 +176,7 @@ describe("deprecated: explores — PackageController.addPackage validation", () 
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
       };
       const addPackage = sinon.stub().resolves(mockPackage);
       const getEnvironment = sinon.stub().resolves({
@@ -221,6 +224,7 @@ describe("PackageController.addPackage persistence policy validation", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => cronMsg,
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
       };
       const unloadPackage = sinon.stub().resolves(undefined);
       const addPackage = addPackageChecking(mockPackage);
@@ -260,6 +264,7 @@ describe("PackageController.addPackage persistence policy validation", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => cronMsg,
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
       };
       const environment = {
          assertPackageSpelling: async () => {},
@@ -306,6 +311,7 @@ describe("PackageController.addPackage incremental policy validation", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => cronMsg,
          formatLoadGateText: () => incrementalMsg,
+         annotationNearMissWarnings: () => [],
       };
       const unloadPackage = sinon.stub().resolves(undefined);
       const addPackage = addPackageChecking(mockPackage);
@@ -345,6 +351,7 @@ describe("PackageController.addPackage incremental policy validation", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
       };
       const addPackage = sinon.stub().resolves(mockPackage);
       const getEnvironment = sinon.stub().resolves({
@@ -994,6 +1001,7 @@ describe("PackageController.addPackage manifestLocation", () => {
       formatInvalidExplores: () => "",
       formatInvalidPersistencePolicy: () => "",
       formatLoadGateText: () => "",
+      annotationNearMissWarnings: () => [],
       getInputFindings: () => [],
    };
 
@@ -1189,6 +1197,7 @@ describe("PackageController.addPackage from a location", () => {
       formatInvalidExplores: () => "",
       formatInvalidPersistencePolicy: () => "",
       formatLoadGateText: () => "",
+      annotationNearMissWarnings: () => [],
       getInputFindings: () => [],
    };
 
@@ -1366,6 +1375,23 @@ describe("PackageController.getPackageBuildPlan", () => {
       expect(answer.json.reason).toBe("BUILD_PLAN_REFRESHING");
    });
 
+   it("answers the stored tables' part, marked, where the extracts could not be planned, and asks nothing else of the package", async () => {
+      const marked = {
+         graphs: [],
+         sources: { s: {} },
+         extractsUnplanned: true,
+      };
+      // The double has the plan and nothing that plans: a read that started
+      // a planning would call what it lacks, and throw.
+      const controller = controllerServing({
+         getBuildPlan: () => marked,
+         isBuildPlanUnavailable: () => false,
+      });
+      expect(await controller.getPackageBuildPlan("env", "pkg")).toEqual(
+         marked as never,
+      );
+   });
+
    it("hands out the package's one plan, its indexes included", async () => {
       // The empty plan of a package that plans no table is the package's
       // to render (index_upstreams.spec.ts).
@@ -1521,6 +1547,18 @@ describe("PackageController.dryRunPackage", () => {
       expect(getEnvironment.called).toBe(false);
    });
 
+   it("answers the plan with its mark where the extracts could not be planned, also when extracts are all the package stores", async () => {
+      const marked = { graphs: [], sources: {}, extractsUnplanned: true };
+      const { controller } = controllerWith(async (options) =>
+         options.describe(
+            { ...loadedPackage, getBuildPlan: () => marked },
+            undefined,
+         ),
+      );
+      const answer = await controller.dryRunPackage("env", body);
+      expect(answer.buildPlan).toEqual(marked as never);
+   });
+
    it("answers the package as it would load, with the location it came from and no serving state", async () => {
       const { controller } = controllerWith(async (options) =>
          options.describe(loadedPackage, undefined),
@@ -1539,13 +1577,16 @@ describe("PackageController.dryRunPackage", () => {
       };
       /** A staged copy whose findings the record's verdicts decide. */
       const staged = () => {
-         let findings: { severity: string; code: string }[] = [];
+         let findings: { severity: string; code: string; message: string }[] =
+            [];
          return {
             ...loadedPackage,
             getInputContract: () => contract,
+            getStoredContract: () => contract,
             formatInvalidExplores: () => "",
             formatInvalidPersistencePolicy: () => "",
             formatLoadGateText: () => "",
+            annotationNearMissWarnings: () => [],
             getInputFindings: () => findings,
             // Refusing the one source it serves: nothing servable.
             applyRecordedVerdicts: (
@@ -1555,7 +1596,11 @@ describe("PackageController.dryRunPackage", () => {
                   [...verdicts.values()].some((v) => v.verdict === "refused")
                ) {
                   findings = [
-                     { severity: "error", code: "load-nothing-servable" },
+                     {
+                        severity: "error",
+                        code: "load-nothing-servable",
+                        message: "No source of the package can be served.",
+                     },
                   ];
                }
                return true;
@@ -1629,6 +1674,7 @@ describe("PackageController.dryRunPackage", () => {
             formatInvalidExplores: () => "",
             formatInvalidPersistencePolicy: () => "",
             formatLoadGateText: () => "",
+            annotationNearMissWarnings: () => [],
             getInputFindings: () => [],
             applyRecordedVerdicts: () => {
                applied += 1;
@@ -1799,6 +1845,7 @@ describe("PackageController.dryRunPackage", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
          getInputFindings: () => [
             {
                id: "f",
@@ -1825,6 +1872,7 @@ describe("PackageController.dryRunPackage", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
          getInputFindings: () => [
             {
                id: "f",
@@ -1879,6 +1927,7 @@ describe("PackageController.dryRunPackage", () => {
          formatInvalidExplores: () => "",
          formatInvalidPersistencePolicy: () => "",
          formatLoadGateText: () => "",
+         annotationNearMissWarnings: () => [],
          getInputFindings: () => [
             {
                id: "f",

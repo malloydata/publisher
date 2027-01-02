@@ -22,6 +22,7 @@
  */
 
 import { inputKey } from "../model/ir/column_reads";
+import { walkStructs } from "../model/ir/reached_sources";
 import { isObj, isSqlWithSegments, type Obj } from "../model/ir/sql_embeds";
 import type { InputContract, VersionContract } from "./contract";
 import { statusFinding, type LoadFinding } from "./binding_check";
@@ -159,76 +160,6 @@ export function relationKey(struct: Obj): string | undefined {
    }
 }
 
-/**
- * Every `sourceID` `root` reaches, by the same walk as
- * {@link relationsReached}: each struct's own and the one it refines
- * (`extends`, `referenceID`), the sources it joins at any depth, a
- * query-shaped source's query, and each source a `structRef` names.
- * Over-approximates, as whole-source refusal requires.
- */
-export function sourceIDsReached(
-   root: unknown,
-   contents: Readonly<Record<string, unknown>> | undefined,
-): Set<string> {
-   const reached = new Set<string>();
-   walkStructs(root, contents, (struct) => {
-      // Its own, and the sources it refines (an extension's `extends`, a
-      // rename's `referenceID`).
-      for (const id of [struct.sourceID, struct.extends, struct.referenceID]) {
-         if (typeof id === "string") reached.add(id);
-      }
-   });
-   return reached;
-}
-
-/** Every compiled source `root` reaches, by the walk of {@link sourceIDsReached}. */
-export function sourcesReached(
-   root: unknown,
-   contents: Readonly<Record<string, unknown>> | undefined,
-): unknown[] {
-   const reached: unknown[] = [];
-   walkStructs(root, contents, (struct) => {
-      if (Array.isArray(struct.fields) && isObj(struct.location)) {
-         reached.push(struct);
-      }
-   });
-   return reached;
-}
-
-/** Visit every object `root` reaches, and each source a `structRef` in it names. */
-function walkStructs(
-   root: unknown,
-   contents: Readonly<Record<string, unknown>> | undefined,
-   visitStruct: (struct: Obj) => void,
-   /** Whether a struct is read from its table: only what it adds is walked. */
-   isTable: (struct: Obj) => boolean = () => false,
-): void {
-   const seen = new WeakSet<object>();
-   // A stack, not recursion: an expression can nest deeper than a call stack
-   // should, and none of it may go unread.
-   const stack: unknown[] = [root];
-   while (stack.length > 0) {
-      const value = stack.pop();
-      if (!isObj(value) || seen.has(value)) continue;
-      seen.add(value);
-      if (Array.isArray(value)) {
-         for (const item of value) stack.push(item);
-         continue;
-      }
-      const table = isTable(value);
-      if (!table) visitStruct(value);
-      const ref = value.structRef;
-      if (typeof ref === "string" && contents) stack.push(contents[ref]);
-      for (const [field, child] of Object.entries(value)) {
-         if (field === "location" || field === "annotation") continue;
-         if (table && (field === "query" || field === "selectSegments")) {
-            continue;
-         }
-         if (isObj(child)) stack.push(child);
-      }
-   }
-}
-
 /** The name in `contents` of every source `root` reaches by a `structRef`. */
 export function sourcesNamed(
    root: unknown,
@@ -274,52 +205,6 @@ export function relationsReached(
       build ? (struct) => isStoredUpstream(struct, root) : undefined,
    );
    return reached;
-}
-
-/** By connection, each dialect that the relations of a model's `contents` were compiled in. */
-export function dialectsOf(
-   contents: Readonly<Record<string, unknown>> | undefined,
-): Map<string, Set<string>> {
-   const dialects = new Map<string, Set<string>>();
-   walkStructs(contents, contents, (struct) => {
-      const { connection, dialect } = struct;
-      if (typeof dialect !== "string" || !relationKey(struct)) return;
-      const held = dialects.get(connection as string) ?? new Set();
-      dialects.set(connection as string, held.add(dialect));
-   });
-   return dialects;
-}
-
-/**
- * The first connection that `query` reaches a relation on and that is of another
- * dialect now than the one the relation was compiled in, by the walk of
- * {@link relationsReached}. One whose dialect `dialectNow` does not tell is passed over.
- */
-export function changedDialect(
-   { query, contents, build = false }: CompiledQuery,
-   dialectNow: (connectionName: string) => string | undefined,
-): { connectionName: string; expected: string; found: string } | undefined {
-   let changed: ReturnType<typeof changedDialect>;
-   walkStructs(
-      query,
-      contents,
-      (struct) => {
-         const { connection, dialect } = struct;
-         if (changed || typeof dialect !== "string" || !relationKey(struct)) {
-            return;
-         }
-         const found = dialectNow(connection as string);
-         if (found !== undefined && found !== dialect) {
-            changed = {
-               connectionName: connection as string,
-               expected: dialect,
-               found,
-            };
-         }
-      },
-      build ? (struct) => isStoredUpstream(struct, query) : undefined,
-   );
-   return changed;
 }
 
 /**

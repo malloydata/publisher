@@ -466,6 +466,17 @@ export function namesWritten(text: string): string[] | undefined {
       .map(({ kind, text: name }) => (kind === "word" ? name : unquoted(name)));
 }
 
+/** The name that `text`, a file, declares at `start`, outside every block; undefined where it declares none. */
+export function nameDeclaredAt(
+   text: string,
+   start: DeclarationRange["start"],
+): string | undefined {
+   const at = textOffset(text, start);
+   const token = topLevelTokens(text)?.find((t) => t.start === at);
+   if (!isName(token)) return undefined;
+   return token.kind === "word" ? token.text : unquoted(token.text);
+}
+
 /** The name that a quoted one stands for, its escapes read as Malloy reads them. */
 function unquoted(name: string): string {
    return ParseUtil.parseString(name, "`");

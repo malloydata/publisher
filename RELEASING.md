@@ -717,7 +717,7 @@ of what shipped.
 
 **A gate keeps failing for reasons that are not the code.**
 Re-run the gate run; the newest mark on a commit wins. A run's test jobs are the
-five Windows ones, the main-thread check and the upgrade test. A job that waits too long for a runner is cancelled ("The job
+six Windows ones, the main-thread check and the upgrade test. A job that waits too long for a runner is cancelled ("The job
 was not acquired by Runner of type hosted"), which fails the run, so a runner outage on Windows holds
 releases until it ends, minors too. Nothing on macOS holds one: the Mac tests are a run of their own, and the gate's mark
 names each Mac job that has not passed

@@ -6,13 +6,17 @@ import type {
    EnvironmentPeek,
    PackageLookup,
 } from "../service/server_root/environment_ports";
+import { logger } from "../logger";
+import type { Environment } from "../service/environment/environment";
 import type { Package } from "../service/package/package";
 import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import type { EmbeddingIndexStatus } from "./index/embedding_index";
+import { deleteEnvironmentRows, deletePackageRows } from "./index/purge";
 import {
-   deleteEnvironmentEmbeddings,
-   deletePackageEmbeddings,
-} from "./index/purge";
+   checkIndexes,
+   indexFromStored,
+   type IndexArgs,
+} from "./index/engine_state";
 import {
    getPackageEmbeddingStatus,
    startPackageEmbeddingSync,
@@ -47,6 +51,9 @@ export const NO_CATALOG: CatalogDatabase = {
    getDuckDbConnection() {
       throw new Error("Storage not initialized");
    },
+   getDerivedStore() {
+      throw new Error("Storage not initialized");
+   },
 };
 
 /**
@@ -67,6 +74,9 @@ export const NO_CATALOG: CatalogDatabase = {
  */
 export class RetrievalService {
    readonly registry: RetrievalRegistry;
+   /** During a start: the packages that were loaded, and their environments' names. */
+   private loadedAtStart: Map<Package, string> | undefined;
+   private stopped = false;
 
    constructor(
       private readonly environmentStore: RetrievalStore,
@@ -114,23 +124,113 @@ export class RetrievalService {
          environmentName,
          packageName,
          loaded,
-         this.catalog,
       );
    }
 
-   /**
-    * A package entered an environment (boot, add, install, reload): queue its
-    * index build so the index is ready before the first question. Only
-    * schedules work.
-    */
-   onPackageLoaded(environmentName: string, pkg: Package): void {
-      startPackageEmbeddingSync(
-         this.registry,
-         this.environmentStore,
-         this.catalog,
+   private indexArgs(environmentName: string, pkg: Package): IndexArgs {
+      return {
+         registry: this.registry,
+         environmentStore: this.environmentStore,
+         catalog: this.catalog,
          environmentName,
+         packageName: pkg.getPackageName(),
          pkg,
-      );
+      };
+   }
+
+   /**
+    * A package is about to serve (boot, add, install, reload, a new
+    * `latest`): make its index from stored rows, so that its first search is
+    * answered in full. Asks no provider and no database. Does nothing during a
+    * start ({@link startBegins}).
+    */
+   async beforePackageServes(
+      environment: Environment,
+      pkg: Package,
+   ): Promise<void> {
+      if (this.loadedAtStart) return;
+      await indexFromStored({
+         ...this.indexArgs(environment.getEnvironmentName(), pkg),
+         // The store's own lookup waits for the boot, which waits for this.
+         environmentStore: { getEnvironment: async () => environment },
+      });
+   }
+
+   /** It serves: queue what its index still wants. Only schedules work. */
+   onPackageLoaded(environmentName: string, pkg: Package): void {
+      if (this.loadedAtStart) {
+         this.loadedAtStart.set(pkg, environmentName);
+         return;
+      }
+      startPackageEmbeddingSync(this.indexArgs(environmentName, pkg));
+   }
+
+   /**
+    * The server starts. Until {@link indexWhatStarted} no index is made: it would
+    * be made beside the compiles, which take the most memory then.
+    */
+   startBegins(): void {
+      this.loadedAtStart = new Map();
+   }
+
+   /**
+    * Every load of the start has ended, and the server is not ready yet: make the
+    * index of each package that was loaded, one at a time, and queue what it still
+    * wants. From now on a package that loads gets its index as it loads. Never
+    * rejects.
+    */
+   async indexWhatStarted(): Promise<void> {
+      const loaded = this.loadedAtStart;
+      this.loadedAtStart = undefined;
+      if (!loaded?.size) return;
+      const began = performance.now();
+      // One job of the builds' queue, which the memory governor counts as it runs.
+      // The builds it queues come after it: they may wait for a provider.
+      await this.registry.embeddingSyncQueue.enqueue(async () => {
+         for (const [pkg, environmentName] of loaded) {
+            if (this.stopped) return;
+            await this.indexOne(environmentName, pkg);
+         }
+      });
+      logger.info("Search indexes of the start made", {
+         packages: loaded.size,
+         durationMs: Math.round(performance.now() - began),
+      });
+   }
+
+   private async indexOne(
+      environmentName: string,
+      pkg: Package,
+   ): Promise<void> {
+      const packageName = pkg.getPackageName();
+      try {
+         const environment =
+            this.environmentStore.peekEnvironment?.(environmentName);
+         // Unloaded, or replaced, since: the copy that serves has its own turn.
+         if (environment?.peekPackage(packageName) !== pkg) return;
+         await this.beforePackageServes(environment, pkg);
+         this.onPackageLoaded(environmentName, pkg);
+      } catch (error) {
+         logger.warn("The search index of a start could not be made", {
+            environmentName,
+            packageName,
+            error,
+         });
+      }
+   }
+
+   /** The server stops: {@link indexWhatStarted} makes no further index. */
+   stop(): void {
+      this.stopped = true;
+   }
+
+   /** Queue the index builds that came due. Run once a minute; only schedules work. */
+   checkIndexes(): void {
+      checkIndexes({
+         registry: this.registry,
+         environmentStore: this.environmentStore,
+         catalog: this.catalog,
+      });
    }
 
    /** Rank a schema's tables for search_database_schema, through the process's schema caches. */
@@ -140,24 +240,21 @@ export class RetrievalService {
 
    /**
     * Drop what retrieval stored for a deleted package, or for a whole
-    * environment when `packageName` is omitted: embeddings, keyphrases,
-    * source summaries and the engine's rows. Rejects on a storage failure;
-    * the caller decides whether that matters. One transaction, so a failure
-    * leaves every row; with `within` (the transaction that deletes the
-    * package's or environment's own row, on this same database) the rows
-    * go in that commit instead.
+    * environment when `packageName` is omitted (purge.ts). Rejects on a
+    * storage failure; the caller decides whether that matters. With `within`
+    * (the transaction that deletes the package's or environment's own row)
+    * the rows kept in the records' database go in that commit.
     */
    async purge(
       environmentName: string,
       packageName?: string,
       within?: TransactionQueries,
    ): Promise<void> {
-      const db = this.catalog.getDuckDbConnection();
       if (packageName === undefined) {
-         await deleteEnvironmentEmbeddings(db, environmentName, within);
+         await deleteEnvironmentRows(this.catalog, environmentName, within);
       } else {
-         await deletePackageEmbeddings(
-            db,
+         await deletePackageRows(
+            this.catalog,
             environmentName,
             packageName,
             within,

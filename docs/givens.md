@@ -109,16 +109,16 @@ builder and the model viewer show it as the control's helper text. The note also
 control tags (`label`, `control`, `range_min`, `range_max`, `suggest`) stay plain `#` tags beside it.
 A `#|(doc)` block keeps its lines.
 
-Since 0.30.0 the older spellings warn as `description-deprecated`, each with the exact `#(doc)` line to
-write, and are still read when the given has no `#(doc)`. 0.33.0 refuses a new publish
-with them (a version already published keeps loading):
+A new publish with an older spelling is refused (`description-deprecated`, since 0.33.0), with the exact
+`#(doc)` line to write. A version already published keeps loading, with that warning, and the spelling
+is still read there when the given has no `#(doc)`:
 
 | Written on a given | Outcome |
 | --- | --- |
 | `#(doc) Earliest report date to include` | read: the helper text |
-| `# description="Earliest report date to include"` | `description-deprecated`: still read; write the `#(doc)` line in its place |
-| `#(description="Earliest report date to include")`, `#(description) Earliest …` | `description-deprecated`: still read; write the `#(doc)` line in its place |
-| `#(markdown) Earliest report date to include` | `markdown-misplaced` (warns; 0.33.0 refuses a new publish with it): write the `#(doc)` line; `#(markdown)` is report prose, read only on the model |
+| `# description="Earliest report date to include"` | `description-deprecated`: write the `#(doc)` line in its place |
+| `#(description="Earliest report date to include")`, `#(description) Earliest …` | `description-deprecated`: write the `#(doc)` line in its place |
+| `#(markdown) Earliest report date to include` | `markdown-misplaced`, which refuses a new publish too, and is not read: write the `#(doc)` line; `#(markdown)` is report prose, read only on the model |
 
 Malloy reads an annotation's route from the sigil to the first whitespace, so `#(description="…")` with
 more than one word also draws the compiler's own `malformed-route` warning.

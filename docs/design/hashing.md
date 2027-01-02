@@ -90,6 +90,8 @@ entries it covers, sorted, through the extract's `globRe`.
 
 - the stored address's package files;
 - the extract's package-file identity;
+- `package-data-files/1` (`dataFilesDigest`), the version's files other than model text and `publisher.json`, which a stored
+  value read's key carries for a source over the package's own connection;
 - the skill catalog's per-file `sha256:` digests (the same sha256 of the same bytes).
 
 ### 3. The connection's stored identity: `storedIdentity/1`, `service/address/stored_identity.ts`
@@ -225,10 +227,10 @@ A hash on this list keeps its own shape. The reason is also a one-line comment a
 | `materialization/run/inline_uniqueness.ts`                                       | A run's metadata stores it, NUL-framed.                                                                                                                        |
 | `catalog_admin.ts`                                                               | A Postgres advisory-lock tag (`arrive:<key>:<digest>`).                                                                                                        |
 | `postgres_conninfo.ts`                                                           | The CA bundle's own text, naming its temp file.                                                                                                                |
-| `retrieval/index/source_summaries.ts`, `retrieval/llm/prompts/source_summary.ts` | Stored summary cache keys, NUL- and line-framed.                                                                                                               |
+| `retrieval/index/source_summaries.ts`, `retrieval/llm/prompts/source_summary.ts` | What a stored summary was made from, NUL- and line-framed. Its row's key is `address/derived_keys.ts`'s.                                                                                                               |
 | `retrieval/index/schema_index.ts`                                                | The stored embedding cache's key.                                                                                                                              |
 | `retrieval/index/values_index.ts`                                                | A stored value read's key, in the order the environment lists its connections.                                                                                 |
-| `retrieval/model/catalog.ts`                                                     | A stored value read's key; its replacer scrubs what moves on every compile.                                                                                    |
+| `retrieval/model/catalog.ts`                                                     | A stored value read's key; the replacer of each part scrubs what moves on every compile.                                                                                    |
 | `configured_publish_retry.ts`                                                    | A stat fingerprint (path, size, mtime), not an identity.                                                                                                       |
 | `materialization/reads/stored_upstream.ts`                                       | A per-process memo key over the IR as Malloy built it.                                                                                                         |
 | `materialization/serve/served_copy_serve.ts`                                     | A per-process failure memo key.                                                                                                                                |

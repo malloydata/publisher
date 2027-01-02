@@ -139,6 +139,7 @@ import {
 } from "../service/package/package_memory_governor";
 import { ResourceSampler } from "../service/server_root/resource_sampler";
 import { RootDiskSampler } from "../storage/root_disk_metrics";
+import { configuredStorePlaces } from "../storage/store_directory";
 import { ThemeStore } from "../service/server_root/theme_store";
 import { holdVersions } from "../service/start/server_versions";
 import { createAdminApp, resolveAdminAllowedHosts } from "../routes/admin";
@@ -153,6 +154,9 @@ import { externalEnv, type Settings } from "../settings";
 import { initFailedLine } from "../redaction";
 import { acceptBundledExperimentalDialects } from "../service/model/experimental_dialects";
 import { countModelCompiles, exportCompileCounts } from "../model_compiles";
+
+/** How often the search indexes are looked at for a build that is due. */
+const INDEX_CHECK_INTERVAL_MS = 60_000;
 
 /** What each `role` runs, in the words the startup log uses. */
 const PROCESS_ROLE_SUMMARY: Record<"serve" | "build" | "admin", string> = {
@@ -519,7 +523,11 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    environmentStore.setResourceSampler(resourceSampler);
    // Not stopped when a shutdown begins: scrapes go on through the drain, and
    // its unref'd timer holds no exit.
-   new RootDiskSampler(SERVER_ROOT).start();
+   new RootDiskSampler(
+      SERVER_ROOT,
+      {},
+      configuredStorePlaces(SERVER_ROOT).directory,
+   ).start();
    setMemoryStuckProbe(memoryGovernor ? () => memoryGovernor.isStuck() : null);
    setCatalogReachableProbe(() =>
       environmentStore.storageManager.catalogReachable(),
@@ -601,6 +609,19 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          retrievalJobs: () => retrievalRegistry.embeddingSyncQueue.running,
       }),
    );
+   if (!buildHost) {
+      retrieval.startBegins();
+      onShutdownBegin(() => retrieval.stop());
+      environmentStore.setPackageServingHook((environment, pkg) =>
+         retrieval.beforePackageServes(environment, pkg),
+      );
+      const indexCheck = setInterval(
+         () => retrieval.checkIndexes(),
+         INDEX_CHECK_INTERVAL_MS,
+      );
+      indexCheck.unref();
+      onShutdownBegin(() => clearInterval(indexCheck));
+   }
    environmentStore.setPackageLoadedHook((environmentName, pkg) => {
       // A build host serves no query, so nothing would read the index.
       if (!buildHost) retrieval.onPackageLoaded(environmentName, pkg);
@@ -698,19 +719,21 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    trackBackgroundWorkAfter(environmentStore.finishedInitialization, () =>
       materializationService.reclaimer.reclaimArchivedVersions(),
    );
+   // The search indexes of what the start loaded, once it compiles no more.
    // Under simulation, every watched environment must have loaded and watch
    // mode must be running before the server reads as ready: otherwise it
    // would serve, authoring nothing. A failure exits with
    // PUBLISHER_INIT_FAILED in place of PUBLISHER_READY.
-   if (simulationActive()) {
-      environmentStore.setReadyGate((environments) =>
-         startSimulationWatch(
+   environmentStore.setReadyGate(async (environments) => {
+      await retrieval.indexWhatStarted();
+      if (simulationActive()) {
+         await startSimulationWatch(
             settings.get("watchEnvironments"),
             environments,
             watchModeController,
-         ),
-      );
-   }
+         );
+      }
+   });
    // Every hook is installed: open storage and load the environments.
    markStarting();
    void environmentStore.start();

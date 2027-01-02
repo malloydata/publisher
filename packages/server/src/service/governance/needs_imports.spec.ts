@@ -25,7 +25,7 @@ describe("needsImports", () => {
          "the filters of a measure, a view and a query",
          `source: s is ${ONE} extend {
             measure: n is count() { where: x > 0 }
-            view: v is { where: x = 1; aggregate: n; having: n > 0 }
+            view: v is { where: x = 1; group_by: x; aggregate: n; having: n > 0 }
          }
          query: q is s -> { where: x = 1; select: x }`,
       ],

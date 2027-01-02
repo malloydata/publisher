@@ -15,6 +15,7 @@ import { readCatalogShape } from "../catalog_shape";
 import { settleSecrets } from "../settle_secrets";
 import { clearStaleAfterOlderRelease } from "../store_mark";
 import type { CatalogDriver } from "../catalog_driver";
+import { moveOldContracts } from "./VersionContractRepository";
 import { shapeDifferences, tableShape } from "./schema_shape";
 
 export {
@@ -30,7 +31,8 @@ export {
  * then refuse it unless it holds that schema. Then leave each connection and
  * destination stored once, and every secret as the keys set ask for
  * (settle_secrets.ts). Last, clear what a stay on 0.30.x made stale
- * (store_mark.ts).
+ * (store_mark.ts), and move the contracts of the old column
+ * (VersionContractRepository.ts, moveOldContracts).
  *
  * With `force` (`--init`), every table but the retrieval caches is dropped
  * first, the migration ledger included, so the migrations rebuild the store.
@@ -51,38 +53,29 @@ export async function initializeSchema(
    await migrate(db);
    await settleSecrets(db);
    await clearStaleAfterOlderRelease(db);
+   await moveOldContracts(db);
 }
 
 /**
  * The retrieval cache tables as the migrations declare them, for specs that
  * build only these. Production stores get them from `migrate`.
  */
-export async function createSourceSummariesTable(
-   db: CatalogDriver,
-): Promise<void> {
-   await db.run(keyphrasesAndSummaries.statements[1]);
-}
-
 export async function createCatalogTables(db: CatalogDriver): Promise<void> {
    for (const statement of [
       ...retrievalCatalog.statements,
       ...dimensionValueReads.statements,
+      keyphrasesAndSummaries.statements[1],
    ]) {
       await db.run(statement);
    }
 }
 
 /**
- * What retrieval derived from the models and the warehouse: value reads,
- * embeddings and LLM output. `--init` keeps them. Each row is reused only
- * while what it was built from is unchanged (a source's definition hash, the
- * embedded text, an LLM input hash), so a kept row is never served stale, and
- * dropping them would only repeat the warehouse reads and provider calls.
- * Holds every table in ENGINE_TABLES (retrieval/index/catalog_store.ts).
+ * What 0.32.x keeps its search index in, and this release never reads. A stay
+ * on 0.32.x after a rollback fills them again, with values read from
+ * databases too, and migration 0047 does not run twice.
  */
-export const RETRIEVAL_CACHE_TABLES = [
-   "doc_parts",
-   "node_questions",
+const TABLES_OF_0_32 = [
    "catalog_embeddings",
    "value_embeddings",
    "dimension_value_reads",
@@ -90,33 +83,53 @@ export const RETRIEVAL_CACHE_TABLES = [
 ] as const;
 
 /**
- * After `--init`, delete the retrieval rows of every package the config no
- * longer serves. A package removed from the config is never deleted through
- * the API, so nothing else would remove them, and some hold warehouse values.
+ * The tables of retrieval's in the records' database, which `--init` keeps.
+ * The chat model's doc parts and questions are the ones in use: each row is
+ * reused only while its input hash is unchanged, so a kept row is never served
+ * stale, and dropping them would only repeat the calls. The others are
+ * {@link TABLES_OF_0_32}; the rest of what retrieval keeps is in the derived
+ * store (derived_store.ts).
+ * Holds every table in ENGINE_TABLES (retrieval/index/catalog_store.ts).
  */
-export async function deleteUnconfiguredRetrievalRows(
+export const RETRIEVAL_CACHE_TABLES = [
+   "doc_parts",
+   "node_questions",
+   ...TABLES_OF_0_32,
+] as const;
+
+/**
+ * At a start, delete the retrieval rows of every package that `named` leaves
+ * out: the packages neither the catalog nor the config names. One removed from
+ * the config before `--init`, or whose delete stopped halfway, is never
+ * deleted through the API, so nothing else would remove them. What 0.32.x left
+ * goes for every package ({@link TABLES_OF_0_32}).
+ */
+export async function deleteUnnamedRetrievalRows(
    db: CatalogDriver,
-   configured: { environment: string; packages: string[] }[],
+   named: readonly { environment: string; packages: readonly string[] }[],
 ): Promise<void> {
-   const pairs = configured.flatMap((e) =>
+   const pairs = named.flatMap((e) =>
       e.packages.map((p) => [e.environment, p]),
    );
    const keep =
       pairs.length === 0
          ? "FALSE"
          : `(environment_name, package_name) IN (${pairs.map(() => "(?, ?)").join(", ")})`;
-   for (const table of RETRIEVAL_CACHE_TABLES) {
+   for (const table of ["doc_parts", "node_questions"]) {
       try {
          await db.run(`DELETE FROM ${table} WHERE NOT ${keep}`, pairs.flat());
       } catch (err) {
          // Empty the table rather than keep a removed package's values.
          logger.warn(
-            `Could not delete the rows of unconfigured packages from ${table}; emptying it`,
+            `Could not delete the rows of packages nothing names from ${table}; emptying it`,
             err,
          );
          await db.run(`DELETE FROM ${table}`);
       }
    }
+   await db.transaction(async (tx) => {
+      for (const table of TABLES_OF_0_32) await tx.run(`DELETE FROM ${table}`);
+   });
 }
 
 /**

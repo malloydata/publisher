@@ -29,7 +29,7 @@ function bound(): Connection {
       manifestEntries: () => [],
       notices: () => {},
       outlasted: () => {},
-      upstreamRefusal: () => undefined,
+      upstreamRefusals: () => () => undefined,
    }) as unknown as Connection;
 }
 

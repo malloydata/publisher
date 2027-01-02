@@ -7,12 +7,10 @@
  * without the load's extracts: it left the table out, and only the log said so.
  */
 
-import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
-import { DUCKLAKE } from "../connections/types/ducklake";
+import { afterEach, beforeEach, expect, it } from "bun:test";
 import type { ManifestEntry } from "../materialization/domain/types";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
-import { type FileLake, fileLake } from "../../test_helpers/extract_lake";
-import { type HeldServer, heldServer } from "../../test_helpers/held_server";
+import { type HeldLake, heldLake } from "../../test_helpers/held_lake";
 
 const EXTRACT = `#(extract) into="lake.orders_x"
 source: orders_x is warehouse.table('main.orders') -> { select: id, amount }
@@ -28,52 +26,11 @@ const EXTENDS = `#(materialize)
 source: child is parent extend { dimension: twice is gross * 2 }
 `;
 
-let lake: FileLake;
-let stand: HeldServer;
-let spies: { mockRestore(): void }[];
+let stand: HeldLake;
 beforeEach(async () => {
-   lake = await fileLake();
-   // The managed connection, of which these specs read no copy: that the extract is
-   // declared is enough, and its own build is not looked at.
-   const attach = spyOn(DUCKLAKE.destination!, "attach").mockImplementation(
-      async (session, alias) => {
-         await session.runSQL(`ATTACH IF NOT EXISTS ':memory:' AS "${alias}"`);
-         return true;
-      },
-   );
-   stand = await heldServer(undefined, undefined, [
-      { ...lake.destination, managed: true } as never,
-   ]);
-   const { environment } = stand.server;
-   await environment.update({
-      storageDestinations: [
-         {
-            ...lake.destination,
-            ducklakeConnection: {
-               ...lake.destination.ducklakeConnection!,
-               destinationSchema: "extracts",
-            },
-         },
-      ],
-   });
-   // An extract reads no DuckDB connection that has `setupSQL`, which this one has.
-   const own = environment.extractEnvironment();
-   const extracts = spyOn(environment, "extractEnvironment").mockReturnValue({
-      ...own,
-      connections: () =>
-         own.connections!().map((each) =>
-            each.name === "warehouse"
-               ? { ...each, duckdbConnection: {} }
-               : each,
-         ),
-   });
-   spies = [attach, extracts];
+   stand = await heldLake();
 });
-afterEach(async () => {
-   await stand.close();
-   for (const spy of spies) spy.mockRestore();
-   lake.restore();
-});
+afterEach(() => stand.close());
 
 it.each([
    ["a source that extends it", { "m.malloy": PARENT + EXTENDS + EXTRACT }],

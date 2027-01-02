@@ -19,7 +19,7 @@ import {
 } from "../compile/saves/kept_versions";
 import { copyReportsIn, reportKeyOf } from "../compile/saves/copy_reports";
 import { SaveStore } from "../compile/saves/save_store";
-import { type VersionFile, VersionFiles } from "../compile/saves/version_file";
+import type { VersionFile } from "../compile/saves/version_file";
 import type { VersionMaker } from "../compile/saves/version_maker";
 import type { ContractLacksInputError } from "../compile/saves/version_reads";
 import { VersionRecord } from "../compile/saves/version_record";
@@ -28,7 +28,8 @@ import type { StartingEnvironment } from "../environment/environment";
 import type { VersionListing } from "../package/version_listing";
 import { finishFinding, modelRefused } from "../inputs/binding_check";
 import type { MissingInput } from "../inputs/capture";
-import type { SkippedContractInput } from "../inputs/contract";
+import type { SkippedContractInput, VersionContract } from "../inputs/contract";
+import { type MovedName, withoutLeft } from "../inputs/contract_at_settings";
 import type {
    CopyReport,
    AskedStrings,
@@ -78,6 +79,8 @@ export type VersionState =
         isFromPart?: true;
         /** Its contract is one of a later release: it is captured again at each start. */
         laterFormat?: { why: string };
+        /** What it goes by in place of its contract in the store, and the names that differ. */
+        moved?: { contract: VersionContract; names: readonly MovedName[] };
         /** Its files were compiled for this: they were not found saved. */
         isCompiled?: true;
         /** The keys of the saves that its bind uses. */
@@ -312,7 +315,6 @@ export async function loadVersions(
       workers,
       ...found,
    });
-   const files = new VersionFiles(directory);
    const bound = new Set<string>();
    const finish = async (
       version: VersionAtStart,
@@ -330,22 +332,25 @@ export async function loadVersions(
          const decoded = decodedContractOf(version);
          return "state" in decoded ? decoded : notMade(version, outcome);
       }
-      const { key, made } = outcome;
+      const { key, file, made } = outcome;
       const { part } = version;
       let missing = part?.missing ?? [];
       let lacks: BindLacks | undefined;
       let saves: readonly string[] = [];
       let tables: BindFrom | null | undefined;
-      const contract = decodedContractOf(version);
-      if ("state" in contract) return contract;
+      const decoded = decodedContractOf(version);
+      if ("state" in decoded) return decoded;
+      const { moved } = version;
+      // The query of an extract may read one that no file reads.
+      const contract =
+         moved && !file.extracts && !file.hasExtracts
+            ? withoutLeft(decoded, moved.left, file.readAt)
+            : decoded;
       const record = new VersionRecord();
       try {
          if (made) missing = await version.keep(made);
-         const read = await files.get(key);
-         if (!read.found) throw new Error(read.reason);
          // Every path to a held version comes by here.
-         const { needsLlm, ...listing } = read.version
-            .listing as VersionListing;
+         const { needsLlm, ...listing } = file.listing as VersionListing;
          const refusals = [
             ...(needsLlm && !operatorLlmConfigured() ? [needsLlm] : []),
             ...listing.refusals,
@@ -363,7 +368,7 @@ export async function loadVersions(
             });
             return { state: "failed", reason, isRefused: true };
          }
-         const refusal = curationRefused(version, read.version);
+         const refusal = curationRefused(version, file);
          if (refusal) {
             const reason = findingLines(refusal.findings);
             logger.error("What a version publishes does not compile", {
@@ -374,21 +379,16 @@ export async function loadVersions(
             });
             return { state: "failed", reason, isRefused: true, refusal };
          }
-         record.compile({ key, version: read.version });
+         record.compile({ key, version: file });
       } catch (error) {
-         return failed(
-            "A version's file could not be read back",
-            UNREADABLE,
-            error,
-         );
+         return failed("A version's file could not be used", UNREADABLE, error);
       }
       try {
-         const write = writerOf(version, {
-            directory,
-            maker,
-            isWaitedFor,
-            signal,
-         });
+         const { compiled } = record.current;
+         const write = writerOf(
+            { ...version, toMake: () => version.toMake(compiled) },
+            { directory, maker, isWaitedFor, signal },
+         );
          const done = await bind(
             { environment, row, manifest, away, write },
             record,
@@ -404,7 +404,11 @@ export async function loadVersions(
             error,
          );
       }
-      hold(row, contract, { refusedBefore: version.refusedBefore });
+      hold(row, contract, {
+         refusedBefore: version.refusedBefore,
+         compiledFor: record.current.compiled!.version,
+         ...(moved && { stored: moved.stored }),
+      });
       if (skipped.length > 0) {
          logInputsUnread({ environmentName, packageName, versionId }, skipped);
       }
@@ -416,6 +420,7 @@ export async function loadVersions(
          missing,
          saves,
          tables,
+         ...(moved && { moved: { contract, names: moved.moved } }),
          ...(made && { isCompiled: true }),
          ...((part || missing.length > 0) && { uncaptured: true }),
          ...(part && { over: version, isFromPart: true }),

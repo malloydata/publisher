@@ -40,10 +40,11 @@ export function breakRefuses(on: {
 
 /**
  * Whether `finding` refuses whatever {@link breakRefuses} says: a version is
- * compiled for one kind of database, and its SQL is for no other.
+ * compiled for one kind of database and for the tables that its names led to, and
+ * its SQL is for no other.
  */
 export const refusesAlways = ({ kind }: Pick<Finding, "kind">): boolean =>
-   kind === "dialect_changed";
+   kind === "dialect_changed" || kind === "resolves_elsewhere";
 
 /**
  * Whether a request that returns rows is refused for want of a contract (424

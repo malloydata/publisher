@@ -407,6 +407,52 @@ it("plans the stored tables a second time only where the first plan asks for typ
    expect(stored.askedTables).toEqual([{ connectionName: "wh", table: "t" }]);
 });
 
+it("adds nothing to a contract whose connection is another kind of database now", async () => {
+   const first = await captured({ "t.malloy": BOTH["t.malloy"] });
+   const file = fileOf(first);
+   expect(file.connections).toEqual([{ name: "wh", dialect: "duckdb" }]);
+   const reads: string[] = [];
+   const now = new Proxy(
+      reading((path, real) => (reads.push(path), real())),
+      {
+         get: (on, key) =>
+            key === "dialectName" ? "snowflake" : Reflect.get(on, key, on),
+      },
+   );
+   const files = {
+      "t.malloy": BOTH["t.malloy"],
+      "u.malloy": "source: o is wh.table('u')\n",
+      "sql.malloy": `source: q is wh.sql("SELECT id FROM u")\n`,
+   };
+   const result = await captured(files, { on: now, file });
+   expect(reads).toEqual([]);
+   expect(result.contract).toBeUndefined();
+   expect(result.knownText).toBe(first.contract!);
+   expect(
+      result.missing.map(({ asked, lacks, reason, detail }) => [
+         asked,
+         lacks,
+         reason,
+         detail,
+      ]),
+   ).toEqual(
+      ["SELECT id FROM u", "u"].map((asked) => [
+         asked,
+         "schema",
+         "not_finished",
+         "Its connection is another kind of database now than the contract says.",
+      ]),
+   );
+   expect(statesOf(result)).toMatchObject({
+      "u.malloy": "refused",
+      "sql.malloy": "refused",
+   });
+   // The old kind again: it is completed.
+   const { missing, contract } = await captured(files, { file });
+   expect(missing).toEqual([]);
+   expect(contract).toBeDefined();
+});
+
 it("says which file of its host a contract completes", async () => {
    const { requests } = await captured(BOTH, { namedFile: "hash of it" });
    expect(completedFileHash(requests)).toBe("hash of it");
@@ -469,6 +515,47 @@ describe("a new publish", () => {
             detail: { connection: "wh", table: "gone" },
          },
       ]);
+   });
+
+   it("is refused once for a connection whose login the database rejected, and still by name for a table that is gone", async () => {
+      const on = reading(async (tablePath, real) =>
+         tablePath === "gone"
+            ? real()
+            : {
+                 schemas: {},
+                 errors: {
+                    [`wh:${tablePath}`]:
+                       'password authentication failed for user "reader"',
+                 },
+              },
+      );
+      const result = await capture(
+         {
+            "t.malloy": "source: s is wh.table('t')\n",
+            "u.malloy": "source: o is wh.table('u')\n",
+            "gone.malloy": "source: g is wh.table('gone')\n",
+         },
+         { on, published: "now" },
+      );
+      if (!("refused" in result)) throw new Error("It was not refused.");
+      expect(result.refused).toMatchObject([
+         {
+            code: "load-table-missing",
+            message:
+               'Table "gone" on connection wh is gone or could not be read.',
+            detail: { connection: "wh", table: "gone" },
+         },
+         {
+            code: "load-table-missing",
+            severity: "error",
+            cause: "connection",
+            message:
+               "Connection wh could not sign in to its database, which rejected its login.",
+            why: '2 inputs read through it were not read. Check the credentials of the connection, and publish again. The database said: password authentication failed for user "reader"',
+            detail: { connection: "wh" },
+         },
+      ]);
+      expect(result.refused).toHaveLength(2);
    });
 
    it("names each file whose own text reads the table, and none that only imports one", async () => {

@@ -227,7 +227,7 @@ describe("release branch CI", () => {
     const all = "SDK, Console, skills, examples, scripts, CLI";
     const windows = [
       `windows-latest ${all}`,
-      ...[1, 2, 3, 4].map((n) => `windows-latest server (${n}/4)`),
+      ...[1, 2, 3, 4, 5].map((n) => `windows-latest server (${n}/5)`),
     ];
     expect(jobs(false)).toEqual(windows);
     // What counts as the whole Windows suite is this matrix, no job less.

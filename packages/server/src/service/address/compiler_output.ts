@@ -84,61 +84,25 @@ export const COMPILER_OUTPUT = outputs.compilerOutput;
 /** In the key of each version. */
 export const VERSION_OUTPUT = outputs.versionOutput;
 
-/** What judged an author's SQL in 0.32.3 to 0.32.7. */
-const EARLIER_SQL_RULES: (typeof stated)["sqlRules"] = {
-   ...stated.sqlRules,
-   "duckdb/duckdb_introspection.ts":
-      "a569130d6a640ce0cbef815b17ff25f9d7f8fd0b5bc1e964f8a399729d5a338f",
-   "duckdb/duckdb_lockdown.ts":
-      "f3124a4e73d8d821ed2529f542cec54c4575ceb2edc7c52e7203afbca84ab6ef",
-};
-
 /**
- * What earlier releases state where this file differs from theirs in nothing that is in
- * a model's key: the plan of stored tables of 0.32.3 to 0.32.5, and that of 0.32.6 and
- * 0.32.7, with their listings and what judged an author's SQL then, which each start
- * judges again. None before: the key of a model file changed after 0.32.2 (`changes`), so
- * the models of those releases are made again.
+ * The `listings` of earlier releases, where nothing else in the file has changed since.
+ * A listing is in no model's key, so the models of those releases are still good. None
+ * now: the key of a model file changed after 0.32.2 and after 0.32.6 (`changes`), so every
+ * earlier release's models are made again.
  */
-const EARLIER: readonly Pick<
-   typeof stated,
-   "storedTables" | "listings" | "planChanges" | "sqlRules"
->[] = [
-   {
-      storedTables:
-         "bc3d8792f6fc0da08184b9742e679e985f477abbd386ac8299d2fd7c1027d071",
-      listings:
-         "982c54b8e99214b5f235bc5d37d310ce0a6c7dda63994445335490cb2fee47e8",
-      planChanges: [],
-      sqlRules: EARLIER_SQL_RULES,
-   },
-   {
-      storedTables:
-         "d957b5a7c9ad574fdbf6d36a93cf41548f6bf1022969f09ef747a027706ca8cc",
-      listings:
-         "982c54b8e99214b5f235bc5d37d310ce0a6c7dda63994445335490cb2fee47e8",
-      planChanges: [],
-      sqlRules: EARLIER_SQL_RULES,
-   },
-];
-
-/** The plan of stored tables that this file stated when {@link EARLIER} was written. */
-const STORED_TABLES_OVER_EARLIER =
-   "d957b5a7c9ad574fdbf6d36a93cf41548f6bf1022969f09ef747a027706ca8cc";
+const EARLIER_LISTINGS: readonly string[] = [];
 
 /**
  * What a binding's row can hold where its models over stored tables are still good: this
- * release's {@link VERSION_OUTPUT}, and those of {@link EARLIER}. Made from what the file
- * states now, so a change of what is in a model's key takes the earlier ones out, since
- * their rows then hold another value, and one of the plan of stored tables does by name.
+ * release's {@link VERSION_OUTPUT}, and those that differ from it by `listings` alone. Made
+ * from what the file states now, so any other change of it takes the earlier ones out.
  */
 export const outputsOfGoodModels = (now: typeof stated): ReadonlySet<string> =>
-   new Set([
-      outputsOf(now).versionOutput,
-      ...(now.storedTables === STORED_TABLES_OVER_EARLIER ? EARLIER : []).map(
-         (earlier) => outputsOf({ ...now, ...earlier }).versionOutput,
+   new Set(
+      [now.listings, ...EARLIER_LISTINGS].map(
+         (listings) => outputsOf({ ...now, listings }).versionOutput,
       ),
-   ]);
+   );
 
 /** In the key of each model that Publisher writes over stored tables. */
 export const WRITTEN_OUTPUT = outputs.writtenOutput;

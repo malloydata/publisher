@@ -11,16 +11,19 @@ import {
    recordConnectionType,
    underBigQueryProject,
 } from "../../connections/connection_type";
-import { extractAddressesOf } from "../../extracts/extract_binding";
+import { targetSchemaOfJob } from "../../extracts/extract_binding";
 import { savedTargetPath } from "../../core/saved_target";
 import { extractTargetTableOf } from "../../extracts/extract_scan";
-import type { VersionContract } from "../../inputs/contract";
-import { heldByContract } from "../../inputs/contract_config";
-import { readTableSchemas } from "../../inputs/schema_reader";
+import { dialectsOf, type VersionContract } from "../../inputs/contract";
+import { asNamed, heldByContract } from "../../inputs/contract_config";
 import { upstreamTableKey } from "../../materialization/domain/upstream_schemas";
-import type { GivenConnection, GivenInput } from "./given_schemas";
+import type {
+   GivenConnection,
+   GivenInput,
+   Read,
+   ReadInputs,
+} from "./given_schemas";
 import type { MissingInput } from "./model_keys";
-import type { Read, ReadInputs } from "./whole_saves";
 
 /** The version needs an input that its contract does not hold: a capture has to read it. */
 export class ContractLacksInputError extends Error {
@@ -38,8 +41,8 @@ export class ContractLacksInputError extends Error {
 /**
  * Why `lacking` is not found, where a BigQuery connection is the cause: its
  * configuration names no project (no `defaultProjectId`, no key, no
- * `billingProjectId`), so no one can say under which project the contract
- * holds a table written as a dataset and a table. Undefined: another cause.
+ * `billingProjectId`), and the contract does not hold the table, written as a
+ * dataset and a table, under one project alone. Undefined: another cause.
  * The names are told as JSON strings, not as Malloy.
  */
 function projectUnsaid(
@@ -58,7 +61,7 @@ function projectUnsaid(
          : [];
    });
    if (tables.length === 0) return undefined;
-   return `The version's contract holds ${tables.join(", ")} under a BigQuery project, and the connection's configuration names none (no defaultProjectId, no service account key, no billingProjectId), so the table cannot be found there. Set defaultProjectId on the connection, or write the table as project.dataset.table.`;
+   return `The version's contract does not hold ${tables.join(", ")} under one BigQuery project alone, and the connection's configuration names none (no defaultProjectId, no service account key, no billingProjectId). Set defaultProjectId on the connection, or write the table as project.dataset.table.`;
 }
 
 /** What a job is given at once, and how it reads the rest. */
@@ -84,25 +87,25 @@ type AskedSchema = Exclude<MissingInput, { kind: "connection" }>;
  * No table is read: `read` throws a {@link ContractLacksInputError} for what
  * the contract lacks. A connection that only the contract names is added to
  * `connections`, so that what it held is still compiled.
- * `dialectOf`: the dialect of a connection on which the contract holds nothing;
+ * `dialectOf`: the dialect of a connection of which the contract says none;
  * undefined when it is not known.
  */
 export function readsOfContract(
    contract: VersionContract,
    connections: Connections,
    dialectOf: (name: string) => Promise<string | undefined>,
-   /**
-    * `isPart`: the contract is known to lack some: what reads those is refused, and the
-    * rest compiles. `isOwn`: this server captured it itself.
-    */
-   { isPart = false, isOwn }: { isPart?: boolean; isOwn?: boolean } = {},
+   /** The contract is known to lack some: what reads those is refused, and the rest compiles. */
+   {
+      isPart = false,
+      readAt,
+   }: {
+      isPart?: boolean;
+      /** Where the version was compiled to read its names, where that is known. */
+      readAt?: Parameters<typeof heldByContract>[1];
+   } = {},
 ): VersionReads {
-   const dialects = new Map<string, string>();
-   for (const { connectionName, schema } of contract.inputs) {
-      const { dialect } = (schema ?? {}) as { dialect?: unknown };
-      if (typeof dialect === "string") dialects.set(connectionName, dialect);
-   }
-   const heldFor = heldByContract(contract, { isOwn });
+   const dialects = dialectsOf(contract);
+   const heldFor = heldByContract(contract, readAt);
    const typesOf = (connectionName: string, schema: object) => {
       const { tablePath: table } = schema as TableSourceDef;
       const types =
@@ -127,7 +130,7 @@ export function readsOfContract(
          input.kind === "table"
             ? held.table(input.name)
             : await held.sql(input.sql);
-      if (!found) return undefined;
+      if (!found || "unfinished" in found) return undefined;
       if ("refused" in found) {
          return { ...input, schema: null, refused: found.refused };
       }
@@ -159,15 +162,25 @@ export function readsOfContract(
          for (const input of missing) {
             if (input.kind === "connection") {
                const dialect = await dialectOf(input.connection);
-               if (dialect === undefined) lacking.push(input);
-               else read.connections.push(given(input.connection, dialect));
+               if (dialect !== undefined) {
+                  read.connections.push(given(input.connection, dialect));
+               } else if (input.forExtract) {
+                  const { connection: name } = input;
+                  read.connections.push({ name, refused: notHeld(input) });
+               } else lacking.push(input);
                continue;
             }
             const bound = connections.get(input.connection)?.bound;
+            const target = await extractTarget(input, bound);
+            const error =
+               target && "error" in target ? target.error : undefined;
             const found =
-               (await extractTarget(input, bound)) ?? (await answer(input));
+               target && "schema" in target ? target : await answer(input);
             if (found) read.inputs.push(found);
-            else lacking.push(input);
+            else if (input.forExtract || (isPart && error !== undefined)) {
+               const refused = error ?? notHeld(input);
+               read.inputs.push({ ...input, schema: null, refused });
+            } else lacking.push(input);
          }
          if (lacking.length > 0 && !isPart)
             throw new ContractLacksInputError(
@@ -181,36 +194,35 @@ export function readsOfContract(
 
 /**
  * The columns an extract will write, when `input` is its target: no contract holds
- * them, and `bound` predicts them from the extract's query, over the contract.
- * Undefined when it cannot, for the contract lacks what the query reads. Given by
- * the name it is declared as ({@link savedTargetPath}), never by where its copy is,
- * so that a save holds no address.
+ * them. The job compiled the extract's query over the contract (`input.compiled`), and
+ * `bound` turns what that gave into the columns of a table. An error: the query gave
+ * none, for the contract lacks what it reads. Given by the name it is declared as
+ * ({@link savedTargetPath}), never by where its copy is, so that a save holds no address.
  */
 async function extractTarget(
    input: AskedSchema,
    bound: InfoConnection | undefined,
-): Promise<GivenInput | undefined> {
+): Promise<GivenInput | { error: string } | undefined> {
    if (input.kind !== "table" || !bound) return undefined;
    const target = extractTargetTableOf(input.connection, input.name);
-   if (target === undefined || !extractAddressesOf(bound)?.has(target)) {
-      return undefined;
-   }
-   const key = `${input.connection}:${input.name}`;
-   const { schemas } = await readTableSchemas(bound, { [key]: input.name }, {});
-   const schema = schemas[key];
-   return (
-      schema && {
-         ...input,
-         schema: { ...schema, tablePath: savedTargetPath(target) },
-      }
-   );
+   if (target === undefined) return undefined;
+   const found = await targetSchemaOfJob(bound, input.name, input.compiled);
+   if (!found || "error" in found) return found;
+   return {
+      ...input,
+      schema: { ...found.schema, tablePath: savedTargetPath(target) },
+   };
 }
+
+/** Why what reads `input` is refused. It names no table: a caller may hear it. */
+const notHeld = ({ kind, connection }: MissingInput) =>
+   `The version's input contract does not hold ${
+      kind === "connection"
+         ? `the dialect of connection "${connection}"`
+         : `${kind === "table" ? "a table" : "an SQL text"} that is read on connection "${connection}"`
+   }.`;
 
 const given = (name: string, dialect: string | undefined): GivenConnection => ({
    name,
    ...(dialect !== undefined && { dialect }),
 });
-
-/** For a connection that is not looked up: only its name and dialect are asked of it. */
-const asNamed = (name: string, dialectName: string) =>
-   ({ name, dialectName }) as InfoConnection;

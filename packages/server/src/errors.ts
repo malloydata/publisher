@@ -2612,6 +2612,12 @@ export class PackageManifestError extends Error {
    constructor(
       message: string,
       readonly status: 400 | 424 = 424,
+      /**
+       * `text`: what publisher.json says. Trying again does not cure it: a new
+       * version does, or for a setting that needs an LLM, a server with one.
+       * `file`: the state of it or of a file it names on this disk, which may pass.
+       */
+      readonly about: "text" | "file" = "text",
    ) {
       super(message);
       this.name = "PackageManifestError";
@@ -2645,6 +2651,9 @@ export class MaterializationEligibilityError extends Error {
     * the FAILED run records as `metadata.refusedSources`.
     */
    runRefused?: Record<string, object>;
+
+   /** The files that the run went without, for its `metadata`. */
+   runOmitted?: object;
 
    constructor(error: { message: string; reason?: EligibilityRefusalReason }) {
       super(error.message);
@@ -3401,7 +3410,7 @@ function sourceRefusalMessage(
 ): string {
    const subject =
       sourceName === undefined ? "This query" : `Source ${sourceName}`;
-   return `${subject} is refused: ${refusalClause(finding.code, readThrough)} ${finding.why}`;
+   return `${subject} is refused: ${refusalClause(finding, readThrough)} ${finding.why}`;
 }
 
 /**
@@ -3437,6 +3446,11 @@ export class SourceRefusedError extends Error {
       readThrough = false,
       /** The input that refused it: for a build's own report, never a caller's. */
       readonly input?: { connectionName: string; handle: string },
+      /**
+       * No build makes the stored table it waits for while its model is as it is, so
+       * no retry is advised. The answer says so in the finding's `why`.
+       */
+      readonly neverBuilt = false,
    ) {
       super(
          extract?.message ??
@@ -3975,8 +3989,8 @@ export class ServerStartingError extends ServiceUnavailableError {
 }
 
 /**
- * A query needs a stored table that is past its freshness bound, or no longer where
- * its connection or destination points, and a source it reads must not be answered
+ * A query needs a stored table that is past its freshness bound, no longer where its
+ * connection or destination points, or gone, and a source it reads must not be answered
  * live. A rebuild repairs it, so a 503 to retry, never a final refusal. It names the
  * source whose table must be rebuilt, and not where that table was. An extract whose
  * destination has moved since its build answers it too, named by its target
@@ -3997,7 +4011,7 @@ export class StoredTableUnavailableError extends ServiceUnavailableError {
       super(
          extract !== undefined
             ? `The table of the extract into ${extract} must be rebuilt: it was built where its storage destination no longer points, and an extract is never answered live. Try again after the rebuild.`
-            : `${of ? `The stored table of source ${of}` : "A stored table that this query reads"} must be rebuilt: it is past its freshness bound, or was built where its connection no longer points, and this query reads a source that must not be answered live. Try again after the rebuild.`,
+            : `${of ? `The stored table of source ${of}` : "A stored table that this query reads"} must be rebuilt: it is past its freshness bound, was built where its connection no longer points, or is no longer there, and this query reads a source that must not be answered live. Try again after the rebuild.`,
       );
       this.name = "StoredTableUnavailableError";
       if (extract !== undefined) this.extract = extract;
@@ -4330,6 +4344,66 @@ function driverMessageOf(message: string): string {
       driverMessage = driverMessage.replace(prefix, "");
    }
    return driverMessage;
+}
+
+/**
+ * A login that a database, or an SSH tunnel, rejected, in each driver's own
+ * opening words. A reading keeps the driver's message and no error code, and
+ * the message may quote the model's SQL after those words, so only its start
+ * is read: an SQL text that holds `token` and `expired` is no login.
+ */
+const REFUSED_LOGIN = new RegExp(
+   "^(?:\\d+: )?(?:" +
+      [
+         "password authentication failed\\b",
+         "login failed\\b",
+         // Not `… to database 'd'`, which is a right the login lacks.
+         "access denied for user [^\\n]*\\(using password\\b",
+         "incorrect username or password\\b",
+         "authentication failed\\b",
+         "all configured authentication methods failed\\b",
+         "invalid_grant\\b",
+         "invalid (?:access )?(?:token|credentials?|password)\\b",
+         "(?:the )?(?:[a-z]+ ){0,2}(?:token|credentials?|password) (?:has |have |is |are )?(?:been )?(?:expired|invalid)\\b",
+      ].join("|") +
+      ")",
+   "i",
+);
+
+/**
+ * What this server's own MySQL session guard puts in front of the driver's
+ * words when a session does not open (mysql_session_guard.ts).
+ */
+const MYSQL_SESSION_NOT_OPENED =
+   /^MySQL connection "[^"\n]*" could not open a session: /;
+
+const FETCHING_SCHEMA = "Error fetching schema for ";
+
+/**
+ * Whether `message`, a schema read's error or a driver's own, starts with a
+ * driver's words for a login it rejected. Where the start does not say so, it
+ * is not a login failure.
+ *
+ * `tablePath` is the table that the read asked for, where it is known. A
+ * table's read is prefixed with its path, which may hold any words (`"x: login
+ * failed"`), so the prefix is then cut by the path itself, and a prefix that
+ * names another path settles nothing.
+ */
+export function saysLoginRefused(message: string, tablePath?: string): boolean {
+   let said = message;
+   if (tablePath !== undefined && said.startsWith(FETCHING_SCHEMA)) {
+      const prefix = [tablePath, redactSecrets(tablePath)]
+         .flatMap((path) => [
+            `${FETCHING_SCHEMA}${path}: `,
+            `${FETCHING_SCHEMA}table ${path}: `,
+         ])
+         .find((known) => said.startsWith(known));
+      if (prefix === undefined) return false;
+      said = said.slice(prefix.length);
+   }
+   return REFUSED_LOGIN.test(
+      driverMessageOf(said).replace(MYSQL_SESSION_NOT_OPENED, ""),
+   );
 }
 
 /** The marker `message` carries when its database was busy, or undefined. */
@@ -5995,7 +6069,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    source_refused: {
       retry: (error) =>
-         error.finding.code === "load-table-unbuilt" ||
+         (error.finding.code === "load-table-unbuilt" && !error.neverBuilt) ||
          error.finding.code === "load-check-incomplete"
             ? "same_target"
             : "none",
@@ -6032,6 +6106,12 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
                return [
                   "The query is fine. Do not rewrite it, and do not retry it: DuckDB refuses the SQL the model itself holds in `.sql()`.",
                   "The package's author changes that SQL and publishes a new version. The rest of the package still answers.",
+               ];
+            }
+            if (error.neverBuilt) {
+               return [
+                  "The query is fine. Do not rewrite it, do not retry it, and do not query another source in its place: a source it reads is to be answered only from a stored table, and that table can never be built as its model is written.",
+                  'The package\'s author changes what the message names, or sets freshness.fallback="live" on the source, and publishes a new version. The rest of the package still answers.',
                ];
             }
             const builtTable = STORED_TABLE_SUGGESTIONS[error.finding.code];

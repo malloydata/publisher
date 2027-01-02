@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { JoinTree } from "../../service/model/hidden_joins";
 import type { Relationship } from "@malloydata/malloy-interfaces";
 import type { GivenValue } from "@malloydata/malloy";
 import type { Package } from "../../service/package/package";
@@ -200,6 +201,8 @@ export interface ResultEntity {
     * own. Absent when the doc is the field's own, or there is none.
     */
    docInheritedFrom?: string;
+   /** A sentence of Publisher's own, which ends the description. */
+   docNote?: string;
    relationship?: Relationship;
    /** Other spellings of this field in its own source, collapsed into it. */
    aliases?: string[];
@@ -249,6 +252,14 @@ export interface ResultEntity {
 export interface SourceContextJoin {
    name: string;
    relationship: Relationship;
+   /**
+    * The source the join points at, and the model file it is listed under:
+    * its `source_info.resource_id`. Both absent when the package does not
+    * list the target, when it is hidden from the caller (response.ts), and
+    * when it has no name (a table, SQL, or a source extended in the join).
+    */
+   target_source?: string;
+   target_model_path?: string;
    doc?: string;
 }
 
@@ -258,6 +269,13 @@ export interface SourceContextJoin {
  * arrives with its source's grain and join guidance regardless of phrasing.
  */
 export interface SourceContextEntry {
+   /** The source's compiled identity (`name@file`), which a rename keeps. Never serialized. */
+   id?: string;
+   /**
+    * Its joins as the compiler read them: what a response cuts by when one
+    * points at a source hidden from the caller. Never serialized.
+    */
+   joinTree?: JoinTree;
    name: string;
    modelPath: string;
    /** Truncated to SOURCE_DOC_MAX_CHARS; the model file has the full text. */

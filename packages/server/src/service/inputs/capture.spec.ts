@@ -14,6 +14,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { canonicalJson } from "../address/digest";
+import { recordConnectionType } from "../connections/connection_type";
 import { backgroundWorkInFlight } from "../core/background_work";
 import { describeOutputTypes } from "../extracts/describe_extract";
 import {
@@ -22,13 +23,19 @@ import {
    upstreamTableKey,
 } from "../materialization/domain/upstream_schemas";
 import { readUpstreamSchemas } from "../materialization/run/upstream_schema_read";
-import { Capture, contractText, type NativeTypeReader } from "./capture";
+import {
+   Capture,
+   contractFrom,
+   contractText,
+   type NativeTypeReader,
+} from "./capture";
 import {
    CONTRACT_FORMAT_VERSION,
    decodeContract,
    type VersionContract,
 } from "./contract";
 import { heldByContract } from "./contract_config";
+import { inputTypeChanges } from "./input_type_changes";
 import { ContractSchemas } from "./contract_schemas";
 import { SchemaSource } from "./schema_source";
 
@@ -330,6 +337,28 @@ describe("a capture that is not whole", () => {
       ]);
    });
 
+   it("says of one whose database was not reached that its read did not finish", async () => {
+      const refused = "connect ECONNREFUSED 127.0.0.1:1";
+      const answer = (keys: string[]) =>
+         Object.fromEntries(keys.map((key) => [key, refused]));
+      const on = withSchemas({
+         fetchSchemaForTables: async (tables) => ({
+            schemas: {},
+            errors: answer(Object.keys(tables)),
+         }),
+         fetchSchemaForSQLStruct: async () => ({ error: refused }),
+      } as Partial<InfoConnection>);
+      for (const source of [
+         SOURCE,
+         'source: q is duckdb.sql("SELECT 1 AS a")',
+      ]) {
+         const { finish } = await capture(source, on);
+         expect((await finish()).missing).toMatchObject([
+            { reason: "not_finished", detail: refused },
+         ]);
+      }
+   });
+
    it("names a table whose column types were not read now", async () => {
       const { finish } = await capture(SOURCE);
       const key = upstreamTableKey({ connectionName: "duckdb", table: "t" });
@@ -550,6 +579,7 @@ describe("a contract's text", () => {
          capturedAt: "",
          capturedBy: release,
          inputs: first.result.inputs,
+         connections: [{ name: "duckdb", dialect: "duckdb" }],
          upstreamSchemas: first.result.nativeTypes,
       });
       expect((await text()).text).toBe(first.text);
@@ -627,6 +657,43 @@ describe("a capture over the contract file of a 0.30.x server", () => {
          readings: file.upstreamSchemas,
          missing: [],
          withCredential: [],
+         readNow: [],
+         fileHeldAll: true,
+      });
+   });
+
+   it("reads nothing where the connection leads the name to another table than the file holds", async () => {
+      const [input] = (await fileOf(SOURCE)).inputs;
+      // As another environment captured it, whose catalog has another name.
+      const file = contractOf([
+         {
+            ...input!,
+            connectionName: "lake",
+            handle: "old.main.t",
+            schema: {
+               ...(input!.schema as object),
+               connection: "lake",
+               name: "lake:t",
+               tablePath: "old.main.t",
+            },
+         },
+      ]);
+      const on = recordConnectionType(
+         new Proxy(noReads(), {
+            get: (target, key) =>
+               key === "name" ? "lake" : Reflect.get(target, key),
+         }),
+         "ducklake",
+      );
+      const { model, finish } = await capture(
+         "source: s is lake.table('t') extend { except: secret }",
+         on,
+         file,
+      );
+      expect(model).toBeDefined();
+      expect(await finish(noTypes)).toMatchObject({
+         inputs: file.inputs,
+         missing: [],
          readNow: [],
          fileHeldAll: true,
       });
@@ -715,6 +782,54 @@ describe("a capture of a version published before 0.31.0", () => {
    });
 });
 
+describe("the kind of database of a connection", () => {
+   it("stays as the contract that is captured over lists it, with no input on it", () => {
+      const over: VersionContract = {
+         ...contractOf([]),
+         connections: [{ name: "wh", dialect: "duckdb" }],
+      };
+      const { connections } = contractFrom(
+         { inputs: [], nativeTypes: {} },
+         { publisher: "0.33.0" },
+         {
+            over,
+            dialects: new Map([
+               ["db", "duckdb"],
+               ["wh", "snowflake"],
+            ]),
+         },
+      );
+      expect(connections).toEqual([
+         { name: "db", dialect: "duckdb" },
+         { name: "wh", dialect: "duckdb" },
+      ]);
+   });
+
+   it("is the first that a capture read, where the connection becomes another meanwhile", async () => {
+      let on: Connection = connection;
+      const captured = new Capture(async () => on);
+      const compile = (malloy: string) =>
+         modelOver(captured.source, malloy)
+            .getModel()
+            .catch((error: Error) => error.message);
+      expect(await compile(SOURCE)).not.toBeString();
+      on = withSchemas({ dialectName: "snowflake" });
+      const why =
+         "Its connection became another kind of database while the version's inputs were read.";
+      expect(
+         await compile(`source: q is duckdb.sql("SELECT 1 AS one")`),
+      ).toContain(why);
+      const result = await captured.finish([], typesOf(connection), [], true);
+      expect(result.missing).toMatchObject([
+         { asked: "SELECT 1 AS one", reason: "not_finished", detail: why },
+      ]);
+      const text = contractText(result, { publisher: "0.33.0" });
+      expect(decodeContract(JSON.parse(text)).connections).toEqual([
+         { name: "duckdb", dialect: "duckdb" },
+      ]);
+   });
+});
+
 describe("a capture over a contract that 0.30.0 wrote", () => {
    const file = decodeContract(
       JSON.parse(
@@ -763,6 +878,10 @@ describe("a capture over a contract that 0.30.0 wrote", () => {
       expect({ ...text, inputs: inOrder(text.inputs) }).toEqual({
          ...file,
          inputs: inOrder(file.inputs),
+         connections: [
+            { name: "bq", dialect: "standardsql" },
+            { name: "db", dialect: "duckdb" },
+         ],
          upstreamSchemas: READ,
       });
       expect(text.capturedBy.publisher).toBe("0.30.0");
@@ -867,13 +986,16 @@ describe("a column that only a new path's source reads", () => {
       const at = withTables((s) => {
          s.tablePath = "lake.main.t";
       }).on;
-      const types = (names: string[]): Partial<NativeTypeReader> => ({
+      const types = (
+         names: string[],
+         nativeType = "INTEGER",
+      ): Partial<NativeTypeReader> => ({
          tables: async () => ({
             [upstreamTableKey({
                connectionName: "duckdb",
                table: "lake.main.t",
             })]: {
-               columns: names.map((name) => ({ name, nativeType: "INTEGER" })),
+               columns: names.map((name) => ({ name, nativeType })),
             },
          }),
       });
@@ -882,7 +1004,7 @@ describe("a column that only a new path's source reads", () => {
          "source: b is duckdb.table('main.t') extend { accept: amount }";
       const { inputs: held } = await (
          await capture(first, at)
-      ).finish(types(["id"]));
+      ).finish(types(["id"], "INT4"));
       const over = async (names: string[]) =>
          (await capture(first + second, at, contractOf(held))).finish(
             types(names),
@@ -891,7 +1013,18 @@ describe("a column that only a new path's source reads", () => {
       expect(missing).toEqual([]);
       expect(inputs).toHaveLength(1);
       expect(inputs[0].columns[0]).toEqual(held[0].columns[0]);
-      expect(inputs[0].columns.map((c) => c.name)).toEqual(["id", "amount"]);
+      expect(inputs[0].columns.map((c) => [c.name, c.nativeType])).toEqual([
+         ["id", "INT4"],
+         ["amount", "INTEGER"],
+      ]);
+      // The next version's types are all this release's: another spelling is no change.
+      const next = await (
+         await capture(first + second, at)
+      ).finish(types(["id", "amount"]));
+      expect(next.inputs[0].columns[0].nativeType).toBe("INTEGER");
+      expect(
+         inputTypeChanges(contractOf(next.inputs), contractOf(inputs), "1.0.0"),
+      ).toEqual([]);
    });
 });
 

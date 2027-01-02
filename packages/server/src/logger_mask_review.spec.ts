@@ -8,7 +8,7 @@
  * Every case also requires that the log call does not throw.
  */
 
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, mock } from "bun:test";
 import { Writable } from "stream";
 import winston from "winston";
 import { guardedEntries, maskedForLog, publisherLogFormat } from "./logger";
@@ -141,20 +141,33 @@ describe("depth and cost", () => {
    });
 
    it("returns what it does not change as itself, without copying", () => {
-      const rows = Array.from({ length: 50_000 }, (_, i) => ({
-         id: i,
-         name: `row${i}`,
-         nested: { a: [1, 2, 3] },
-      }));
-      const started = performance.now();
-      expect(maskedForLog(rows)).toBe(rows);
-      expect(performance.now() - started).toBeLessThan(500);
+      // By two sizes, not by a fixed time, which a slow machine passes: with a
+      // copy at each row, eight times the rows take far more than eight times.
+      const fastest = (length: number) => {
+         const rows = Array.from({ length }, (_, i) => ({
+            id: i,
+            name: `row${i}`,
+            nested: { a: [1, 2, 3] },
+         }));
+         let best = Infinity;
+         for (let i = 0; i < 3; i++) {
+            const started = performance.now();
+            expect(maskedForLog(rows)).toBe(rows);
+            best = Math.min(best, performance.now() - started);
+         }
+         return best;
+      };
+      expect(fastest(40_000)).toBeLessThan(20 * fastest(5_000) + 5);
       const meta = { statusCode: 200, params: { a: "b" }, query: { x: "y" } };
       expect(maskedForLog(meta)).toBe(meta);
-      const buf = Buffer.alloc(1 << 20);
-      const t = performance.now();
+      // A walk reads every field, so also this one.
+      const field = mock(() => 1);
+      const buf = Object.defineProperty(Buffer.alloc(8), "field", {
+         enumerable: true,
+         get: field,
+      });
       expect(maskedForLog(buf)).toBe(buf);
-      expect(performance.now() - t).toBeLessThan(50);
+      expect(field).not.toHaveBeenCalled();
    });
 });
 

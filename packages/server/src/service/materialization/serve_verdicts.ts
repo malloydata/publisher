@@ -27,6 +27,7 @@ import { collectEntryPointGates } from "../governance/gate_classification";
 import { structsReachedFrom } from "../model/ir/source_graph";
 import { keepsGatesWhenReadExact } from "./domain/admission";
 import type { TableRead } from "./domain/gate_policy";
+import { heldRefused } from "./domain/never_live";
 import { type Binding, pin, type Snapshot } from "./domain/binding";
 import type { FreshnessManifest } from "./domain/types";
 import type { PlanLifecycle } from "./plan_lifecycle";
@@ -376,6 +377,7 @@ export class ServeVerdicts {
             : [...ids].some((id) => sourceIDNamed(id, sourceName));
       const verdicts = computeServeVerdicts({
          plan: buildPlan,
+         heldRollups: plan.heldRollups,
          reachable: (sourceID, sourceName) =>
             index?.reached === undefined ||
             reads(index.reached, sourceID, sourceName),
@@ -1142,7 +1144,11 @@ function refusedReadThrough(
    const { readsThrough: _bind, ...rest } = v;
    return {
       ...rest,
-      message: refusedMessage(refused.message, base?.sourceName),
+      message: refusedMessage(
+         refused.message,
+         heldRefused(refused),
+         base?.sourceName,
+      ),
       ...(base ? { readsThrough: base } : {}),
    };
 }

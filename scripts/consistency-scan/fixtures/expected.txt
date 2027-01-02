@@ -32,6 +32,7 @@ FAILS org/env/near-miss
   org/env/near-miss/model.malloy:11 materialization-near-miss
   org/env/near-miss/model.malloy:13 annotation-gate-near-miss
   org/env/near-miss/model.malloy:15 test-invalid
+  org/env/near-miss/model.malloy:17 annotation-access-near-miss
 FAILS org/env/notebook
   org/env/notebook/nb.malloynb:19 rollup-unknown-key
   org/env/notebook/nb.malloynb:21 rollup-retired-key

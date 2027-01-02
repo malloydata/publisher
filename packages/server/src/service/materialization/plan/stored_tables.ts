@@ -33,7 +33,7 @@ import {
    modelAnnotationFactsOf,
 } from "../../core/annotations/annotation_facts";
 import type { PackageAnnotationFinding } from "../../core/annotations/annotation_reader";
-import { compileURL } from "../../core/compile_root";
+import { COMPILE_ROOT, compileURL } from "../../core/compile_root";
 import { collectEntryPointGates } from "../../governance/gate_classification";
 import { givensOfGates } from "../../governance/protected_givens";
 import { modelDefOfModel, sourceDefOf } from "../../model/ir/compiled_model";
@@ -83,7 +83,9 @@ import {
    type BuildPlanParts,
    type FinishedBuildPlan,
 } from "./build_plan";
+import { sourceIDsReached } from "../../model/ir/reached_sources";
 import { gateJoinFreshnessWarnings } from "./gate_join_freshness";
+import { refuseThroughFilesWarnings } from "./refuse_through_files";
 import {
    declaredSourceIn,
    indexReaches,
@@ -107,11 +109,9 @@ import { reachingSources, type ReachingSource } from "./string_reads";
 import { storedTableFactsOf } from "./text_addresses";
 import { reachableSourceIDs, SourceMap } from "../text/source_map";
 
-export {
-   type RefusingDeclaration,
-   refusingDeclarations,
-} from "./refusing_declarations";
+export { refusingDeclarations } from "./refusing_declarations";
 export { accessReadsOf, sourcesOverExtracts } from "./access_reads";
+export { basesOfUnplanned } from "./source_bases";
 export { type ReachingSource, stringReadsOf } from "./string_reads";
 
 type FilePlanArgs = Omit<Parameters<typeof modelPlanArgs>[0], "malloyModel">;
@@ -154,7 +154,9 @@ export interface StoredTables {
    entryPoints: EntryPoint[];
    /**
     * By the path of a model file, what all its sources and queries read, as an
-    * entry point's `reads` says it. A file that reads none is not in it.
+    * entry point's `reads` says it, and what those are written over in files that it
+    * does not import: its model over the stored tables is made for all of these. A file
+    * that reads none is not in it.
     */
    reached: Record<string, string[]>;
    readers: TableReader[];
@@ -174,7 +176,10 @@ export interface StoredTables {
    access: AccessReads[];
    /** The givens that a gate of the package reads, by their declared names, sorted. */
    gateGivens: string[];
-   /** What a gate reads through a join that a table holds. */
+   /**
+    * What a gate reads through a join that a table holds, and what a `refuse`
+    * declaration holds through files.
+    */
    warnings: PackageWarning[];
 }
 
@@ -463,6 +468,7 @@ export class StoredTablesPlanner {
          const { names: readBy, ...reads } = readsOf(files, {
             modelDefOf,
             declaredSource,
+            bases: plan.sourceBases,
             known: new Set([
                ...Object.keys(finished.tables),
                ...Object.keys(plan.plan?.refusedSources ?? {}),
@@ -548,12 +554,22 @@ export class StoredTablesPlanner {
                given.holdsExtract || Object.keys(finished.tables).length > 0
                   ? sortedOnce([...modelDefs.values()].flatMap(givensOfGates))
                   : [],
-            warnings: gateJoinFreshnessWarnings(
-               { eligibleEntityIds, refused },
-               plan.plan,
-               plan.materializePlans,
-               [...modelDefs].map(([path, def]) => [path, SourceMap.of(def)]),
-            ),
+            warnings: [
+               ...gateJoinFreshnessWarnings(
+                  { eligibleEntityIds, refused },
+                  plan.plan,
+                  plan.materializePlans,
+                  [...modelDefs].map(([path, def]) => [
+                     path,
+                     SourceMap.of(def),
+                  ]),
+               ),
+               ...refuseThroughFilesWarnings(
+                  plan,
+                  modelDefs,
+                  files[0]?.packagePath ?? COMPILE_ROOT,
+               ),
+            ],
          };
       });
    }
@@ -667,12 +683,14 @@ function readsOf(
    {
       modelDefOf,
       declaredSource,
+      bases,
       known,
    }: {
       modelDefOf(path: string): ModelDef | undefined;
       declaredSource(
          sourceID: string,
       ): { struct: object; modelDef: ModelDef } | undefined;
+      bases: PackagePlan["sourceBases"];
       known: ReadonlySet<string>;
    },
 ): Pick<StoredTables, "entryPoints" | "reached"> & {
@@ -688,8 +706,12 @@ function readsOf(
          modelDef,
       );
    const declared = new Map<string, ReadonlySet<string>>();
-   const readBy = (struct: object, modelDef: ModelDef): string[] => {
-      const reached = reachOf(struct, modelDef);
+   /** `ids`, what those read, and with `steps` what each is written over. */
+   const readFrom = (
+      ids: Iterable<string>,
+      steps: PackagePlan["sourceBases"] = {},
+   ): Set<string> => {
+      const reached = new Set(ids);
       // A file does not hold what the imports of its imports are made from, so
       // each source is read again in the file that declares it. The set grows
       // while it is walked, and the walk takes in what is added.
@@ -701,19 +723,27 @@ function readsOf(
             declared.set(id, next);
          }
          for (const one of next) reached.add(one);
+         if (Object.hasOwn(steps, id)) {
+            for (const { base } of steps[id]!) reached.add(base);
+         }
       }
-      return [...reached].filter((id) => known.has(id)).sort();
+      return reached;
    };
+   const knownOf = (ids: Iterable<string>) =>
+      [...ids].filter((id) => known.has(id)).sort();
    /** By name, what each source and query of the file reads, and what a query runs over. */
    const namesOf = (modelPath: string) => {
       const modelDef = modelDefOf(modelPath)!;
       return new Map(
          Object.entries(modelDef.contents).map(([name, entry]) => {
             const source = sourceRunOver(entry, modelDef);
-            const reads = new Set(readBy(entry, modelDef));
-            if (source)
-               for (const id of readBy(source, modelDef)) reads.add(id);
-            return [name, { source, reads: [...reads].sort() }] as const;
+            const reads = knownOf(
+               readFrom([
+                  ...reachOf(entry, modelDef),
+                  ...(source ? reachOf(source, modelDef) : []),
+               ]),
+            );
+            return [name, { source, reads }] as const;
          }),
       );
    };
@@ -722,11 +752,22 @@ function readsOf(
    const entryPoints = files.flatMap(({ modelPath, exports }) => {
       const modelDef = modelDefOf(modelPath)!;
       const names = namesOf(modelPath);
-      const all = new Set([...names.values()].flatMap(({ reads }) => reads));
+      const { contents } = modelDef;
+      const all = knownOf(
+         readFrom(
+            [
+               ...[...names.values()].flatMap(({ reads }) => reads),
+               ...Object.values(contents).flatMap((entry) => [
+                  ...sourceIDsReached(entry, contents),
+               ]),
+            ],
+            bases,
+         ),
+      );
       for (const [name, { reads }] of names) {
          every.push({ modelPath, name, reads });
       }
-      if (all.size > 0) reached[modelPath] = [...all].sort();
+      if (all.length > 0) reached[modelPath] = all;
       return exports.flatMap((name) => {
          const one = names.get(name);
          if (!one) return [];

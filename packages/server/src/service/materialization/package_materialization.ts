@@ -39,6 +39,7 @@ import {
    type TargetContainerReadings,
 } from "./domain/target_containers";
 import { containersToRead, containerWarnings } from "./plan/container_warnings";
+import { withExtractsUnplanned } from "./plan/extract_plan";
 import type { Connection, MalloyConfig, ModelDef } from "@malloydata/malloy";
 import { components } from "../../api";
 import { callerVisibleText } from "../../package_relative_text";
@@ -117,6 +118,7 @@ import {
 } from "./serve_verdicts";
 import { SourceMap } from "./text/source_map";
 import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
+import { REFUSE_THROUGH_FILES_CODE } from "./plan/refuse_through_files";
 import { servedFreshnessIndex } from "./run/freshness_stamp";
 import { scheduledVersions, scopeOf } from "./run/schedule_eligibility";
 import type { KeptTable } from "./domain/types";
@@ -524,6 +526,8 @@ export class PackageMaterialization {
     * rendered against it. A package that plans nothing answers an empty
     * plan, its indexes listed all the same. While the extracts are still
     * being planned, a BuildPlanRefreshingError (extract_plan_state.ts).
+    * Where they could not be planned, the stored entries alone, marked
+    * `extractsUnplanned`.
     *
     * Code that must skip extracts says so: with `{ mechanism: "stored" }`,
     * the stored entries alone, the plan as the load derived it before its
@@ -535,9 +539,11 @@ export class PackageMaterialization {
    getBuildPlan(only: StoredEntriesOnly): BuildPlan | null;
    getBuildPlan(only?: StoredEntriesOnly): BuildPlan | null {
       if (only?.mechanism === "stored") return this.plan.buildPlan;
-      return this.withIndexUpstreams(
+      const plan = this.withIndexUpstreams(
          this.plan.servedBuildPlan(this.plan.buildPlan ?? EMPTY_SERVED_PLAN),
       );
+      // No plan of its extracts is not a package without extracts.
+      return this.plan.extractPlanFailed ? withExtractsUnplanned(plan) : plan;
    }
 
    /**
@@ -719,13 +725,19 @@ export class PackageMaterialization {
     * Call `listener` after each bind that commits new data, with the content
     * addresses whose bound table, generation or `dataAsOf` it changed: what
     * an `#(index)` dimension's values may have changed with. Returns the
-    * unsubscribe.
+    * unsubscribe; the package's release ({@link dispose}) does it too.
     */
    onBoundDataChanged(
       listener: (changed: ReadonlySet<string>) => void,
    ): () => void {
       this.boundDataListeners.add(listener);
       return () => this.boundDataListeners.delete(listener);
+   }
+
+   /** The package is released: nothing of its bindings runs or is told after it. */
+   dispose(): void {
+      this.binding.dispose();
+      this.boundDataListeners.clear();
    }
 
    /**
@@ -1596,14 +1608,16 @@ export class PackageMaterialization {
     * `gate-field-through-join-no-freshness`: a database table over a gated
     * source, read past its gate, whose gate field reads through a join the
     * table bakes in, with no freshness window falling back to live
-    * (`plan/gate_join_freshness.ts`). Memoized per plan: the status poll
-    * reads it.
+    * (`plan/gate_join_freshness.ts`). Of a version, with what its file says of
+    * `freshness-refuse-through-files` (`plan/refuse_through_files.ts`). Memoized per
+    * plan: the status poll reads it.
     */
    private gateJoinFreshnessWarnings(): ApiPackageWarning[] {
       if (this.version) {
          const refused = this.refusedNow();
          return (this.version.stored?.warnings ?? []).filter(
-            ({ model = "", subject = "" }) =>
+            ({ code, model = "", subject = "" }) =>
+               code === REFUSE_THROUGH_FILES_CODE ||
                !refused.has(mkSourceID(subject, model)),
          );
       }

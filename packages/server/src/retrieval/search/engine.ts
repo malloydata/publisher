@@ -58,11 +58,7 @@ import {
    type PackageIndex,
    type ResolvedRequest,
 } from "../model/types";
-import {
-   fcjStateOf,
-   fcjVectorProgressOf,
-   kickFcjBuild,
-} from "../index/engine_state";
+import { fcjStateOf, fcjVectorProgressOf } from "../index/engine_state";
 import type { AccessIdentity } from "../../service/governance/access_record";
 import type { FcjIndex } from "../index/index_build";
 import type { RetrievalRegistry } from "../registry";
@@ -395,25 +391,14 @@ function row(
 async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
    const { request, registry, pkgIndex, traceMode } = args;
    const pkg = pkgIndex.pkg;
-   // Starts a build when there is none; on a ready index, rebuilds one whose
-   // cool-down is over or that was built without a key the file holds now.
-   // Otherwise a no-op. Before the credential answer, so an LLM key that
-   // arrived starts its rebuild even while the embedding file has no key.
-   kickFcjBuild({
-      registry,
-      environmentStore: args.environmentStore,
-      catalog: args.catalog,
-      environmentName: request.environmentName,
-      packageName: request.packageName,
-      pkg,
-   });
+   // Read by the check that starts builds (engine_state.ts); a search starts none.
+   registry.searched.add(pkg);
    let credential = credentialAnswer(embeddingCredential());
    if (credential?.retrieval === "error") return noCredentialFailure();
-   // Read after the kick, so the search that starts a build or rebuild says so.
    const state = fcjStateOf(registry, pkg);
    // An index built before the key arrived, while the file holds one now. It
-   // answers lexically until the vectors land: `vectors-rebuilding` while
-   // they are built, `vectors-rebuild-failed` while a failed rebuild waits to
+   // answers lexically until the vectors land: `vectors-rebuilding` until the
+   // next check starts that build and it lands, `vectors-rebuild-failed` while a failed rebuild waits to
    // retry.
    if (
       !credential &&
@@ -421,13 +406,14 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
       state.index.provider === null &&
       embeddingCredential()?.state === "live"
    ) {
-      credential = state.rebuilding
-         ? { retrieval: "lexical", reason: "vectors-rebuilding" }
-         : {
-              retrieval: "lexical",
-              reason: "vectors-rebuild-failed",
-              warning: `The search index was built before the embedding key arrived, and building it again with the key failed${state.rebuildError ? `: ${state.rebuildError}` : ""}. This search matched by keyword and stored value only; the build is tried again after a cool-down.`,
-           };
+      credential =
+         state.rebuilding || state.rebuildError === undefined
+            ? { retrieval: "lexical", reason: "vectors-rebuilding" }
+            : {
+                 retrieval: "lexical",
+                 reason: "vectors-rebuild-failed",
+                 warning: `The search index was built before the embedding key arrived, and building it again with the key failed: ${state.rebuildError}. This search matched by keyword and stored value only; the build is tried again after a cool-down.`,
+              };
    }
    const progress =
       credential?.reason === "vectors-rebuilding" &&

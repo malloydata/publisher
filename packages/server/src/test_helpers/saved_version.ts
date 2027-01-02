@@ -7,12 +7,16 @@
  * no package loaded.
  */
 
+import type { ModelDef } from "@malloydata/malloy";
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { PostgresConnection } from "@malloydata/db-postgres";
 import type { SQLSourceRequest } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as path from "path";
-import type { GivenInput } from "../service/compile/saves/given_schemas";
+import type {
+   GivenConnection,
+   GivenInput,
+} from "../service/compile/saves/given_schemas";
 import type { MissingInput } from "../service/compile/saves/model_keys";
 import {
    type VersionFile,
@@ -110,7 +114,7 @@ async function readInput(
       } as unknown as SQLSourceRequest,
       {},
    );
-   if (!structDef) throw new Error(error);
+   if (!structDef) return { ...input, schema: null, refused: error! };
    return { ...input, schema: structuredClone(structDef) };
 }
 
@@ -125,11 +129,19 @@ interface MadeVersion {
    database: Database;
 }
 
-/** The version of `files` in `folder`, its saves in `directory`. */
+/**
+ * The version of `files` in `folder`, its saves in `directory`. `others`: connections
+ * beside `database`, whose texts it answers too.
+ */
 export async function makeVersion(
    { folder, directory }: { folder: string; directory: string },
    files: Readonly<Record<string, string>>,
    database: Database,
+   /** The package's own `materialization` block. */
+   materialization: NonNullable<
+      Parameters<typeof makeWholeSaves>[0]["storedTables"]
+   >["materialization"] = null,
+   others: readonly GivenConnection[] = [],
 ): Promise<MadeVersion> {
    for (const [name, text] of Object.entries(files)) {
       const file = path.join(folder, name);
@@ -142,10 +154,13 @@ export async function makeVersion(
          directory,
          paths: Object.keys(files).sort(),
          inputs: [],
-         connections: [{ name: database.name, dialect: database.dialectName }],
+         connections: [
+            { name: database.name, dialect: database.dialectName },
+            ...others,
+         ],
          queriesLimited: false,
          storedTables: {
-            materialization: null,
+            materialization,
             versionScoped: false,
             extractReaderStored: [],
             version: {
@@ -207,8 +222,6 @@ interface BoundAs {
    manifestUnread?: boolean;
    /** Whether discovery lists only what each file exports. */
    curated?: boolean;
-   /** Whether a model finds those that were asked for before it, as in a package. */
-   findsSiblings?: boolean;
 }
 
 /** The bind of `made` over a manifest that names, for a source, a table of its connection. */
@@ -295,6 +308,38 @@ export interface ServedVersion {
    model(path: string, how?: "compiling"): Promise<Model>;
    /** From now on the connection points to where the table of `source` is not. */
    lose(source: string): void;
+}
+
+const siblingsByVersion = new WeakMap<
+   MadeVersion,
+   Promise<Map<string, ModelDef>>
+>();
+
+/** What each file of `made` compiled to, by its URL: a model finds the others, as in a package. */
+function siblingsOf(
+   made: MadeVersion,
+   connections: Map<string, Database>,
+): Promise<Map<string, ModelDef>> {
+   let found = siblingsByVersion.get(made);
+   if (!found) {
+      found = (async () => {
+         const out = new Map<string, ModelDef>();
+         for (const { path: modelPath } of made.version.files) {
+            const model = await modelFromFile({
+               packageName: "pkg",
+               packagePath: made.folder,
+               modelPath,
+               connections,
+               policy: ModelPolicy.fixed({}),
+            });
+            const def = model.getModelDef();
+            if (def) out.set(compileURL(modelPath).href, def);
+         }
+         return out;
+      })();
+      siblingsByVersion.set(made, found);
+   }
+   return found;
 }
 
 /** `made`, with a table of what each query of `tables` gives bound in place of the source it names. */
@@ -389,7 +434,7 @@ export async function servedVersion(
       } as unknown as Parameters<typeof registerExtractRerooter>[1]);
    }
    const lost = new Set<string>();
-   const served = new Map<string, Model>();
+   const siblings = await siblingsOf(made, config);
    return {
       record,
       bound,
@@ -411,12 +456,9 @@ export async function servedVersion(
                discoveryCuration: as.curated,
                snapshot: () => snapshot,
                materializedTables: { planned, bound: snapshot.entries },
-               siblingModelDefResolver: as.findsSiblings
-                  ? (url) => served.get(url)?.getModelDef()
-                  : undefined,
+               siblingModelDefResolver: (url) => siblings.get(url),
             }),
          });
-         served.set(compileURL(modelPath).href, model);
          model.setServedCopyContext(folder, config, plan.materializePlans);
          model.setStringCapabilityReader(refreshStringCapabilities);
          await model.refreshStringCapabilities();

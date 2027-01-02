@@ -29,21 +29,29 @@
  * reads, a query that this table cannot answer is not refused here: the base model
  * answers one whose own text extends the source.
  *
+ * A source that must not be answered live and can have no table is refused for good, but
+ * for one that refines a stored source: that source's table may answer it, and then
+ * only the table, so a query on it that runs live is refused too.
+ *
  * Pure, and it throws nothing: the caller holds a refusal back until the access
  * rules and the permit have judged.
  */
 
-import type { Pinned, UnplannedReason } from "../domain/binding";
+import { type Pinned, storedHandle, tableAddress } from "../domain/binding";
+import { neverPlanned } from "../domain/never_live";
 import type { RefusedCode } from "../domain/resolver";
 import type {
    ServedCopyProblemReason,
    UnreadTable,
 } from "../domain/source_decline";
+import type { RefusedReason } from "../domain/types";
 
 /** A stored table that a query reaches, at the pin. */
 export interface ReachedTable {
    /** Absent: no source of the model is known to hold it. */
    sourceName?: string;
+   /** Each source that it stores. */
+   sourceIDs?: readonly string[];
    /**
     * `lost`: it is bound, and its connection or destination no longer points to
     * where it was built. `absent`: never built, or left out by the bind.
@@ -57,7 +65,11 @@ export interface ReachedTable {
    /** Why it did not compile, as the form's save states it. */
    reason?: ServedCopyProblemReason;
    /** Why the plan holds no table for it, so that no build makes one. */
-   unplanned?: UnplannedReason;
+   unplanned?: RefusedReason;
+   /** For one with no table of its own, in the state of the table that it refines: why it has none, or null where a plan left it out. */
+   ownRefusal?: RefusedReason | null;
+   /** What it is held for, where it may answer live itself. */
+   heldFor?: readonly string[];
    /** Whether the form reads its table. */
    inForm: boolean;
 }
@@ -76,9 +88,11 @@ export type WholeQueryChoice =
         refused: {
            /** The table's own source, where it is known. */
            sourceName: string | undefined;
+           sourceIDs?: readonly string[];
            code: RefusedCode;
            reason?: ServedCopyProblemReason;
-           unplanned?: UnplannedReason;
+           unplanned?: RefusedReason;
+           heldFor?: readonly string[];
            /**
             * Its table is good, and no form reads it: there is none (`no_form`), or
             * it could not be read, which the next query tries again (`form_unread`).
@@ -93,33 +107,43 @@ export function chooseForQuery(
    hasForm: boolean,
    /** Whether the form is there and could not be read. */
    formUnread = false,
+   /** Whether the query would run on the base model. */
+   live = false,
 ): WholeQueryChoice {
    const unavailable = (table: ReachedTable) => ({ unavailable: table });
    const refused = (table: ReachedTable) => {
-      const { code = "load-table-unbuilt", reason, unplanned } = table;
+      const { code = "load-table-unbuilt", reason, unplanned, heldFor } = table;
       return {
          refused: {
             sourceName: table.sourceName,
+            ...(table.sourceIDs && { sourceIDs: table.sourceIDs }),
             code,
             ...(reason && { reason }),
             ...(unplanned && { unplanned }),
+            ...(heldFor && { heldFor }),
          },
       };
    };
-   const blocked = reached.filter((t) => t.refuses && t.state !== "good");
-   const uncompiled = blocked.find(({ state }) => state === "uncompiled");
+   // One that refines a stored source before that source: the caller is told of the one
+   // it queried, never of another with the stored source's definition.
+   const inOrder = [
+      ...reached.filter(({ ownRefusal }) => ownRefusal !== undefined),
+      ...reached.filter(({ ownRefusal }) => ownRefusal === undefined),
+   ];
+   const blocked = inOrder.filter((t) => t.refuses && t.state !== "good");
+   const final =
+      blocked.find(({ state }) => state === "uncompiled") ??
+      blocked.find(({ unplanned }) => unplanned && neverPlanned(unplanned));
    const lost = blocked.find(({ state }) => state === "lost");
-   if (lost && !uncompiled) return unavailable(lost);
+   if (lost && !final) return unavailable(lost);
    // A final refusal before one to retry.
    const first =
-      uncompiled ??
-      blocked.find(({ state }) => state !== "unread") ??
-      blocked[0];
+      final ?? blocked.find(({ state }) => state !== "unread") ?? blocked[0];
    if (first) {
       return first.state === "unread" ? unavailable(first) : refused(first);
    }
    // Its table is good, and nothing reads it: a rebuild does not repair that.
-   const unread = reached.find(
+   const unread = inOrder.find(
       ({ refuses, inForm }) => refuses && !(hasForm && inForm),
    );
    if (unread) {
@@ -130,6 +154,20 @@ export function chooseForQuery(
       return {
          refused: { ...why, unread: formUnread ? "form_unread" : "no_form" },
       };
+   }
+   // The table that it refines is good, and does not answer this query.
+   const own =
+      live && reached.find(({ ownRefusal }) => ownRefusal !== undefined);
+   if (own) {
+      return refused({
+         sourceName: own.sourceName,
+         sourceIDs: own.sourceIDs,
+         state: "absent",
+         refuses: true,
+         unplanned: own.ownRefusal ?? undefined,
+         heldFor: own.heldFor,
+         inForm: false,
+      });
    }
    const because = reached.filter((t) => t.inForm && t.state !== "good");
    const [cause] = because;
@@ -144,8 +182,15 @@ export function chooseForQuery(
 export function storedTablesReached(
    pinned: Pinned,
    reached: ReadonlySet<string>,
-   /** The addresses that the form was made without, with why they did not compile. */
-   leftOut: ReadonlyMap<string, ServedCopyProblemReason>,
+   {
+      leftOut,
+      notFound,
+   }: {
+      /** The addresses that the form was made without, with why they did not compile. */
+      leftOut: ReadonlyMap<string, ServedCopyProblemReason>;
+      /** Those that no source of the file was found to read. */
+      notFound: ReadonlySet<string>;
+   },
 ): ReachedTable[] {
    const { snapshot, store } = pinned;
    const out: ReachedTable[] = [];
@@ -157,11 +202,14 @@ export function storedTablesReached(
       ];
       if (!ids.some((id) => reached.has(id))) continue;
       const resolved = store.resolve(h.address);
-      const bound = h.bindings.length > 0 || h.entries.length > 0;
+      const at = tableAddress(snapshot, h.address);
+      const { bindings, entries } = snapshot.handles.get(storedHandle(at)) ?? h;
+      const bound = bindings.length > 0 || entries.length > 0;
       const refusal = store.refusalAt(h.address);
-      const reason = bound ? leftOut.get(h.address) : undefined;
+      const reason = bound ? leftOut.get(at) : undefined;
       out.push({
          sourceName: h.refusing?.sourceName ?? h.bindings[0]?.sourceName,
+         sourceIDs: ids,
          state: !bound
             ? store.unread(h.address)
                ? "unread"
@@ -180,7 +228,9 @@ export function storedTablesReached(
                  code: refusal.code,
                  ...(refusal.unplanned && { unplanned: refusal.unplanned }),
               }),
-         inForm: h.bindings.length > 0 && !leftOut.has(h.address),
+         ...(at !== h.address && { ownRefusal: h.refusing?.unplanned ?? null }),
+         ...(h.refusing?.heldFor && { heldFor: h.refusing.heldFor }),
+         inForm: bindings.length > 0 && !leftOut.has(at) && !notFound.has(at),
       });
    }
    return out;

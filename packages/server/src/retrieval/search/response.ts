@@ -13,7 +13,17 @@ import {
    type SourceContextGiven,
    type SourceContextJoin,
 } from "../model/types";
-import { sourceContextKey } from "../model/package_entities";
+import {
+   docsLeft,
+   entityDocs,
+   joinDoc,
+   sourceContextKey,
+} from "../model/package_entities";
+import {
+   hiddenJoinOn,
+   joinsReach,
+   type JoinTree,
+} from "../../service/model/hidden_joins";
 import type { StoredSourceSummary } from "../index/source_summaries";
 import { SkillSetsUnavailableError } from "../../errors";
 import {
@@ -177,6 +187,85 @@ export interface SourceCard {
 }
 
 /**
+ * Which compiled identities a caller does not see: a source no card of the
+ * package is for (not exported, or deny-all), or one this request drops. Also
+ * `withheld`, those it drops of the ones the package lists.
+ */
+function hiddenTargetsOf(
+   sourceContext: ReadonlyMap<string, SourceContextEntry>,
+   droppedSources: ReadonlySet<string>,
+): { hidden: (id: string) => boolean; withheld: (id: string) => boolean } {
+   const shown = new Map<string, boolean>();
+   for (const [key, { id }] of sourceContext) {
+      if (id === undefined) continue;
+      shown.set(id, !droppedSources.has(key) && shown.get(id) !== false);
+   }
+   return {
+      hidden: (id) => shown.get(id) !== true,
+      withheld: (id) => shown.get(id) === false,
+   };
+}
+
+/**
+ * The join as this caller may see it. The cached context names every listed
+ * target and holds its doc for a join that has none of its own.
+ */
+function shownJoin(
+   join: SourceContextJoin,
+   joins: JoinTree | undefined,
+   hidden: (id: string) => boolean,
+): SourceContextJoin {
+   const at = hiddenJoinOn(joins, join.name, hidden);
+   if (!at) return join;
+   const { doc } = entityDocs([...at.join.notes]);
+   return {
+      name: join.name,
+      relationship: join.relationship,
+      ...(doc ? { doc: joinDoc(doc) } : {}),
+   };
+}
+
+/** The row as this caller may see it: of a field reached through a hidden target, its name and type. */
+function shownRow(
+   row: ResultEntity,
+   joins: JoinTree | undefined,
+   hidden: (id: string) => boolean,
+): ResultEntity {
+   const shown = { ...row };
+   const docs = docsLeft(row, joins, hidden);
+   if (docs) {
+      shown.doc = docs.doc;
+      shown.docInheritedFrom = docs.docInheritedFrom;
+      delete shown.docSource;
+      delete shown.classificationInputs;
+   }
+   const path = row.kind === "join" ? row.name : row.joinPath;
+   if (path !== undefined && hiddenJoinOn(joins, path, hidden)) {
+      delete shown.code;
+      delete shown.classifications;
+      delete shown.classificationInferred;
+      delete shown.classificationInputs;
+      return shown;
+   }
+   const inputs = shown.classificationInputs?.filter(
+      ({ field }) => !hiddenJoinOn(joins, field, hidden),
+   );
+   if (inputs?.length) shown.classificationInputs = inputs;
+   else delete shown.classificationInputs;
+   return shown;
+}
+
+/** A description, ended as a sentence when `note` follows it. */
+export function describedWith(
+   doc: string | undefined,
+   note: string | undefined,
+): string {
+   const own = doc?.trim();
+   if (!note || !own) return note ?? doc ?? "";
+   return `${/[.!?:…]["')\]]*$/.test(own) ? own : `${own}.`} ${note}`;
+}
+
+/**
  * Group a ranked entity list into the source-centric response shape.
  *
  * Sources and entities keep their first-appearance (rank) order rather than
@@ -192,12 +281,13 @@ export function toSourceResults(
    searchTexts: Map<number, string> = new Map(),
    /** Serialize each entity's Malloy expression; off unless asked for. */
    includeCode = false,
-   /** Deny-all sources collectEntities already dropped; refuse to mint a bare card for one. */
+   /** Sources hidden from this caller, deny-all ones included: no card is minted for one, and no join names one. */
    droppedSources: Set<string> = new Set(),
    /** Stored LLM source summaries, when the package has any. */
    summaries?: SummaryView,
 ): SourceCard[] {
    const bySource = new Map<string, SourceCard>();
+   const { hidden, withheld } = hiddenTargetsOf(sourceContext, droppedSources);
 
    const cardFor = (
       name: string | undefined,
@@ -215,7 +305,10 @@ export function toSourceResults(
       let entry = bySource.get(key);
       if (!entry) {
          const ctx = sourceContext.get(key);
-         const stored = summaries?.stored.get(key);
+         // A stored summary is written from the docs of what the source joins.
+         const stored = joinsReach(ctx?.joinTree, withheld)
+            ? undefined
+            : summaries?.stored.get(key);
          const oneLine = stored?.oneLineSummary ?? ctx?.oneLineSummary;
          entry = {
             source_info: {
@@ -237,7 +330,9 @@ export function toSourceResults(
                ...(ctx?.accessFilter ? { accessFilter: ctx.accessFilter } : {}),
                ...(ctx?.authorize ? { authorize: ctx.authorize } : {}),
                ...(ctx?.filters ? { filter_params: ctx.filters } : {}),
-               joins: ctx?.joins ?? [],
+               joins: (ctx?.joins ?? []).map((join) =>
+                  shownJoin(join, ctx?.joinTree, hidden),
+               ),
             },
          };
          bySource.set(key, entry);
@@ -245,9 +340,12 @@ export function toSourceResults(
       return entry;
    };
 
-   for (const r of results) {
-      const entry = cardFor(r.source, r.modelPath);
+   for (const row of results) {
+      const entry = cardFor(row.source, row.modelPath);
       if (!entry) continue;
+      const key = sourceContextKey(row.modelPath, row.source ?? "");
+      const r = shownRow(row, sourceContext.get(key)?.joinTree, hidden);
+      const description = describedWith(r.doc, r.docNote);
       if (r.kind === "source") {
          // The source itself matched: the source targets it answers name it,
          // and its full (untruncated) doc supersedes the truncated context
@@ -265,7 +363,7 @@ export function toSourceResults(
          name: r.name,
          entity_type: r.kind,
          entity_id: entityId(r.kind, r.source, r.name),
-         ...(r.doc ? { description: r.doc } : {}),
+         ...(description ? { description } : {}),
          ...(r.doc && r.docSource ? { description_source: r.docSource } : {}),
          ...(r.doc && r.docInheritedFrom
             ? { description_inherited_from: r.docInheritedFrom }

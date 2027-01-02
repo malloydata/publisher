@@ -58,7 +58,8 @@ import {
    readsTable,
    resultOfBuildName,
 } from "../domain/table_name";
-import { heldRefused, neverLiveOf } from "../domain/never_live";
+import { heldRefused, neverLiveOf, UNDER_REFUSE } from "../domain/never_live";
+import { settledRefusals } from "./settled_refusals";
 import {
    incrementalPolicyRejections,
    incrementalUnbuildableReason,
@@ -153,6 +154,8 @@ import {
    viewRefusal,
 } from "./persisted_view";
 import { refusedDeclarationsOf } from "./refused_freshness";
+import { storedDeclarations, unplannedOf } from "./refusing_declarations";
+import { basesReaching, declaredBases } from "./source_bases";
 import {
    declaredPersistQueries,
    persistQueryInvalidFindings,
@@ -290,7 +293,9 @@ import {
    type PersistedQueryName,
    type PersistedViewName,
    type RefusalNotices,
+   type HeldRollup,
    type RefusedRollup,
+   type SourceBase,
    type TablePlanData,
 } from "../domain/package_plan";
 import {
@@ -562,6 +567,13 @@ export interface BuildPlanParts {
    servedThroughFreshness: Record<string, ServedThroughFreshness>;
    /** See {@link CompiledBuildPlan.refusedDeclarations}: every model's. */
    refusedDeclarations: Record<string, RefusedDeclaration>;
+   /** See {@link CompiledBuildPlan.sourceBases}: every model's, whatever they reach. */
+   sourceBases: Record<string, readonly SourceBase[]>;
+   /** See {@link CompiledBuildPlan.storedDeclarations}. */
+   storedDeclarations: Record<
+      string,
+      NonNullable<CompiledBuildPlan["storedDeclarations"]>[string]
+   >;
    /** See {@link CompiledBuildPlan.addressReads}: every model's. */
    addressReads: Record<string, AddressReads>;
 }
@@ -578,6 +590,8 @@ export function emptyBuildPlanParts(): BuildPlanParts {
       accessReads: [],
       servedThroughFreshness: {},
       refusedDeclarations: {},
+      sourceBases: {},
+      storedDeclarations: {},
       addressReads: {},
    };
 }
@@ -608,6 +622,8 @@ export function mergeBuildPlanParts(
    ].sort();
    Object.assign(into.servedThroughFreshness, from.servedThroughFreshness);
    Object.assign(into.refusedDeclarations, from.refusedDeclarations);
+   Object.assign(into.sourceBases, from.sourceBases);
+   Object.assign(into.storedDeclarations, from.storedDeclarations);
    for (const [sourceID, reads] of Object.entries(from.addressReads)) {
       into.addressReads[sourceID] ??= reads;
    }
@@ -1610,6 +1626,23 @@ export async function collectModelBuildPlan(
    if (isTold) {
       collectPersistLines(parts, args);
       addRefusedDeclarations(parts, authorDef, args.modelPath);
+      const href = authorModelHref(args);
+      const isOwnFile = (url: string | undefined) =>
+         sameFile(url, href, args.folder);
+      Object.assign(
+         parts.sourceBases,
+         declaredBases(authorDef, {
+            folder: args.folder ?? args.packagePath,
+            isOwnFile,
+         }),
+      );
+      const declared = storedDeclarations(args.modelPath, authorDef).filter(
+         ({ one }) =>
+            !("sourceID" in one) || isOwnFile(parseSourceID(one.sourceID)?.url),
+      );
+      if (declared.length > 0) {
+         parts.storedDeclarations[args.modelPath] = { url: href, declared };
+      }
    }
    collectAddressReads(
       parts.addressReads,
@@ -2179,17 +2212,15 @@ function withRefusedFreshness(
       // None declared, by it or by the package: it answers live.
       if (!freshness) continue;
       const { neverLive: _was, ...rest } = refused;
-      const entry = { ...rest, freshness, ...neverLiveOf(freshness) };
-      refusedSources![id] = heldRefused(entry)
-         ? { ...entry, message: heldMessage(entry.message) }
-         : entry;
+      refusedSources![id] = { ...rest, freshness, ...neverLiveOf(freshness) };
    }
    return unknown;
 }
 
 /**
- * `neverLive` of each refused rollup that writes no fallback of its own: its
- * stored base's, as a planned rollup's is ({@link followStoredBases}), whether
+ * Returns the refused rollups that hold the queries they would have answered
+ * ({@link PackagePlan.heldRollups}), and sets the `neverLive` of each that writes no
+ * fallback of its own: its stored base's, as a planned rollup's is ({@link followStoredBases}), whether
  * that base is planned or itself refused, and not known (`unknown`) when the
  * plan holds neither. Only `neverLive`: the record's `freshness` decides
  * whether its queries are refused ({@link heldRefused}), so it is left as it
@@ -2206,43 +2237,56 @@ function refusedRollupsFollowBases(
       omitted: (sourceID: string) => boolean;
       packageFallback: string | null | undefined;
    },
-): void {
+): Record<string, HeldRollup> {
+   const held: Record<string, HeldRollup> = {};
+   const ownerOf = (baseID: string) =>
+      ctx.servedThrough[baseID]?.owner ?? baseID;
+   /** Whether the base's rows are stored, or were to be. */
+   const isStored = (baseID: string): boolean => {
+      const owner = ownerOf(baseID);
+      return (
+         owner !== baseID ||
+         ctx.sources[owner] !== undefined ||
+         refusedSources[owner] !== undefined ||
+         ctx.tables[owner] !== undefined ||
+         ctx.omitted(owner)
+      );
+   };
    /** The base's, or undefined when it is not known. */
    const baseNeverLive = (baseID: string): boolean | undefined => {
-      const owner = ctx.servedThrough[baseID]?.owner ?? baseID;
+      const owner = ownerOf(baseID);
       const base = ctx.sources[owner] ?? refusedSources[owner];
       if (base) {
          return unknown.has(owner) ? undefined : base.neverLive === true;
       }
-      // Stored, and left out of the plan without a refusal.
-      if (owner !== baseID || ctx.tables[owner] || ctx.omitted(owner)) {
-         return undefined;
-      }
-      return ctx.packageFallback === "refuse";
+      return isStored(baseID) ? undefined : ctx.packageFallback === "refuse";
    };
    for (const [id, refused] of Object.entries(refusedSources)) {
       if (unknown.has(id)) continue;
       const rollup = ctx.tables[id] ? ctx.tables[id].rollup : ctx.declared[id];
       if (rollup?.baseSourceID === undefined) continue;
+      const { baseSourceID } = rollup;
+      const fallback = rollup.freshness?.fallback ?? ctx.packageFallback;
+      const { measure } = ctx.declared[id] ?? {};
+      if (
+         fallback === "refuse" &&
+         !isStored(baseSourceID) &&
+         UNDER_REFUSE[refused.reason] !== "answered"
+      ) {
+         held[id] =
+            ctx.tables[id] || measure === undefined
+               ? {}
+               : { measure: { baseSourceID, name: measure } };
+      }
       if (rollup.freshness?.fallback !== undefined) continue;
       const neverLive =
-         heldRefused(refused) || baseNeverLive(rollup.baseSourceID);
+         heldRefused({ ...refused, origin: "rollup" }) ||
+         baseNeverLive(baseSourceID);
       if (neverLive === undefined) unknown.add(id);
       const { neverLive: _was, ...rest } = refused;
       refusedSources[id] = { ...rest, ...(neverLive ? { neverLive } : {}) };
    }
-}
-
-/**
- * A held refusal's message: its finding said what answers it live, which a
- * held refusal never is, so that clause says it is refused instead.
- */
-export function heldMessage(message: string): string {
-   return message.replace(
-      /, so (?:the (?:source|view) is served|the query is answered|it is (?:served|answered)|its measures are answered) live:/,
-      ", so queries on it are refused until a plan addresses it (its " +
-         "freshness.fallback is refuse):",
-   );
+   return held;
 }
 
 /** A plan entry's `freshnessMaxSeconds`, present only when declared. */
@@ -3909,7 +3953,7 @@ export function derivePackagePlan(
       materializationConfig,
       compiled.refusedDeclarations ?? {},
    );
-   refusedRollupsFollowBases(
+   const heldRollups = refusedRollupsFollowBases(
       projected.plan?.refusedSources ?? {},
       neverLiveUnknown,
       {
@@ -3922,13 +3966,18 @@ export function derivePackagePlan(
       },
    );
    const annotationFindings = projected.annotationFindings;
-   const refusedPlan = withRefusalOrigins(
-      projected.plan,
-      compiled.tables,
-      refusalNotices,
+   const refusedPlan = settledRefusals(
+      withRefusalOrigins(projected.plan, compiled.tables, refusalNotices),
+      heldRollups,
    );
    const asOfBuild = asOfBuildOf(refusedPlan, compiled.tables);
    const plan = withAsOfBuild(refusedPlan, asOfBuild);
+   const unplanned = unplannedOf(
+      compiled.storedDeclarations,
+      plan,
+      { ...compiled, tables: plannedTables },
+      materializationConfig?.freshness?.fallback,
+   );
    return {
       plan,
       tables: tablePlanDataOf(compiled.tables),
@@ -3958,6 +4007,24 @@ export function derivePackagePlan(
          ? { misreading: compiled.misreading }
          : {}),
       refusedRollups: refusedRollupsOf(plan, compiled.tables),
+      heldRollups,
+      ...unplanned,
+      sourceBases: basesReaching(
+         compiled.sourceBases,
+         new Set([
+            ...Object.keys(plannedTables),
+            ...Object.keys(plan?.refusedSources ?? {}),
+            ...(unplanned.unplanned?.refusing ?? []).flatMap((one) =>
+               "sourceID" in one ? one.sourceID : [],
+            ),
+            ...Object.keys(heldRollups).flatMap((id) => {
+               const rollup =
+                  plannedTables[id]?.rollup ??
+                  compiled.refusedDeclarations?.[id];
+               return rollup?.baseSourceID ?? [];
+            }),
+         ]),
+      ),
       databaseSourceEligibility: collectDatabaseSourceEligibility(
          compiled,
          verdicts,

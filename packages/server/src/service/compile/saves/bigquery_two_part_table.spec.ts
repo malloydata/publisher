@@ -7,8 +7,8 @@
  * `tablePath`, so the contract holds it at `p.d.users`, while every later compile asks
  * for `d.users`. A job that reads the contract alone (a load from the contract, the plan
  * of a run, the models a bind writes over stored tables: all read through
- * `readsOfContract`) is answered that table, under the project that the connection's
- * configuration names and under no other.
+ * `readsOfContract`) is answered that table, whatever project the connection's
+ * configuration names, or none.
  *
  * No BigQuery is asked: the connection here names tables as Malloy's does and holds none.
  */
@@ -146,6 +146,18 @@ afterAll(async () => {
    fs.rmSync(root, { recursive: true, force: true });
 });
 
+/** The contract, with each name of two parts held under project `q` too. */
+const underTwoProjects = (): VersionContract => ({
+   ...contract,
+   inputs: contract.inputs.flatMap((input) => {
+      const handle = input.handle.replace(/^p(?=\.[de]\.users$)/, "q");
+      const schema = { ...(input.schema as object), tablePath: handle };
+      return handle === input.handle
+         ? [input]
+         : [input, { ...input, handle, schema }];
+   }),
+});
+
 const job = (directory: string): Omit<SavesJob, "inputs" | "connections"> => ({
    folder,
    directory,
@@ -154,9 +166,13 @@ const job = (directory: string): Omit<SavesJob, "inputs" | "connections"> => ({
 });
 
 /** The version made from the contract alone, on a connection that is as `usable` says. */
-async function madeFrom(directory: string, usable: UsableConnection) {
+async function madeFrom(
+   directory: string,
+   usable: UsableConnection,
+   over = contract,
+) {
    const { read, inputs, connections } = readsOfContract(
-      contract,
+      over,
       new Map([["bq", usable]]),
       async () => {
          throw new Error("the contract says it");
@@ -213,30 +229,162 @@ describe("a BigQuery table written as a dataset and a table", () => {
       });
    });
 
-   it("is not read from a contract that holds it under another project", async () => {
-      const failed = madeFrom("another", {
-         type: "bigquery",
-         bigQueryProject: "q",
+   it("is recorded with the place where it is read, under the name that asks for it alone", async () => {
+      const directory = path.join(root, "recorded");
+      const usable = { type: "bigquery", bigQueryProject: "p" };
+      const { saves, written } = await madeFrom("recorded", usable);
+      const at = (asked: string, held = asked) => ({
+         connection: "bq",
+         asked,
+         held,
       });
-      await expect(failed).rejects.toBeInstanceOf(ContractLacksInputError);
-      // The connection names a project, so the plain sentence stands.
-      await expect(failed).rejects.toThrow(
-         "The version's contract does not hold every input it reads.",
+      const ofFiles = [
+         at("`p.d.items`"),
+         at("d.users", "p.d.users"),
+         at("e.users", "p.e.users"),
+         at("p.d.orders"),
+      ];
+      const files = new VersionFiles(directory);
+      const recorded = async (key = written!.key) => {
+         const read = await files.get(key);
+         if (!read.found) throw new Error(read.reason);
+         return read.version;
+      };
+      const { readAt, dialects } = await recorded();
+      expect(readAt).toEqual(ofFiles);
+      expect(dialects).toEqual([{ name: "bq", dialect: "standardsql" }]);
+
+      // A contract that holds what the files read, and no more, adds nothing to the key.
+      const key = { ...saves, contentHash: "content" };
+      expect(await writeVersionFile(files, { ...key, contract })).toEqual(
+         written!,
       );
-      await expect(failed).rejects.toMatchObject({
-         missing: [
-            expect.objectContaining({ kind: "table", name: "d.users" }),
-            expect.objectContaining({ kind: "table", name: "e.users" }),
-         ],
+
+      const [one] = contract.inputs.filter(
+         ({ handle }) => handle === "p.d.users",
+      );
+      const input = (handle: string, name: string, alsoAskedAs?: string[]) => ({
+         ...one!,
+         handle,
+         schema: { ...(one!.schema as object), tablePath: handle, name },
+         ...(alsoAskedAs && { alsoAskedAs }),
       });
+      // Two contracts that differ only in where a table is that no file reads.
+      const elsewhere = ["p", "q"].map((project) => ({
+         ...contract,
+         inputs: [
+            ...contract.inputs,
+            input(`${project}.x.origin`, "bq:x.origin"),
+         ],
+      }));
+      const keys: string[] = [];
+      for (const contract of elsewhere) {
+         keys.push((await writeVersionFile(files, { ...key, contract }))!.key);
+      }
+      for (const [i, project] of ["p", "q"].entries()) {
+         expect((await recorded(keys[i])).readAt).toEqual([
+            ...ofFiles,
+            at("x.origin", `${project}.x.origin`),
+         ]);
+      }
+
+      // Of a contract that holds more: what no file reads, by its own name or by
+      // others, and another place of a name that a file reads, which was not taken.
+      const again = await writeVersionFile(files, {
+         ...saves,
+         contentHash: "content",
+         contract: {
+            ...contract,
+            inputs: [
+               ...contract.inputs,
+               input("p.x.a", "bq:p.x.a"),
+               input("p.x.b", "bq:x.b", ["p.x.b.c"]),
+               input("old.d.users", "bq:d.users"),
+               input("p.x.y__x0123456789abcdef", "bq:x.y"),
+            ],
+         },
+      });
+      // Another contract, so a file of its own: the first one says what it said.
+      expect(again!.key).not.toBe(written!.key);
+      expect((await recorded()).readAt).toEqual(ofFiles);
+      expect((await recorded(again!.key)).readAt).toEqual([
+         ...ofFiles,
+         at("p.x.a"),
+         at("p.x.b.c", "p.x.b"),
+         at("x.b", "p.x.b"),
+      ]);
    });
 
-   it("is not read from the contract where only the credential says the project", async () => {
-      const failed = madeFrom("unsaid", { type: "bigquery" });
+   it("is recorded apart where a connection is given another dialect than its refused input has", async () => {
+      const usable = { type: "bigquery", bigQueryProject: "p" };
+      const { saves } = await madeFrom("refused", usable);
+      const files = new VersionFiles(path.join(root, "refused"));
+      const keys: string[] = [];
+      const dialects = ["mysql", "postgres"];
+      for (const dialect of dialects) {
+         const written = await writeVersionFile(files, {
+            ...saves,
+            contentHash: "content",
+            inputs: [
+               ...saves.inputs,
+               {
+                  kind: "table",
+                  connection: "wh",
+                  name: "gone",
+                  dialect: "duckdb",
+                  schema: null,
+                  refused: "It is gone.",
+               },
+            ],
+            connections: [...saves.connections, { name: "wh", dialect }],
+         });
+         keys.push(written!.key);
+      }
+      expect(new Set(keys).size).toBe(dialects.length);
+      for (const [i, dialect] of dialects.entries()) {
+         expect(await files.get(keys[i]!)).toMatchObject({
+            found: true,
+            version: {
+               dialects: [
+                  { name: "bq", dialect: "standardsql" },
+                  { name: "wh", dialect },
+               ],
+            },
+         });
+      }
+   });
+
+   it.each([
+      ["another project", "q"],
+      ["no project", undefined],
+   ])(
+      "is read where the contract holds it, on a connection that names %s",
+      async (what, bigQueryProject) => {
+         const made = await madeFrom(what, {
+            type: "bigquery",
+            bigQueryProject,
+         });
+         expect(made.saves.made.map(({ key }) => key)).toEqual(
+            (
+               await madeFrom("same", {
+                  type: "bigquery",
+                  bigQueryProject: "p",
+               })
+            ).saves.made.map(({ key }) => key),
+         );
+      },
+   );
+
+   it("is not read from a contract that has it under two projects, on a connection that names none", async () => {
+      const failed = madeFrom(
+         "unsaid",
+         { type: "bigquery" },
+         underTwoProjects(),
+      );
       await expect(failed).rejects.toBeInstanceOf(ContractLacksInputError);
       // It says which tables, why, and the two ways out.
       await expect(failed).rejects.toThrow(
-         'The version\'s contract holds "d.users" on connection "bq", "e.users" on connection "bq" under a BigQuery project, and the connection\'s configuration names none (no defaultProjectId, no service account key, no billingProjectId), so the table cannot be found there. Set defaultProjectId on the connection, or write the table as project.dataset.table.',
+         'The version\'s contract does not hold "d.users" on connection "bq", "e.users" on connection "bq" under one BigQuery project alone, and the connection\'s configuration names none (no defaultProjectId, no service account key, no billingProjectId). Set defaultProjectId on the connection, or write the table as project.dataset.table.',
       );
    });
 });
@@ -278,151 +426,15 @@ describe("where the contract holds a table that a compile asks for", () => {
       }
    });
 
-   it("is nowhere, under a project that the connection does not name", () => {
-      expect(schemas.heldTable(on("q"), "d.users")).toBeUndefined();
-      expect(schemas.heldTable(on(), "d.users")).toBeUndefined();
+   it("is where it was read, where the connection names no project", () => {
+      expect(schemas.heldTable(on(), "d.users")).toEqual({
+         handle: "p.d.users",
+      });
+   });
+
+   it("is nowhere for another name", () => {
       // A table of that name in the project is no answer for another dataset's.
       expect(schemas.heldTable(on("p"), "x.users")).toBeUndefined();
-   });
-
-   describe("under a project that the connection no longer names", () => {
-      const table = (handle: string, ...asked: string[]) => ({
-         connectionName: "bq",
-         kind: "table",
-         handle,
-         schema: {
-            type: "table",
-            name: `bq:${asked[0] ?? handle}`,
-            tablePath: handle,
-            connection: "bq",
-            dialect: "standardsql",
-            fields: [],
-         },
-         ...(asked.length > 1 && { alsoAskedAs: asked.slice(1) }),
-      });
-      const holding = (
-         inputs: object[],
-         { isOwn = true, publisher = "0.32.7" } = {},
-      ) =>
-         new ContractSchemas(
-            {
-               ...contract,
-               capturedBy: { ...contract.capturedBy, publisher },
-               inputs,
-            } as unknown as VersionContract,
-            { isOwn },
-         );
-      const P = table("p.d.users", "d.users");
-
-      it("is where this server read it", () => {
-         const own = holding([P, table("q.d.users")]);
-         // In full it is another name, and says nothing of `d.users`.
-         expect(own.heldTable(on("q"), "d.users")).toEqual({
-            handle: "p.d.users",
-            isMoved: true,
-         });
-         expect(own.heldTable(on("q"), "q.d.users")).toEqual({
-            handle: "q.d.users",
-         });
-         expect(
-            own.answerTable("bq", "standardsql", "d.users", "p.d.users"),
-         ).toMatchObject({
-            schema: { name: "bq:d.users", tablePath: "p.d.users" },
-         });
-         const both = holding([table("p.d.users", "p.d.users", "d.users")]);
-         expect(both.heldTable(on("q"), "d.users")).toEqual({
-            handle: "p.d.users",
-            isMoved: true,
-         });
-      });
-
-      it("is not, where another table is held under the project named now", () => {
-         const own = holding([P, table("q.d.more", "d.more")]);
-         expect(own.heldTable(on("q"), "d.users")).toBeUndefined();
-         expect(own.heldTable(on("p"), "d.more")).toBeUndefined();
-         expect(own.heldTable(on("r"), "d.users")).toEqual({
-            handle: "p.d.users",
-            isMoved: true,
-         });
-      });
-
-      it("is the credential's, where no project was in the settings then", () => {
-         const unsaid = "`{{projectId}}`.d.users";
-         const own = holding([table(unsaid, "d.users")]);
-         expect(own.heldTable(on("q"), "d.users")).toEqual({
-            handle: unsaid,
-            isMoved: true,
-         });
-      });
-
-      it("is where the settings say first", () => {
-         const own = holding([P, table("q.d.users", "d.users")]);
-         expect(own.heldTable(on("q"), "d.users")).toEqual({
-            handle: "q.d.users",
-         });
-         expect(own.heldTable(on("p"), "d.users")).toEqual({
-            handle: "p.d.users",
-         });
-      });
-
-      const r = table("r.d.users", "d.users");
-      it.each([
-         ["a host's contract", [P], { isOwn: false }, on("q")],
-         ["two other projects", [P, r], {}, on("q")],
-         ["no project in the settings", [P], {}, on()],
-         [
-            "a contract from before 0.31.0",
-            [P],
-            { publisher: "0.30.1" },
-            on("q"),
-         ],
-         [
-            "another connection type",
-            [P],
-            {},
-            { ...on(), connectionType: "postgres" },
-         ],
-         [
-            "a table that is no project's",
-            [table("elsewhere", "d.users")],
-            {},
-            on("q"),
-         ],
-      ])("is nowhere for %s", (_, inputs, from, connection) => {
-         const schemas = holding(inputs, from);
-         expect(schemas.heldTable(connection, "d.users")).toBeUndefined();
-      });
-   });
-
-   it("is not under a project on a connection that is no BigQuery", () => {
-      const held = new ContractSchemas({
-         ...contract,
-         inputs: [
-            {
-               connectionName: "pg",
-               kind: "table",
-               handle: "p.d.users",
-               schema: {
-                  type: "table",
-                  name: "pg:d.users",
-                  tablePath: "p.d.users",
-                  connection: "pg",
-                  dialect: "postgres",
-                  fields: [],
-               },
-            },
-         ],
-      } as unknown as VersionContract);
-      expect(
-         held.heldTable(
-            {
-               name: "pg",
-               connectionType: "postgres",
-               extractAddresses: new Map(),
-            },
-            "d.users",
-         ),
-      ).toBeUndefined();
    });
 });
 
@@ -552,7 +564,7 @@ describe("a version that a start makes from such a contract, with the warehouse 
    const versionOn = async (
       settings: object,
       directory: string,
-      of: { hostsHash?: string } = {},
+      over = contract,
    ) => {
       const configured = { name: "bq", type: "bigquery", ...settings };
       const opened = recordConnectionType(bigquery, "bigquery", {
@@ -564,6 +576,7 @@ describe("a version that a start makes from such a contract, with the warehouse 
       }));
       const environment: StartingEnvironment = {
          environmentName: "e",
+         tableMoves: () => "refuse",
          versions: async () => [
             {
                environmentId: "env-1",
@@ -575,9 +588,8 @@ describe("a version that a start makes from such a contract, with the warehouse 
          unversioned: () => [],
          contractOf: async () => ({
             state: "held",
-            contract,
+            contract: over,
             skipped: [],
-            ...of,
          }),
          contracts: undefined,
          folderOf: async () => folder,
@@ -604,62 +616,44 @@ describe("a version that a start makes from such a contract, with the warehouse 
       return versions[0]!.toMake();
    };
 
-   it("has its saves made and its run planned, a table built over another stored one too", async () => {
-      qualified.clear();
-      const { packageName, job, read } = await versionOn(
-         { bigqueryConnection: { defaultProjectId: "p" } },
-         "start-configured",
-      );
-      // As `start/run_inputs.ts` plans a run.
-      const built = await new VersionMaker(pool).buildModels({
-         packageName,
-         job,
-         read,
-      });
-      // Both stored tables: the one that reads `d.users`, and the one built over it.
-      expect(Object.keys(built.tables)).toHaveLength(2);
-      // As a load makes the version, and as a bind reads for the models it writes.
-      const { made } = await makeWholeSaves(job, read!);
-      expect(made.map(({ path, state }) => [path, state]).sort()).toEqual([
-         ["others.malloy", "saved"],
-         ["users.malloy", "saved"],
-      ]);
-      // No table was asked of the connection.
-      expect([...qualified]).toEqual([]);
-   }, 120_000);
-
-   it("has its saves made where its connection is configured for another project since", async () => {
-      qualified.clear();
-      const { job, read } = await versionOn(
-         { bigqueryConnection: { defaultProjectId: "q" } },
-         "start-another",
-      );
-      const { made } = await makeWholeSaves(job, read!);
-      expect(made.map(({ path, state }) => [path, state]).sort()).toEqual([
-         ["others.malloy", "saved"],
-         ["users.malloy", "saved"],
-      ]);
-      expect([...qualified]).toEqual([]);
-   }, 120_000);
-
-   it("has neither there when its host named the contract", async () => {
-      const { packageName, job, read } = await versionOn(
-         { bigqueryConnection: { defaultProjectId: "q" } },
-         "start-another-host",
-         { hostsHash: "hash" },
-      );
-      await expect(makeWholeSaves(job, read!)).rejects.toBeInstanceOf(
-         ContractLacksInputError,
-      );
-      await expect(
-         new VersionMaker(pool).buildModels({ packageName, job, read }),
-      ).rejects.toThrow();
-   }, 120_000);
+   it.each([
+      ["", "p"],
+      // Whether the names still lead to those tables is asked before anything runs.
+      [", and as well where its connection names another project", "q"],
+      [", and where it names none", undefined],
+   ])(
+      "has its saves made and its run planned, a table built over another stored one too%s",
+      async (_, defaultProjectId) => {
+         qualified.clear();
+         const { packageName, job, read } = await versionOn(
+            { bigqueryConnection: { defaultProjectId } },
+            `start-${defaultProjectId}`,
+         );
+         // As `start/run_inputs.ts` plans a run.
+         const built = await new VersionMaker(pool).buildModels({
+            packageName,
+            job,
+            read,
+         });
+         // Both stored tables: the one that reads `d.users`, and the one built over it.
+         expect(Object.keys(built.tables)).toHaveLength(2);
+         // As a load makes the version, and as a bind reads for the models it writes.
+         const { made } = await makeWholeSaves(job, read!);
+         expect(made.map(({ path, state }) => [path, state]).sort()).toEqual([
+            ["others.malloy", "saved"],
+            ["users.malloy", "saved"],
+         ]);
+         // No table was asked of the connection.
+         expect([...qualified]).toEqual([]);
+      },
+      120_000,
+   );
 
    it("says of a run that cannot be planned what the connection lacks, and what to do", async () => {
       const { packageName, job, read } = await versionOn(
          { bigqueryConnection: {} },
          "start-unsaid",
+         underTwoProjects(),
       );
       await expect(
          new VersionMaker(pool).buildModels({ packageName, job, read }),

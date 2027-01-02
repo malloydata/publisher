@@ -17,6 +17,7 @@ import {
    ConnectionPoolExhaustedError,
    DatabaseBusyError,
    databaseBusyMarker,
+   saysLoginRefused,
    databaseRefusedRead,
    noFreeDatabaseSessionMessage,
    InvalidArgumentError,
@@ -1564,6 +1565,93 @@ describe("snowflakeObjectMissing", () => {
          "SQL compilation error:\nsyntax error line 1 at position 7 unexpected 'FORM'.",
       );
       expect(snowflakeObjectMissing(syntax)).toBeUndefined();
+   });
+});
+
+describe("saysLoginRefused", () => {
+   it.each([
+      'password authentication failed for user "reader"',
+      'Error fetching schema for s.orders: password authentication failed for user "reader"',
+      'Invalid SQL, Error: password authentication failed for user "reader"',
+      "Login failed for user 'reader'.",
+      "Error fetching schema for table dbo.orders: 18456: Login failed for user 'reader'.",
+      "Access denied for user 'reader'@'10.0.0.1' (using password: YES)",
+      // As this server's MySQL session guard gives it, seen on MySQL 8.
+      "MySQL connection \"my\" could not open a session: Access denied for user 'root'@'172.17.0.1' (using password: ***",
+      // As Postgres 16 gave it for a table.
+      'Error fetching schema for public.customers: password authentication failed for user "postgres"',
+      "Incorrect username or password was specified.",
+      "Authentication token has expired. The user must authenticate again.",
+      "The OAuth access token has expired",
+      "JWT token is invalid.",
+      "invalid_grant: Token has been expired or revoked.",
+      "Invalid access token.",
+      "All configured authentication methods failed",
+      "Authentication failed",
+   ])(
+      "reads a rejected login off the start of the driver's message, of %p",
+      (message) => {
+         expect(saysLoginRefused(message)).toBe(true);
+      },
+   );
+
+   it.each([
+      // The model's own SQL, which the driver quotes after its message.
+      'Invalid SQL, Binder Error: Referenced column "expired" not found in FROM clause!\nCandidate bindings: "token"\n\nLINE 1: SELECT token, expired FROM (SELECT 1 AS token)',
+      "Invalid SQL, Catalog Error: Table with name ordres does not exist!\nDid you mean \"orders\"?\n\nLINE 1: SELECT * FROM ordres WHERE msg = 'login failed'",
+      'Invalid SQL, column "invalid" does not exist\nLINE 1: SELECT token, invalid FROM t',
+      "Invalid SQL, relation \"ordres\" does not exist; the statement was SELECT 'password authentication failed' FROM ordres",
+      // A session that opened and whose setup failed is not a login.
+      "MySQL connection \"my\" could not set up its session, so the session was closed: Access denied for user 'root'@'h' (using password: YES)",
+      " password authentication failed",
+      // A right on one database, not a login.
+      "Access denied for user 'reader'@'10.0.0.1' to database 'sales'",
+      "permission denied for table orders",
+      "connect ECONNREFUSED 10.1.2.3:5432",
+      "",
+   ])(
+      "is not a login failure where the start does not say so, of %p",
+      (message) => {
+         expect(saysLoginRefused(message)).toBe(false);
+      },
+   );
+});
+
+describe("saysLoginRefused, of a table whose path is known", () => {
+   const ODD = 'public."x: login failed y"';
+
+   it("cuts the read's prefix by the path, so a path's own words settle nothing", () => {
+      // As Postgres 16 gave it for a missing table of that name.
+      const missing = `Error fetching schema for ${ODD}: Unable to read schema.`;
+      expect(saysLoginRefused(missing)).toBe(true);
+      expect(saysLoginRefused(missing, ODD)).toBe(false);
+      expect(
+         saysLoginRefused(
+            `Error fetching schema for ${ODD}: password authentication failed for user "u"`,
+            ODD,
+         ),
+      ).toBe(true);
+      expect(
+         saysLoginRefused(
+            "Error fetching schema for table dbo.orders: 18456: Login failed for user 'sa'.",
+            "dbo.orders",
+         ),
+      ).toBe(true);
+   });
+
+   it("is not a login where the prefix names another path, and reads a message with no such prefix as it is", () => {
+      expect(
+         saysLoginRefused(
+            "Error fetching schema for other: login failed y: Unable to read schema.",
+            "s.orders",
+         ),
+      ).toBe(false);
+      expect(
+         saysLoginRefused(
+            "MySQL connection \"my\" could not open a session: Access denied for user 'root'@'h' (using password: ***",
+            "shop.items",
+         ),
+      ).toBe(true);
    });
 });
 

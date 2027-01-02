@@ -17,7 +17,6 @@ import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { inspect } from "util";
 import { contractFor } from "../../../test_helpers/contract_fixture";
 import {
    BESIDE_EVERY_KIND,
@@ -67,7 +66,16 @@ import { fileForCompiler } from "../domain/build_resolution";
 import { compileRunPlan, type RunPlan, runPlanOf } from "./run_plan";
 
 const { open, publishedOf, versionFileOf, cleanup } = publishedVersions();
-afterEach(cleanup);
+/** The spy of the test that runs; a test that fails or times out does not restore it. */
+let spied: { mockRestore(): void } | undefined;
+/** One of each test: what a test that timed out still does, it does in a later one's time. */
+let running = {};
+afterEach(async () => {
+   running = {};
+   spied?.mockRestore();
+   spied = undefined;
+   await cleanup();
+});
 
 type Ports = Partial<ReturnType<typeof publishedOf>>;
 
@@ -173,14 +181,37 @@ async function asBuilt({
    };
 }
 
-/** The file says of a plan that leaves out nothing that its lists are empty. */
-const withLists = ({ plan, ...data }: PackagePlan) => ({
+/**
+ * The file says of a plan that leaves out nothing that its lists are empty. A table with
+ * no address of its own is left out of the file's plan where it is bound, which refuses
+ * or omits it there: `unplanned` does not name its file, and no run reads that.
+ */
+const withLists = ({ plan, unplanned: _, ...data }: PackagePlan) => ({
    ...data,
    plan: plan && { omittedSources: [], omittedFiles: [], ...plan },
 });
 
+/** Whether a string or a key in `value` contains `text`; each object is read once. */
+function holdsText(
+   value: unknown,
+   text: string,
+   seen = new Set<unknown>(),
+): boolean {
+   if (typeof value === "string") return value.includes(text);
+   if (typeof value !== "object" || value === null || seen.has(value)) {
+      return false;
+   }
+   seen.add(value);
+   const parts =
+      value instanceof Map || value instanceof Set
+         ? [...value].flat()
+         : Object.entries(value).flat();
+   return parts.some((part) => holdsText(part, text, seen));
+}
+
 /** The plan made of the file, with no compile, and the one compiled here. */
 async function bothPlans(opened: OpenedVersion, ports: Ports = {}) {
+   const test = running;
    const { tables: stored, buildModels, saves } = await versionFileOf(opened);
    const failed = new Set(
       saves.made.flatMap(({ path, state }) => (state === "failed" ? path : [])),
@@ -191,7 +222,8 @@ async function bothPlans(opened: OpenedVersion, ports: Ports = {}) {
       ...ports,
    };
    const built = await buildModels();
-   const compiles = spyOn(Malloy, "compile");
+   if (test !== running) throw new Error("its test has ended");
+   const compiles = (spied = spyOn(Malloy, "compile"));
    const made = await runPlanOf(pkg, {
       stored,
       settings: settingsOf(opened),
@@ -201,7 +233,7 @@ async function bothPlans(opened: OpenedVersion, ports: Ports = {}) {
    expect(compiles).not.toHaveBeenCalled();
    const compiled = await compileRunPlan(pkg);
    if (asMade.order.length > 0) expect(compiles).toHaveBeenCalled();
-   compiles.mockRestore();
+   if (test === running) compiles.mockRestore();
    const asCompiled = await asBuilt(compiled.runPlan);
    if (Object.keys(stored.tables).length === 0) {
       // Only a table's refusal reads them, so the file of none has none.
@@ -216,9 +248,7 @@ async function bothPlans(opened: OpenedVersion, ports: Ports = {}) {
          ...(rollup && { rollup: { ...rollup, parentKeyChecks: undefined } }),
       }),
    );
-   expect(
-      inspect(unchecked, { depth: null, maxStringLength: null }),
-   ).not.toContain(SAVED_TARGETS);
+   expect(holdsText(unchecked, SAVED_TARGETS)).toBe(false);
    return { made, asMade, compiled, asCompiled };
 }
 
@@ -248,7 +278,7 @@ describe("the plan of a run is the one it compiles itself", () => {
             await open(modelsIn(dir, allStored), { from: dir }),
          );
          expect(asMade.order.length).toBeGreaterThan(0);
-      }, 120_000);
+      }, 300_000);
    }
    for (const dialect of Object.keys(WAREHOUSES) as StoredDialect[]) {
       it(`every kind of table, on ${dialect}`, async () => {

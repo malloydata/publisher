@@ -54,6 +54,15 @@ export interface GivenConnection {
    refused?: string;
 }
 
+/** What was read for a job, beside what it was given. */
+export interface ReadInputs {
+   inputs: GivenInput[];
+   connections: GivenConnection[];
+}
+
+/** Reads inputs. What it does not answer counts as refused. */
+export type Read<Answer> = (missing: MissingInput[]) => Promise<Answer>;
+
 const inputId = (kind: string, connection: string, text: string) =>
    JSON.stringify([kind, connection, text]);
 
@@ -89,7 +98,10 @@ export class GivenSchemas {
       for (const input of inputs) {
          const text = input.kind === "table" ? input.name : input.sql;
          this.byId.set(inputId(input.kind, input.connection, text), input);
-         this.dialects.set(input.connection, input.dialect);
+         // One that was refused may be of before the connection became another kind.
+         if (input.schema !== null || !this.dialects.get(input.connection)) {
+            this.dialects.set(input.connection, input.dialect);
+         }
       }
    }
 

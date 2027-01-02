@@ -330,7 +330,9 @@ describe("an extract's reader, answered from a stored contract", () => {
          { asked: "orders", handle: ADDRESS.customers },
          { asked: "orders", handle: ADDRESS.orders },
       );
-      expect(schemas.heldTable(on, "orders")?.handle).toBe(ADDRESS.orders);
+      expect(schemas.heldTable(on, "orders")).toMatchObject({
+         handle: ADDRESS.orders,
+      });
    });
 
    it("is never answered with the ordinary table of the target's name", () => {

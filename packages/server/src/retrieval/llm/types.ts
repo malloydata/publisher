@@ -72,9 +72,19 @@ export interface EmbedOptions {
 export interface EmbeddingModel {
    readonly provider: ProviderName;
    readonly model: string;
+   /**
+    * Where requests go now: the base URL, the vendor's own when none is set,
+    * with no trailing slash. A credential file can move it while the server
+    * runs, so it is read at each use. Part of a stored vector's key: two
+    * servers can give different models one name.
+    */
+   readonly address: string;
    /** Requested vector length; undefined means the vendor's default. */
    readonly dimensions: number | undefined;
-   /** Most texts one HTTP request carries. */
+   /**
+    * Most texts to give one bulk call. It is sent as one request, or as
+    * several at once to a vendor that takes few texts in each.
+    */
    readonly maxBatch: number;
    /** Cosine-similarity floor for this model's vectors. */
    readonly minSimilarity: number;

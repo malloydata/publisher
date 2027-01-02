@@ -182,6 +182,11 @@ export interface MaterializationPackage extends BuildPlanPackage {
       modelDef: unknown,
    ): BuildRefusal | Promise<BuildRefusal>;
    /**
+    * Whether the package lists the model file or report at `modelPath`, so that a
+    * run's record may name it. Absent: none is named.
+    */
+   publishesFile?(modelPath: string): boolean;
+   /**
     * {@link buildRefusal}, of an extract's query: as `compiled` over stored
     * tables when it is built from them, else as its model compiled it. Its
     * author SQL is that of the model's own query in both (`readsOfBuild`).
@@ -224,6 +229,8 @@ export interface MaterializationPackage extends BuildPlanPackage {
            compiled: { query: unknown; modelDef: unknown };
            /** The SQL is the live query's: those tables do not give what it gives. */
            isLive?: true;
+           /** With `isLive`, for the log: each leg that did not answer, with its codes. */
+           skipped?: string[];
         }
       | {
            notAnswered: string;

@@ -5,6 +5,9 @@ SPDX-License-Identifier: MIT
 
 # publisher.db migrations
 
+The search index's file, [`publisher.db.derived`](local-state.md#the-search-indexs-file), has none: a file of another
+shape is deleted and made again.
+
 Publisher's own database, `publisher.db`, changes shape only through recorded, forward-only migrations in
 `packages/server/src/storage/migrations/`. Every boot applies the ones the store has not recorded, then checks
 that the store holds the schema they declare. This is step 3's migration runner from
@@ -51,8 +54,11 @@ That is the default, `store.onUnusable: refuse`. The refusal writes nothing, but
 `PUBLISHER_STORE_SCHEMA_MISMATCH` comes after this release has applied the migrations the store lacked, which
 stay applied. A deployment whose store is a projection an orchestrator rebuilds (a worker pool whose control
 plane places packages again) can set `store.onUnusable: recreate` (`PUBLISHER_STORE_ON_UNUSABLE`). A store too
-new for this release (a rollback), or one DuckDB cannot read, is then set aside under `<root>/.unusable/<time>/`
-(`publisher.db`, its `.wal` and the entries of `publisher_data/`), and the boot starts on an empty store. It
+new for this release (a rollback), or one DuckDB cannot read, is then set aside, each file on its own disk: `publisher.db` and its `.wal` under `.unusable/<time>/` in the
+[store's directory](local-state.md#the-stores-directory) (the server root, unless `store.directory` is set), and
+the entries of `publisher_data/` under `publisher_data/.unusable/<time>/`. The boot starts on an empty store.
+The search index's file, `publisher.db.derived`, is deleted and not set aside: it can be made again, and holds values
+read from databases. It
 logs why the store was unusable and where it was set aside (`store_recreated`), and counts
 `publisher_store_recreations_total{reason}`; `publisher_store_set_aside` is how many are there now. The move is
 journalled, so a boot that stops partway is finished by the next. A changed migration or a schema mismatch are refused under either setting: they mean this release
@@ -367,7 +373,9 @@ The embedded store's engine sets three limits worth knowing before writing the S
 - A column follows the same two steps. In release N, stop reading and writing it and add it to
   `RETIRED_COLUMNS` (`src/storage/duckdb/schema_shape.ts`), so N's shape check accepts a store without it.
   In N+1, drop it with a `compatibleWithPrior: true` migration (on DuckDB, dropping and recreating any
-  index on the table first) and take it out of `RETIRED_COLUMNS`. N is then the oldest release N+1 can roll back to.
+  index on the table first) and take it out of `RETIRED_COLUMNS`. Read its entry there first: a column that a
+  row's guard covers, such as `version_contracts.contract`, has to be emptied by its own step before the drop.
+  N is then the oldest release N+1 can roll back to.
   A retired column is one that N no longer reads or writes. One that is `NOT NULL` with no default is the
   exception: N must write it while the store has it, and not name it once N+1 has dropped it, so N asks the store
   before each insert. Changing its default or nullability in N instead is a shape difference the release before
@@ -381,6 +389,11 @@ The embedded store's engine sets three limits worth knowing before writing the S
   `versions.host_owned`, which 0.31.3 stopped writing
   ([#2852](https://github.com/malloydata/publisher/issues/2852)). So a 0.32.0 store opens on 0.31.3 and later
   only ([Rolling back a release](#rolling-back-a-release)).
+- 0.33.0 retires `version_contracts.contract` ([#3511](https://github.com/malloydata/publisher/issues/3511)): a
+  version's contract is read from `contract_file` alone. Each start moves there what the old column still holds.
+  0.32.x finds a whole contract in `contract_file`, and one that is not whole in the old column, where 0.33.0
+  still writes it for a rollback, while the store has that column. The migration that drops it first
+  takes the step in `src/test_helpers/empty_old_contracts.ts`, in the same transaction.
 - On DuckDB 1.5.0 to 1.5.3 (duckdb/duckdb#23209) `ADD COLUMN IF NOT EXISTS … DEFAULT` on an existing
   fixed-width column overwrites every row with the default. Give an `IF NOT EXISTS` add no default; backfill
   with an `UPDATE` instead.

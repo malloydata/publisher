@@ -119,6 +119,22 @@ describe("rewrite-malloy-versions", () => {
     );
   });
 
+  it("leaves @malloydata/motly-ts-parser, which has its own version line, alone", () => {
+    const withParser = SDK.replace(
+      `"react"`,
+      `"@malloydata/motly-ts-parser": "0.9.1",\n      "react"`,
+    );
+    const dir = repo();
+    writeFileSync(
+      path.join(dir, "packages", "sdk", "package.json"),
+      withParser,
+    );
+    expect(run(dir, "0.0.450", "0.0.340").code).toBe(0);
+    const sdk = JSON.parse(read(dir, "packages/sdk/package.json"));
+    expect(sdk.dependencies["@malloydata/motly-ts-parser"]).toBe("0.9.1");
+    expect(sdk.dependencies["@malloydata/malloy"]).toBe("^0.0.450");
+  });
+
   it("carries the render patch to the new version, and warns that it must be checked", () => {
     const dir = repo();
     const { code, stderr } = run(dir, "0.0.450", "0.0.340");

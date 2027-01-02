@@ -17,8 +17,9 @@
  *
  * The trigger is the index's own rebuild-behind (engine_state.ts): a ready
  * index whose earliest live-source read has come due is rebuilt behind the
- * one serving on the next request that reaches it, and that build re-reads
- * only the dimensions that are due.
+ * one serving, by the first check after a search of the package, and that
+ * build re-reads only the dimensions that are due. A load reads what came
+ * due before it whether or not anybody searched.
  *
  * Pure.
  */

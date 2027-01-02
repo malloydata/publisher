@@ -67,6 +67,7 @@ export type { StoredTables } from "./plan/stored_tables";
 export type { BuildModels } from "./plan/build_models";
 export type { BuildPlanInputs } from "./plan/build_plan_compile";
 export type { PackageToRun } from "./run/run_plan";
+export type { FileLeftOut } from "./domain/build_file";
 export { loadVerdictOfPlan } from "./package_warnings";
 export {
    materializationSummary,

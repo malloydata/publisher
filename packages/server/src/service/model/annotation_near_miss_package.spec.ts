@@ -76,7 +76,7 @@ describe("near misses on a loaded package", () => {
          const pkg = await loadPackage({
             "model.malloy": `${BASE}
 source: orders is raw extend {
-  #(clasification) "phi.x"
+  #(docs) The category
   dimension: cat is category
 }
 `,
@@ -86,12 +86,15 @@ source: orders is raw extend {
             ["orders.cat", "warn"],
          ]);
          expect(warnings[0]?.model).toBe("model.malloy");
-         expect(warnings[0]?.message).toContain(
-            "did you mean `#(classification)`?",
-         );
+         expect(warnings[0]?.message).toContain("did you mean `#(doc)`?");
          expect(warnings[0]?.message).toStartWith("line 5: ");
-         // A warning, never a refusal.
-         expect(formatPublishRejections(pkg)).toBeFalsy();
+         // It refuses a new publish alone.
+         expect(formatPublishRejections(pkg)).toMatch(
+            /^model\.malloy line 5: .* \[annotation-near-miss\]$/,
+         );
+         expect(
+            formatPublishRejections(pkg, { accepted: true }),
+         ).toBeUndefined();
          expect(
             await harness.collectCounter(
                "publisher_annotation_findings_total",

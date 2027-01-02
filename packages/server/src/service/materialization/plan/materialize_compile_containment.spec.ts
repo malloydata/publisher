@@ -440,6 +440,14 @@ describe("the compile problem a build failure is logged with", () => {
       ).toEqual({ message: "here", file: "m.malloy", line: 5 });
    });
 
+   it("keeps no credential of the message", () => {
+      const message = (password: string) =>
+         `no viable alternative at 'postgres://u:${password}@h/db'`;
+      expect(
+         compileProblemOf(failure([{ message: message("FAKEPW9") }])),
+      ).toEqual({ message: message("***") });
+   });
+
    it("names no file or line for a problem with no location", () => {
       expect(compileProblemOf(failure([{ message: "no place" }]))).toEqual({
          message: "no place",

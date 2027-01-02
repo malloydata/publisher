@@ -108,7 +108,16 @@ const JOINED_AMOUNTS = {
    e_ja_over_total: "summed -> { group_by: id }",
 };
 
-const joinedAmounts = (keys = "") => `${H}
+/** Extracts over a stored source whose table the plan refuses. */
+const REFUSED_STRICT = {
+   e_js_again: "refused -> { group_by: id, next }",
+   e_js_over: "over_refused -> { group_by: next, n }",
+   e_js_total:
+      "summed -> { group_by: id, is_over_one is pick 1 when z > 1 else 0 }",
+};
+
+/** `keys` of `s`, and `over` of each stored source that is refused or is over one. */
+const joinedAmounts = (keys = "", over = "") => `${H}
 source: d is pg.table('public.orders') extend { primary_key: id }
 #(materialize) inline=["d"] ${keys}
 source: s is pg.table('public.orders') extend {
@@ -120,7 +129,7 @@ source: s is pg.table('public.orders') extend {
 }
 #(materialize)
 source: t is pg.table('public.orders') extend { primary_key: id }
-#(materialize)
+#(materialize) ${over}
 source: summed is s -> { group_by: id; aggregate: z is own.sum() }
 source: scoped is s extend { where: d.amount > 1.5 }
 source: both is s extend { join_one: t on id = t.id }
@@ -134,11 +143,11 @@ source: texted is pg.sql("select id, amount from public.orders") extend {
     a is id
     next is a + 1
 }
-#(materialize)
+#(materialize) ${over}
 source: refused is texted extend { except: a } extend {
   dimension: a is 7
 } -> { group_by: id, next }
-#(materialize)
+#(materialize) ${over}
 source: over_refused is refused -> { group_by: next; aggregate: n is count() }
 `;
 
@@ -642,6 +651,23 @@ source: ${name} is credible.table('${name}') extend { measure: rows_held is coun
 query: e_ja_chain_extract is e_ja_all -> { group_by: id, amount }
 source: e_ja_chain is credible.table('e_ja_chain') extend { measure: n is count() }
 `,
+   },
+   // The stored sources whose tables the plan refuses, each never answered live.
+   joined_strict: {
+      text:
+         joinedAmounts(
+            "",
+            'freshness.window="1h" freshness.fallback="refuse"',
+         ) +
+         Object.entries(REFUSED_STRICT)
+            .map(
+               ([name, text]) => `
+#(extract) into="credible.${name}" freshness.window="1h"
+query: ${name}_extract is ${text}
+source: ${name} is credible.table('${name}')
+`,
+            )
+            .join(""),
    },
    joined_refuse: {
       text: `${joinedAmounts('freshness.window="1h" freshness.fallback="refuse"')}
@@ -1547,9 +1573,44 @@ describe.skipIf(!url)("an extract over a stored source", () => {
             "MANIFEST_FILE_READY",
             {},
          ]);
+         // The log has the code that the stored table was skipped by.
+         expect(server.output()).toMatch(
+            /Extract is built from its origin[^\n]*"skipped":\["[^\n]*served: served_copy_/,
+         );
          expect(
             (await rowsOf("joined_refuse", "run: e_jr -> { select: * }"))[0],
          ).toBe('[["amount",1.1],["id",1]]');
+      });
+
+      it("builds it where the plan refused the stored source and that never answers live", async () => {
+         const built = await run("joined_strict");
+         expect([built.status, built.manifest?.failures ?? {}]).toEqual([
+            "MANIFEST_FILE_READY",
+            {},
+         ]);
+         const extracts = entriesOf(built).filter((e) => e.extract);
+         expect(extracts).toHaveLength(3);
+         for (const e of extracts) {
+            expect(e.extract?.upstreams).toBeUndefined();
+         }
+         // The same queries over the sources that do answer live.
+         for (const [name, text] of Object.entries(REFUSED_STRICT)) {
+            const live = await rowsOf("joined_amounts", `run: ${text}`);
+            expect(live.length).toBeGreaterThan(0);
+            expect([
+               name,
+               await rowsOf("joined_strict", `run: ${name} -> { select: * }`),
+            ]).toEqual([name, live]);
+            const { status, body } = (await query(
+               "joined_strict",
+               `run: ${text}`,
+            )) as { status: number; body?: { reason?: string } };
+            expect([name, status, body?.reason]).toEqual([
+               name,
+               409,
+               "SOURCE_REFUSED",
+            ]);
+         }
       });
 
       it("builds it in a host's run, beside the stored table that the host names", async () => {

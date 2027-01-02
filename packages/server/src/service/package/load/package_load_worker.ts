@@ -45,6 +45,7 @@ import { fileURLToPath, pathToFileURL } from "url";
 
 import { MODEL_FILE_SUFFIX, NOTEBOOK_FILE_SUFFIX } from "../../../constants";
 import { HackyDataStylesAccumulator } from "../../model/data_styles";
+import { FileImports } from "../../model/file_imports";
 import { ModelCompilationError } from "../../../errors";
 import { deserializeError, serializeError } from "./error_wire";
 import { workerLoadRefusal } from "./load_refusal";
@@ -55,7 +56,6 @@ import {
    jobFiles,
    ModelCacheView,
    modelFileTexts,
-   urlKey,
    type JobFiles,
 } from "./job_files";
 import { translatorMalloyError } from "../../model/translator_error";
@@ -202,6 +202,7 @@ import {
 } from "../../core/annotations/annotation_facts";
 import { sha256Hex } from "../../address/digest";
 import { compileFile, compileURL, diskFile } from "../../core/compile_root";
+import { fileKey } from "../../core/overlay_key";
 import { countModelCompiles } from "../../../model_compiles";
 
 if (!parentPort) {
@@ -589,7 +590,13 @@ class ProxyConnection {
       );
       const schemas: Record<string, TableSourceDef> = { ...answer.schemas };
       const errors: Record<string, string> = { ...answer.errors };
-      for (const [key, path, { handle, extractTarget }] of held) {
+      for (const [key, path, at] of held) {
+         if ("refused" in at) {
+            if (this.inputs) this.inputs.readPastContract = true;
+            errors[key] = at.refused;
+            continue;
+         }
+         const { handle, extractTarget } = at;
          this.inputs?.noteAnsweredAt(this.name, handle, path, extractTarget);
          const stored = contract.answerTable(
             this.name,
@@ -1239,7 +1246,12 @@ function buildRuntimeForModel(
       makeWorkerUrlReader(job),
    );
    const urlReader = new HackyDataStylesAccumulator(reader);
-   const runtime = jobRuntime(job, malloyConfig, urlReader);
+   const runtime = jobRuntime(
+      job,
+      malloyConfig,
+      urlReader,
+      new FileImports(malloyConfig),
+   );
    return { runtime, urlReader, textFor, fileTexts };
 }
 
@@ -1262,12 +1274,13 @@ function sharedRuntimeForModel(
       job,
       malloyConfig,
       files.reader,
-      new ModelCacheView(files, modelURL.toString()),
+      new ModelCacheView(files, modelURL.toString(), malloyConfig),
    );
    return {
       runtime,
-      textFor: (url: URL) => files.texts.get(url.toString()),
-      compiledTextFor: (url: URL) => files.compiledTexts.get(url.toString()),
+      textFor: (url: URL) => files.texts.get(fileKey(url.toString())),
+      compiledTextFor: (url: URL) =>
+         files.compiledTexts.get(fileKey(url.toString())),
       fileTexts: (dependencies: unknown) =>
          modelFileTexts(files, modelURL.toString(), dependencies),
    };
@@ -1644,7 +1657,7 @@ async function compileNotebookModel(
 
    const { runtime, urlReader } = buildRuntimeForModel(job, malloyConfig);
    const fileContents = await readPackageURL(job.packagePath, modelURL);
-   files.notebookShas.set(urlKey(modelURL.href), sha256Hex(fileContents));
+   files.notebookShas.set(fileKey(modelURL.href), sha256Hex(fileContents));
    const { materializer, cells } = await compileNotebookCells(
       runtime,
       importBaseURL,
@@ -1805,9 +1818,7 @@ async function compileOneModel(
                           error,
                           (name) =>
                              malloyConfig.connections.lookupConnection(name),
-                          (url) =>
-                             files.texts.get(url) ??
-                             files.texts.get(urlKey(url)),
+                          (url) => files.texts.get(fileKey(url)),
                        ),
                        files.texts.values(),
                     )),

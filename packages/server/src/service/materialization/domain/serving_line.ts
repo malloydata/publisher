@@ -106,6 +106,12 @@ export function servingReaderOf(pkg: ScopedPackage): ServingReader {
 }
 
 /**
+ * The run metadata key of which file declares each table of the run's manifest
+ * (run/left_out.ts). The server's own: no API answers it.
+ */
+export const TABLE_OWNERS_KEY = "tableOwners";
+
+/**
  * Where a run records the tables of other runs it has made stale: an auto-run
  * of a `scope: package` version marks, on every older run, the entries for the
  * shared tables it is about to rebuild, before it builds them. Whatever then
@@ -479,33 +485,45 @@ export function committedAt(
 }
 
 /**
- * The entries a package serves from: those of the newest committed run among
+ * What a package serves from: the entries of the newest committed run among
  * the runs `reader` reads (see readsRun), less the tables a later run has
- * superseded (see SUPERSEDED_TABLES_KEY). `excludeId` skips one run, the one
- * asking.
+ * superseded (see SUPERSEDED_TABLES_KEY), and that run's metadata.
+ * `excludeId` skips one run, the one asking.
  */
-export function newestServingEntries(
+export function newestServingManifest(
    runs: RunRecord[],
    reader: ServingReader,
    excludeId?: string,
-): Record<string, ManifestEntry> {
+): {
+   entries: Record<string, ManifestEntry>;
+   metadata: RunRecord["metadata"];
+} {
    let newest: RunRecord | undefined;
    for (const m of runs) {
       if (m.id === excludeId || !readsRun(m, reader)) continue;
       if (m.status !== "MANIFEST_FILE_READY" || !m.manifest?.entries) continue;
       if (!newest || committedAt(m) > committedAt(newest)) newest = m;
    }
-   if (!newest?.manifest?.entries) return {};
+   if (!newest?.manifest?.entries) return { entries: {}, metadata: null };
+   const { metadata } = newest;
    const superseded = new Set(
       tableNamesIn(newest.metadata, SUPERSEDED_TABLES_KEY).map(tableIdentity),
    );
-   if (superseded.size === 0) return newest.manifest.entries;
-   return Object.fromEntries(
+   if (superseded.size === 0) {
+      return { entries: newest.manifest.entries, metadata };
+   }
+   const entries = Object.fromEntries(
       Object.entries(newest.manifest.entries).filter(
          ([, entry]) => !superseded.has(tableIdentity(entry.physicalTableName)),
       ),
    );
+   return { entries, metadata };
 }
+
+/** The entries of {@link newestServingManifest}. */
+export const newestServingEntries = (
+   ...of: Parameters<typeof newestServingManifest>
+): Record<string, ManifestEntry> => newestServingManifest(...of).entries;
 
 /**
  * Each incremental source's newest entry among the committed runs `reader`

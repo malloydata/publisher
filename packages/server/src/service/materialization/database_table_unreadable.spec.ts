@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { databaseTableUnreadWarnings } from "./package_warnings";
-import type { BuildPlan } from "./domain/types";
+import type { BuildPlan, UnreadReason } from "./domain/types";
 import { testSourceID } from "../../test_helpers/test_file_url";
 
 /**
@@ -86,6 +86,35 @@ describe("databaseTableUnreadWarnings", () => {
       expect(databaseTableUnreadWarnings([], plan, true)).toEqual([]);
    });
 
+   it("says that a table a restart lost from the package's own in-memory DuckDB needs a new build, and says it of no other", () => {
+      const message = (connectionName: string, reason: UnreadReason) =>
+         databaseTableUnreadWarnings(
+            [{ sourceEntityId: "addr1", reason, tableName: "orders_t" }],
+            {
+               graphs: [],
+               sources: {
+                  [testSourceID("orders", "m.malloy")]: {
+                     name: "orders",
+                     sourceEntityId: "addr1",
+                     modelPath: "m.malloy",
+                     connectionName,
+                  },
+               },
+            } as unknown as BuildPlan,
+            false,
+         )[0].message;
+      const lost =
+         "It is read again at the next bind or manifest poll. The package's own DuckDB is in memory: if the server restarted since the build, the table is gone and needs a new build.";
+      // DuckDB answers the read of a table that is gone with an error.
+      expect(message("duckdb", "catalog_query_failed")).toEndWith(lost);
+      expect(message("duckdb", "not_found")).toEndWith(lost);
+      expect(message("duckdb", "timed_out")).not.toContain("new build");
+      expect(message("warehouse", "not_found")).not.toContain("new build");
+      expect(message("warehouse", "catalog_query_failed")).not.toContain(
+         "new build",
+      );
+   });
+
    it("quotes the read's own error, its first line only and bounded", () => {
       const [w] = databaseTableUnreadWarnings(
          [
@@ -115,6 +144,47 @@ describe("databaseTableUnreadWarnings", () => {
          false,
       );
       expect(long.message).toContain(`: ${"x".repeat(297)}...)`);
+   });
+
+   it("quotes no path of this server, and none of DuckDB's text of an internal error", () => {
+      const message = (detail: string) =>
+         databaseTableUnreadWarnings(
+            [
+               {
+                  sourceEntityId: "addr1",
+                  reason: "catalog_query_failed",
+                  detail,
+               },
+            ],
+            plan,
+            false,
+         )[0].message;
+      const named = message('IO Error: Cannot open "/srv/root/lake.duckdb"');
+      expect(named).toContain("IO Error: Cannot open");
+      expect(named).not.toContain("/srv");
+      const fatal = message("INTERNAL Error: orders_t at 0x1f");
+      expect(fatal).not.toContain("orders_t at 0x1f");
+   });
+
+   it("says refused, not answered live, where the fallback is refuse", () => {
+      const sourceID = testSourceID("orders", "m.malloy");
+      const [w] = databaseTableUnreadWarnings(
+         [{ sourceEntityId: "addr1", reason: "timed_out" }],
+         {
+            graphs: [],
+            sources: {
+               [sourceID]: {
+                  ...plan.sources![sourceID],
+                  neverLive: true,
+               },
+            },
+         } as unknown as BuildPlan,
+         false,
+      );
+      expect(w.message).toContain(
+         "so its queries are refused, as its `freshness.fallback` is `refuse`.",
+      );
+      expect(w.message).not.toContain("live");
    });
 
    it("carries the address alone for a table the plan does not know", () => {

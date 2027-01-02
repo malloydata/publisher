@@ -51,6 +51,8 @@ const VERSION: VersionFile = {
          ],
       },
    ],
+   readAt: [{ connection: "wh", asked: "t", held: "t" }],
+   dialects: [{ name: "wh", dialect: "postgres" }],
 };
 
 describe("the file of a version", () => {
@@ -60,7 +62,10 @@ describe("the file of a version", () => {
          found: false,
          reason: "missing",
       });
-      await files.put(key("a"), VERSION);
+      // It answers what it read back, and not what it was given.
+      const written = await files.put(key("a"), VERSION);
+      expect(written).toEqual(VERSION);
+      expect(written).not.toBe(VERSION);
       // A file that does not answer needs no save.
       expect(await files.get(key("a"))).toEqual({
          found: true,
@@ -76,6 +81,27 @@ describe("the file of a version", () => {
       });
       expect([...(await saves.list()).keys()]).toEqual([key("1")]);
       expect([...(await files.store.list()).keys()]).toEqual([key("a")]);
+   });
+
+   it("keeps what was worked out of its extracts beside tables that were not planned", async () => {
+      const files = new VersionFiles(path.join(directory, "both"));
+      const storedTables = { failed: "no plan", refusing: [], sourceBases: {} };
+      const refusedSql = [
+         { connection: "wh", dialect: "postgres", sql: "SELECT 1" },
+      ];
+      const extracts = { job: {}, targets: [], readerStored: [] } as never;
+      const version = { ...VERSION, storedTables, refusedSql };
+      const answered = { ...version, hasExtracts: true };
+      const written = { ...version, extracts };
+      expect(await files.put(key("a"), written)).toEqual(answered as never);
+      expect(await files.get(key("a"))).toMatchObject({ version: answered });
+      expect(await files.extractsOf(key("a"))).toEqual(extracts);
+
+      // What its sources are written over is not known, so it is made again.
+      const { sourceBases, ...unknown } = storedTables;
+      expect(sourceBases).toEqual({});
+      await files.put(key("b"), { ...written, storedTables: unknown as never });
+      expect(await files.get(key("b"))).toMatchObject({ found: false });
    });
 
    it("goes with every save when the start is asked to make them again", async () => {
@@ -97,6 +123,41 @@ describe("the file of a version", () => {
       await withSettings({ env }, () =>
          emptySavesIfAsked(path.join(directory, "none")),
       );
+   });
+
+   it("is missing when it does not say where its tables are read, and not when it reads none", async () => {
+      const files = new VersionFiles(path.join(directory, "lists"));
+      const none = { ...VERSION, files: [], readAt: [], dialects: [] };
+      await files.put(key("a"), none);
+      expect(await files.get(key("a"))).toEqual({
+         found: true,
+         version: none,
+         gone: [],
+      });
+      for (const list of ["readAt", "dialects"] as const) {
+         const { [list]: _, ...lacking } = none;
+         await files.put(key("b"), lacking as unknown as VersionFile);
+         expect(await files.get(key("b"))).toEqual({
+            found: false,
+            reason: "missing",
+         });
+      }
+      const [place] = VERSION.readAt;
+      const [dialect] = VERSION.dialects;
+      for (const wrong of [
+         { readAt: {} },
+         { readAt: [place, null] },
+         { readAt: [{ ...place, held: undefined }] },
+         { dialects: "postgres" },
+         { dialects: [{ ...dialect, dialect: 1 }] },
+      ]) {
+         const file = { ...VERSION, ...wrong } as unknown as VersionFile;
+         await files.put(key("b"), file);
+         expect(await files.get(key("b"))).toEqual({
+            found: false,
+            reason: "missing",
+         });
+      }
    });
 
    it("is told damaged from missing", async () => {

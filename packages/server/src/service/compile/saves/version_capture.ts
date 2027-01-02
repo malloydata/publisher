@@ -17,6 +17,7 @@
 import { redactSecrets } from "../../../redaction";
 import { settings } from "../../../settings";
 import {
+   dialectsNamed,
    savesAnswerOf,
    type SavesJob,
    type WantedInput,
@@ -32,6 +33,7 @@ import {
 import { readKey } from "../../model/ir/column_reads";
 import { requestsText } from "../../inputs/capture_requests";
 import type { ReRootedView } from "../../extracts/extract_scan";
+import type { ExtractOwnQueries } from "../../extracts/own_query";
 import type { FindingDraft } from "../../inputs/binding_check";
 import {
    type Capture,
@@ -56,7 +58,9 @@ import {
    withListed,
 } from "../../inputs/read_inputs";
 import {
+   connectionRefused,
    inputRefused,
+   refusedFindings,
    throwIfBusy,
    NOT_FINISHED,
 } from "../../inputs/missing_inputs";
@@ -68,6 +72,7 @@ interface BoundExtractTexts {
    boundFiles(): Promise<{ modelPath: string; sha256: string }[]>;
    viewsReRooted(): Promise<ReRootedView[]>;
    rerootedTexts(): Promise<ReadonlyMap<string, string>>;
+   ownQueries(): Promise<ExtractOwnQueries>;
 }
 
 interface SavesPool {
@@ -126,6 +131,7 @@ export async function savesOver(
                extracts.boundFiles(),
                extracts.rerootedTexts(),
                extracts.viewsReRooted(),
+               extracts.ownQueries(),
             ]),
             ms,
             () => undefined,
@@ -145,6 +151,7 @@ export async function savesOver(
                source,
             })),
             views: bound[2],
+            ...bound[3],
          },
       }),
    };
@@ -334,16 +341,16 @@ export async function captureVersion(
          ),
          ...virtual.values(),
       ];
-      const refused = [...missing.map(inputRefused), ...others];
+      const refused = [...refusedFindings(missing), ...others];
       const files = filesByTable(saves);
       const withFiles = [
-         ...missing.map((input) =>
-            inputRefused({
+         ...refusedFindings(
+            missing.map((input) => ({
                ...input,
                files: files.get(
                   readKey(input.connectionName, input.kind, input.asked),
                ),
-            }),
+            })),
          ),
          ...others,
       ];
@@ -356,7 +363,7 @@ export async function captureVersion(
    const contractOf = [
       { inputs, nativeTypes },
       currentRelease(),
-      { needsTypes, over: capture.file },
+      { needsTypes, over: capture.file, dialects: dialectsNamed(saves) },
    ] as const;
    const knownText = contractText(...contractOf);
    const planned = await plannedOver(request, first, nativeTypes);
@@ -532,20 +539,6 @@ const notCompiled = (path: string): FindingDraft =>
       message: `The compile of model file ${path} did not finish.`,
       why: "A publish compiles every model file. Publish again.",
       location: { sourceName: path },
-   }) as FindingDraft;
-
-export const connectionRefused = (
-   connection: string,
-   why: string,
-): FindingDraft =>
-   ({
-      scope: "package",
-      cause: "connection",
-      code: NOT_FINISHED.code,
-      severity: "error",
-      message: `Connection ${connection} could not be opened.`,
-      why: `${NOT_FINISHED.why} ${why}`,
-      detail: { connection },
    }) as FindingDraft;
 
 const virtualSourceRefused = (path: string, source: string): FindingDraft =>

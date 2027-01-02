@@ -172,7 +172,10 @@ export function leftOutPhrase(
    );
 }
 
-/** {@link leftOutPhrase} for one of the re-root's stored columns. */
+/**
+ * {@link leftOutPhrase} for one of the re-root's stored columns, named with the
+ * type the warehouse holds it in (`BIGNUMERIC`) where its build captured one.
+ */
 export function leftOutPhraseOf(
    subject: RerootSubject,
    c: ServedColumn,
@@ -180,13 +183,18 @@ export function leftOutPhraseOf(
    return leftOutPhrase(
       subject.columnRef(c.name),
       subject.fieldsByName.get(c.name),
-      c.type,
+      nativeTypeLookup(subject.binding.nativeSchema)(c.name) ?? c.type,
    );
 }
 
 /** The phrase for a column no cast reads as declared, as a decline has said it. */
 export function noCastPhrase(ref: string): string {
    return `no cast reads ${ref} as declared`;
+}
+
+/** The phrase for a time truncation left out for the zone its source's query computed it in. */
+function zonedPhrase(ref: string): string {
+   return `${ref} is a time truncation computed in the time zone of the source's query, and a read of its table would compute it again in another`;
 }
 
 /**
@@ -263,13 +271,17 @@ function leftOutWhyOf(
 export function leftOutDetail(
    subject: RerootSubject,
    columns: readonly string[],
+   /** Those left out for the time zone they were truncated in, and for no type. */
+   zoned: readonly string[] = [],
 ): { detail?: string } {
    if (columns.length === 0) return {};
    return {
       detail: columns
-         .map(
-            (c) =>
-               subject.leftOutWhy.get(c) ?? noCastPhrase(subject.columnRef(c)),
+         .map((c) =>
+            zoned.includes(c)
+               ? zonedPhrase(subject.columnRef(c))
+               : (subject.leftOutWhy.get(c) ??
+                 noCastPhrase(subject.columnRef(c))),
          )
          .join("; "),
    };
@@ -360,10 +372,11 @@ export function materializedColumnsOf(
    const stored = new Map(binding.schema.map((c) => [c.name, c.type]));
    // Each field's class as the compile of record reads it, so a stored
    // column whose field infers its class (a dimension computed from a
-   // classified one) declares it: the column has no expression to read
-   // it from.
+   // classified one, an output of the source's own query) declares it: the
+   // column has no expression to read it from.
    const lineage = readSourceClassifications(
       def.fields as IrField[] | undefined,
+      (def as IrField).query,
    );
    // A stored column whose type is not live's (the upstream column's type
    // changed under the same content address, or the table was altered): read
@@ -412,7 +425,10 @@ export function materializedColumnsOf(
    for (const c of joined.leftOut) leaveOut(c.name, c.why);
    // A joined big-integer field is read through its native type in the
    // record; one no cast reads exactly is left out.
-   const readOptions = bigIntegerOptionsOf(def, binding);
+   const readOptions = {
+      ...bigIntegerOptionsOf(def, binding),
+      inRecord: true,
+   };
    inlinedJoins = joined.joins.flatMap((j) => {
       const fields = joinedFieldsAt(def.fields, [j.join]);
       const fieldOf = (name: string) =>
@@ -446,7 +462,11 @@ export function materializedColumnsOf(
          if (unread.has(c.column)) {
             leaveOut(
                c.name,
-               leftOutPhrase(ref(c.name), fieldOf(c.name), c.type),
+               leftOutPhrase(
+                  ref(c.name),
+                  fieldOf(c.name),
+                  readOptions.nativeTypeOf?.(c.column) ?? c.type,
+               ),
             );
             return [];
          }

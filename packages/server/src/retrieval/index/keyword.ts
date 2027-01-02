@@ -72,30 +72,56 @@ interface KeywordHit {
 const K1 = 1.2;
 const B = 0.75;
 
+/**
+ * Kept as one list per term, not one map per document: a catalog has
+ * thousands of short documents, and a map for each weighs many times what it
+ * holds.
+ */
 export class KeywordIndex {
-   private readonly docs: Array<{
-      key: string;
-      tf: Map<string, number>;
-      len: number;
-   }> = [];
-   private readonly df = new Map<string, number>();
-   private avgLen = 0;
+   private readonly keys: string[] = [];
+   private readonly lengths: Uint32Array;
+   private readonly avgLen: number;
+   private readonly places = new Map<string, number>();
+   /** Where the list of the term at each place begins in `postings`; it ends where the next begins. */
+   private readonly starts: Uint32Array;
+   /** Pairs: a document's position in `keys`, and how often it has the term. */
+   private readonly postings: Uint32Array;
 
    constructor(entries: Iterable<{ key: string; text: string }>) {
+      const found = new Map<string, number[]>();
+      const lengths: number[] = [];
       let total = 0;
+      let numbers = 0;
       for (const { key, text } of entries) {
+         const doc = this.keys.length;
          const tf = new Map<string, number>();
          const ts = terms(text);
          for (const t of ts) tf.set(t, (tf.get(t) ?? 0) + 1);
-         for (const t of tf.keys()) this.df.set(t, (this.df.get(t) ?? 0) + 1);
-         this.docs.push({ key, tf, len: ts.length });
+         for (const [t, f] of tf) {
+            const list = found.get(t);
+            if (list) list.push(doc, f);
+            else found.set(t, [doc, f]);
+         }
+         numbers += 2 * tf.size;
+         this.keys.push(key);
+         lengths.push(ts.length);
          total += ts.length;
       }
-      this.avgLen = this.docs.length > 0 ? total / this.docs.length : 0;
+      this.lengths = Uint32Array.from(lengths);
+      this.avgLen = this.keys.length > 0 ? total / this.keys.length : 0;
+      this.postings = new Uint32Array(numbers);
+      this.starts = new Uint32Array(found.size + 1);
+      let end = 0;
+      for (const [t, list] of found) {
+         this.postings.set(list, end);
+         end += list.length;
+         this.places.set(t, this.places.size);
+         this.starts[this.places.size] = end;
+      }
    }
 
    get size(): number {
-      return this.docs.length;
+      return this.keys.length;
    }
 
    /**
@@ -103,27 +129,33 @@ export class KeywordIndex {
     * A document with no query term is left out.
     */
    search(query: string, allow: (key: string) => boolean): KeywordHit[] {
-      const q = [...new Set(terms(query))];
-      if (q.length === 0) return [];
-      const n = this.docs.length;
-      const idf = new Map(
-         q.map((t) => {
-            const df = this.df.get(t) ?? 0;
-            return [t, Math.log(1 + (n - df + 0.5) / (df + 0.5))];
-         }),
-      );
-      const hits: KeywordHit[] = [];
-      for (const doc of this.docs) {
-         if (!allow(doc.key)) continue;
-         let score = 0;
-         for (const t of q) {
-            const f = doc.tf.get(t);
-            if (!f) continue;
+      const n = this.keys.length;
+      const scores = new Map<number, number>();
+      for (const t of new Set(terms(query))) {
+         const place = this.places.get(t);
+         if (place === undefined) continue;
+         const from = this.starts[place]!;
+         const to = this.starts[place + 1]!;
+         const df = (to - from) / 2;
+         const idf = Math.log(1 + (n - df + 0.5) / (df + 0.5));
+         for (let i = from; i < to; i += 2) {
+            const doc = this.postings[i]!;
+            const f = this.postings[i + 1]!;
             const norm =
-               1 - B + B * (this.avgLen > 0 ? doc.len / this.avgLen : 1);
-            score += (idf.get(t) ?? 0) * ((f * (K1 + 1)) / (f + K1 * norm));
+               1 -
+               B +
+               B * (this.avgLen > 0 ? this.lengths[doc]! / this.avgLen : 1);
+            scores.set(
+               doc,
+               (scores.get(doc) ?? 0) +
+                  idf * ((f * (K1 + 1)) / (f + K1 * norm)),
+            );
          }
-         if (score > 0) hits.push({ key: doc.key, score });
+      }
+      const hits: KeywordHit[] = [];
+      for (const [doc, score] of scores) {
+         const key = this.keys[doc]!;
+         if (allow(key)) hits.push({ key, score });
       }
       return hits.sort(
          (a, b) =>

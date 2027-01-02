@@ -225,7 +225,9 @@ function versionedPublishValidator(
    placement: boolean,
 ): (pkg: Package) => string | undefined {
    return (pkg) => {
-      const rejected = formatPublishRejections(pkg);
+      const rejected = formatPublishRejections(pkg, {
+         accepted: loadsAccepted(strict, placement),
+      });
       if (rejected) return rejected;
       const findings = pkg.getInputFindings();
       if (
@@ -251,6 +253,18 @@ export function loadFindingsAnswer(pkg: Package): {
    return findings.length > 0
       ? { inputFindings: findings.map(statusFinding) }
       : {};
+}
+
+/** `described`, a publish's answer, with what `environment` warns of the types of its inputs. */
+export async function withInputTypeChanges(
+   environment: Environment,
+   pkg: Package,
+   described: ApiPackage,
+): Promise<ApiPackage> {
+   const changes = await environment.inputTypeChanges(pkg);
+   return changes.length > 0
+      ? { ...described, warnings: [...(described.warnings ?? []), ...changes] }
+      : described;
 }
 
 export class PackageController {
@@ -519,14 +533,15 @@ export class PackageController {
       return pkg.entitiesAtAddresses(
          includeHiddenFilesAndSources
             ? (pkg.getEntities() ?? [])
-            : pkg.getSurfaceEntities(),
+            : await pkg.getSurfaceEntities(),
       );
    }
 
    /**
     * `GET …/build-plan`: the persist build plan of the load; an empty plan
-    * when the package declares no persist source, and 503 when the plan could
-    * not be derived at load.
+    * when the package declares no persist source, 409 when the plan could
+    * not be derived at load, and the stored tables' part marked
+    * `extractsUnplanned` where its extracts could not be planned.
     */
    public async getPackageBuildPlan(
       environmentName: string,
@@ -549,6 +564,8 @@ export class PackageController {
                "Retrying the read does not.",
          );
       }
+      // The read starts no planning: a plan marked `extractsUnplanned` is
+      // answered as it is, whoever read the route before.
       return valueInPackageFolder(pkg.getBuildPlan(), pkg.getPackagePath());
    }
 
@@ -805,8 +822,9 @@ export class PackageController {
                      loaded.applyRecordedVerdicts(
                         recordVerdicts(
                            bindingRecord,
-                           loaded.getInputContract(),
+                           loaded.getStoredContract(),
                            at,
+                           (input) => loaded.placesOfInput(input),
                         ),
                         at,
                      );
@@ -825,7 +843,8 @@ export class PackageController {
                   // being planned throws BuildPlanRefreshingError, to
                   // retry. A plan that could not be derived answers no
                   // plan, never the extracts alone as if they were the
-                  // whole.
+                  // whole. One whose extracts could not be planned is
+                  // answered with its mark, also when it holds nothing else.
                   const plan = pkg.isBuildPlanUnavailable()
                      ? undefined
                      : pkg.getBuildPlan();

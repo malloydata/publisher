@@ -3,6 +3,7 @@
 
 import type { components } from "../../api";
 import { compareText } from "../../compare_text";
+import { redactSecrets } from "../../redaction";
 import { indexPolicyOf } from "../core/annotations/index_note";
 import type {
    Entity,
@@ -33,7 +34,9 @@ function toApiModelEntities(result: ModelCompileResult): ApiModelEntities {
    if (result.compileStatus !== "SUCCESS") {
       return {
          modelPath: result.modelFilePath,
-         error: result.errorMessage ?? "The model did not compile.",
+         error: redactSecrets(
+            result.errorMessage ?? "The model did not compile.",
+         ),
          errorKind: result.errorKind ?? "compile",
       };
    }

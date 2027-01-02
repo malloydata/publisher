@@ -41,9 +41,20 @@ describe("hasCredential", () => {
          '"x',
          "$$ x",
       ]) {
-         const started = performance.now();
-         hasCredential(text.repeat(50_000));
-         expect(performance.now() - started).toBeLessThan(1_000);
+         // The best of three, since a busy machine only makes one slower. Time
+         // that grows with the square of the size is 16 times as long here.
+         const fastest = (times: number) => {
+            const slow = text.repeat(times);
+            return Math.min(
+               ...Array.from({ length: 3 }, () => {
+                  const started = performance.now();
+                  hasCredential(slow);
+                  return performance.now() - started;
+               }),
+            );
+         };
+         // The 5 ms are for sizes too quick to compare.
+         expect(fastest(20_000)).toBeLessThan(10 * fastest(5_000) + 5);
       }
    });
 });

@@ -7,6 +7,7 @@
  * gives it (`version_to_serve.ts` there).
  */
 
+import type { KeptVerdicts } from "../extracts/extract_live_check";
 import type { ModelMaterializer } from "@malloydata/malloy";
 import type {
    AskedStrings,
@@ -66,6 +67,8 @@ export interface VersionToServe {
    authorSql(path?: string): readonly AuthorSqlFact[];
    /** Absent: it stores nothing. `failed`: that could not be planned. */
    readonly stored?: StoredTables | { failed: string };
+   /** Which of its extracts match their live queries. Absent: a load compares them. */
+   readonly liveCheck?: KeptVerdicts;
    /** What is bound now. */
    readonly binding: BindingToServe;
    /** The tables at `addresses` are about to be written: see `VersionRecord`. */

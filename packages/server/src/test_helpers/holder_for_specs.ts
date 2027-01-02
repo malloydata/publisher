@@ -3,9 +3,6 @@
 
 /** What holds the packages of an environment that a spec makes by itself (see held_by_default.ts). */
 
-import * as fs from "fs";
-import * as os from "os";
-import * as path from "path";
 import { VersionMaker } from "../service/compile/saves/version_maker";
 import type {
    Environment,
@@ -16,6 +13,7 @@ import { getPackageLoadPool } from "../service/package/load/package_load_pool";
 import { bindAtStart } from "../service/start/bind_at_start";
 import { HeldVersions } from "../service/start/held_versions";
 import type { HeldChecks } from "../service/start/live_checks";
+import { folderForRun } from "./folders_for_run";
 import { checksOver, modelsIn, NO_CHECKS } from "./held_checks";
 
 /** Each environment that was given a holder here. */
@@ -50,10 +48,7 @@ function keepContracts(environment: Environment): void {
 export function holderForSpecs(environment: Environment): VersionHolder {
    held.add(environment);
    keepContracts(environment);
-   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "held-by-default-"));
-   process.once("exit", () =>
-      fs.rmSync(directory, { recursive: true, force: true }),
-   );
+   const directory = folderForRun("held-by-default-");
    // The pool is asked for at each load: a spec can end one and make another.
    const pool: Pick<ReturnType<typeof getPackageLoadPool>, "makeSaves"> = {
       makeSaves: (request) => getPackageLoadPool().makeSaves(request),

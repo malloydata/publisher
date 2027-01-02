@@ -26,6 +26,7 @@ import {
 } from "../../address/compiled_model_key";
 import { sha256Hex } from "../../address/digest";
 import { parseMalloynb } from "../../deprecated/malloynb";
+import type { OwnQueryCompiled } from "../../extracts/own_query";
 import { sqlTextsOf, type SqlTexts } from "./sql_texts";
 
 /** What every text of one version is compiled with. */
@@ -102,8 +103,18 @@ interface ReadFile extends Named {
 }
 
 /** What a text reads, without its schema. */
-export type MissingInput = { connection: string } & (
-   | { kind: "table"; dialect: string; name: string }
+export type MissingInput = {
+   connection: string;
+   /** Only the query of an extract asks for it here: no key holds it. */
+   forExtract?: true;
+} & (
+   | {
+        kind: "table";
+        dialect: string;
+        name: string;
+        /** Of an extract's target: its query, which gives the target its columns. */
+        compiled?: OwnQueryCompiled;
+     }
    | { kind: "sql"; dialect: string; sql: string }
    /** Its dialect is needed before it is known what the text reads there. */
    | { kind: "connection" }
@@ -157,7 +168,10 @@ export class ModelKeys {
    ) {
       this.dialects = new Map(given.dialects);
       for (const input of given.inputs) {
-         this.dialects.set(input.connection, input.dialect);
+         // As in GivenSchemas: a refused one says it only where nothing else does.
+         if (input.schema !== null || !this.dialects.get(input.connection)) {
+            this.dialects.set(input.connection, input.dialect);
+         }
          if (input.kind === "sql")
             this.sql.set(idOf(input.connection, input.sql), input);
          else this.tables.set(idOf(input.connection, input.name), input);

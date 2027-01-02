@@ -34,7 +34,7 @@ import {
    isBinary64Type,
    STORAGE_DIALECT,
 } from "./domain/dialect";
-import { identifier } from "../core/malloy_text";
+import { identifier, NUMERIC_AS_BIGINT } from "../core/malloy_text";
 import { quoteIdentifier } from "../core/quoting";
 import { fromSubselect } from "./subselect";
 import type { Binding } from "./domain/binding";
@@ -503,7 +503,10 @@ export function storedColumnReadPlan(
          casts.push({ column: d.name, castTo: big.castTo, native: true });
          cast.add(d.name);
       } else {
-         refusals.push({ column: d.name, storedType: stored.type });
+         refusals.push({
+            column: d.name,
+            storedType: options.nativeTypeOf?.(d.name) ?? stored.type,
+         });
       }
    }
    return { mismatches, casts, leftOut: unservable, refusals };
@@ -807,7 +810,7 @@ export function liveKeepsBigIntegers(dialect: unknown): boolean {
 export interface BigIntegerRead {
    /** The stored column, as the schema spells it. */
    column: string;
-   /** The native type it is read as, or none: left out. */
+   /** The native type it is read as ({@link bigIntegerReadText}), or none: left out. */
    castTo?: string;
 }
 
@@ -835,8 +838,11 @@ export interface BigIntegerRead {
  *   through a cast to exactly the type its build captured from the
  *   warehouse's catalog (`nativeTypeOf`, `ManifestEntry.nativeSchema`), when
  *   Malloy types that type as a `bigint` number, so nothing is narrowed and
- *   the value keeps live's representation. A column of any other type (a
- *   `numeric`, which Malloy reads as a float), or one whose type its build
+ *   the value keeps live's representation. Two types Malloy reads as a float
+ *   hold a sum of BIGINTs with every digit, and are read as one: Postgres's
+ *   `numeric` ({@link NUMERIC_AS_BIGINT}; not in a record,
+ *   {@link BigIntegerReadOptions.inRecord}) and DuckDB's `DECIMAL(38,0)`, through
+ *   `HUGEINT`. A column of any other type, or one whose type its build
  *   did not capture, is left out, except on BigQuery, whose only integer
  *   type is INT64 ({@link exactWarehouseCast}).
  */
@@ -914,6 +920,7 @@ export function bigIntegerReadOf(
    const castTo = exactWarehouseCast(
       options.dialect,
       options.nativeTypeOf?.(column.name),
+      options.inRecord,
    );
    return { column: column.name, ...(castTo ? { castTo } : {}) };
 }
@@ -935,15 +942,22 @@ export interface BigIntegerReadOptions {
     * stored column is matched to a field by first ({@link bigIntegerReads}).
     */
    storesOutputNames?: boolean;
+   /**
+    * The column is read through a record, as an inlined join's is. A Postgres
+    * `numeric` has no read there, so it is left out, as before.
+    */
+   inRecord?: boolean;
 }
 
 /**
  * A database column's captured warehouse type, as the cast that reads it
  * exactly, when Malloy types that type as a `bigint` number (`bigint`,
- * `NUMBER(38,0)`, `decimal(38,0)`, `UHUGEINT`); undefined for any other type
- * (`numeric`, read as a float), a type the dialect's CAST does not take by
- * that name (MySQL's `bigint`), or none captured: no cast keeps both the
- * value and live's representation, so the column is left out.
+ * `NUMBER(38,0)`, `decimal(38,0)`, `UHUGEINT`), or as the one exact read of a
+ * sum of BIGINTs Malloy reads as a float (Postgres's `numeric`, DuckDB's
+ * `DECIMAL(38,0)`); undefined for any other type (`BIGNUMERIC`), a type the
+ * dialect's CAST does not take by that name (MySQL's `bigint`), or none
+ * captured: no cast keeps both the value and live's representation, so the
+ * column is left out.
  *
  * BigQuery is the one exception to "none captured": it has exactly one
  * integer type, INT64, and it is the only BigQuery type Malloy reads as a
@@ -954,6 +968,7 @@ export interface BigIntegerReadOptions {
 function exactWarehouseCast(
    dialect: unknown,
    nativeType: string | undefined,
+   inRecord = false,
 ): string | undefined {
    if (typeof dialect !== "string") return undefined;
    if (!nativeType?.trim()) {
@@ -967,6 +982,15 @@ function exactWarehouseCast(
       !/^decimal\b/i.test(nativeType.trim())
    ) {
       return undefined;
+   }
+   // A sum of BIGINTs, stored as a type Malloy reads as a float.
+   const { bigIntegerSumType, bigIntegerSumCast } = capabilitiesOf(dialect);
+   const spelled = (type: string) => type.replace(/\s+/g, "").toLowerCase();
+   if (
+      bigIntegerSumType !== undefined &&
+      spelled(nativeType) === spelled(bigIntegerSumType)
+   ) {
+      return bigIntegerSumCast ?? (inRecord ? undefined : NUMERIC_AS_BIGINT);
    }
    try {
       return isBigIntegerField(

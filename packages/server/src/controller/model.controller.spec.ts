@@ -53,6 +53,8 @@ function buildController(
          getModelDef: () => undefined,
          // A model with nothing in it: no entry built over another.
          servedModelDefText: () => '{"contents":{}}',
+         joinTargets: () => new Set(),
+         publishedSourceIds: () => new Set(),
          annotationFacts: () => ({
             indexed: new Map(),
             declarationOf: () => undefined,
@@ -60,6 +62,7 @@ function buildController(
          ...model,
       }),
       getModelFileText,
+      hiddenSources: async () => new Set(),
       importedModelPaths: () => imports,
       isBuildPlanUnavailable: () => plan.getBuildPlan === undefined,
       ...plan,
@@ -320,10 +323,13 @@ describe("GET …/models/{path} error mapping", () => {
                      getType: () => "model",
                      assertFileOnSurface: () => {},
                      showsFileText: () => true,
+                     joinTargets: () => new Set(),
+                     publishedSourceIds: () => new Set(),
                      getModel: async () => {
                         throw error;
                      },
                   }),
+                  hiddenSources: async () => new Set(),
                   getModelFileText: async () => "",
                };
             },

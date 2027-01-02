@@ -7,6 +7,7 @@ import {
    type Binding,
    EMPTY_SNAPSHOT,
    heldReadBinding,
+   isBoundIn,
    makeSnapshot,
    pin,
 } from "./binding";
@@ -214,4 +215,13 @@ describe("heldReadBinding", () => {
       } as never);
       expect(b?.retypedColumns).toBeUndefined();
    });
+});
+
+it("names a bound table on its own connection alone", () => {
+   const snapshot = makeSnapshot([binding("a")], { h_a: {}, h_b: {} } as never);
+   expect(isBoundIn(snapshot, "warehouse", "h_a")).toBe(true);
+   expect(isBoundIn(snapshot, "other", "h_a")).toBe(false);
+   // An entry with no binding does not say its connection.
+   expect(isBoundIn(snapshot, "other", "h_b")).toBe(true);
+   expect(isBoundIn(snapshot, "warehouse", "h_c")).toBe(false);
 });

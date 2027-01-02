@@ -102,6 +102,8 @@ beforeEach(async () => {
          putInputObservations: async () => {},
       }),
       connections: () => ({
+         edits: () => 0,
+         openedDialect: () => undefined,
          settings: () => ({
             config: WAREHOUSE as never,
             editedAt: new Date(0),

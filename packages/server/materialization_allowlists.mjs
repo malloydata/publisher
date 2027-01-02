@@ -350,7 +350,7 @@ export const RATCHET_CONNECTION_TYPE_LITERALS = {
    "service/connections/connection.ts": { count: 16, step: "D3" },
    // the DuckDB API surface, the proxy's postgres-only rule, the declarable
    // destination types and the package sandbox's name.
-   "service/connections/connection_config.ts": { count: 11, step: "D3" },
+   "service/connections/connection_config.ts": { count: 10, step: "D3" },
    // the listings whose record members are already read (BigQuery's, a
    // remote Publisher's).
    "service/connections/db_utils.ts": { count: 2, step: "D3" },

@@ -154,6 +154,8 @@ const INVENTORY: Record<string, string> = {
       "unbrokered: an extract destination's DuckLake catalog, on its DuckDB session",
    "storage/duckdb/schema.ts":
       "unbrokered: Publisher's own store, on its DuckDB client",
+   "storage/duckdb/VersionContractRepository.ts":
+      "unbrokered: Publisher's own store, on its catalog driver's client",
    "storage/migrations/introspect.ts":
       "unbrokered: Publisher's own store, on its catalog driver's client",
    "storage/migrations/runner.ts":
@@ -189,8 +191,6 @@ const INVENTORY: Record<string, string> = {
       "unbrokered: BigQuery",
    "service/core/reserved_catalog_names.ts":
       "stay: a list of reserved catalog names; runs no SQL",
-   "retrieval/index/row_diff.ts":
-      "unbrokered: the retrieval index's own DuckDB store",
 };
 
 /** The source with its comments removed, so a word in a comment is not SQL. */

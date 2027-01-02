@@ -13,6 +13,7 @@ import {
    PUBLISHER_CONFIG_NAME,
 } from "./constants";
 import { logger } from "./logger";
+import type { TableMoves } from "./storage/DatabaseInterface";
 import {
    describeSource,
    referencedVariable,
@@ -146,6 +147,7 @@ export type Environment = {
    connections?: Connection[];
    storageDestinations?: Connection[];
    syncs?: ApiSync[];
+   tableMoves?: TableMoves;
 };
 
 /**
@@ -190,6 +192,8 @@ export type ProcessedEnvironment = {
    storageDestinations: ApiConnection[];
    /** Present only when the file declares `syncs`; checked when the environment is written. */
    syncs?: ApiSync[];
+   /** As the file gives it; checked when the environment is written. Absent: `refuse`. */
+   tableMoves?: TableMoves;
 };
 
 export type ProcessedPublisherConfig = {
@@ -2036,6 +2040,9 @@ export const getProcessedPublisherConfig = (
          ...(environment.syncs === undefined
             ? {}
             : { syncs: environment.syncs as ApiSync[] }),
+         ...(environment.tableMoves === undefined
+            ? {}
+            : { tableMoves: environment.tableMoves }),
          ...(resolvedTheme ? { theme: resolvedTheme } : {}),
       });
    }

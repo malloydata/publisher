@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { logger } from "../../logger";
-import { EnvironmentRecord } from "../DatabaseInterface";
+import { EnvironmentRecord, type TableMoves } from "../DatabaseInterface";
 import type { CatalogDriver, CatalogQueries } from "../catalog_driver";
 import type { RevisionedWrite } from "../revision";
 import { deleteEnvironmentSecrets } from "../secrets";
@@ -38,8 +38,8 @@ export class EnvironmentRepository {
    async createEnvironment(
       environment: Omit<
          EnvironmentRecord,
-         "id" | "createdAt" | "updatedAt" | "revision"
-      > & { id?: string },
+         "id" | "createdAt" | "updatedAt" | "revision" | "tableMoves"
+      > & { id?: string; tableMoves?: TableMoves },
    ): Promise<EnvironmentRecord> {
       const id = environment.id ?? newId();
       const now = new Date();
@@ -53,8 +53,7 @@ export class EnvironmentRepository {
                environment.name,
                environment.path,
                environment.description || null,
-               // No wire-shaped JSON in the row (docs/publisher-v1.md, step 3).
-               null,
+               environmentMetadata(environment),
                now.toISOString(),
                now.toISOString(),
             ],
@@ -63,6 +62,7 @@ export class EnvironmentRepository {
          return {
             id,
             ...environment,
+            tableMoves: environment.tableMoves ?? "refuse",
             createdAt: now,
             revision: 1,
             updatedAt: now,
@@ -98,6 +98,11 @@ export class EnvironmentRepository {
             name: updates.name !== existing.name ? updates.name : undefined,
             path: updates.path !== existing.path ? updates.path : undefined,
             description: updates.description,
+            metadata:
+               updates.tableMoves !== undefined &&
+               updates.tableMoves !== existing.tableMoves
+                  ? environmentMetadata(updates)
+                  : undefined,
          },
          [],
          options,
@@ -156,12 +161,35 @@ export class EnvironmentRepository {
    }
 }
 
+/**
+ * The row's `metadata`: a setting that is not its default, and no wire-shaped JSON
+ * (docs/publisher-v1.md, step 3). Null: each has its default.
+ */
+export function environmentMetadata({
+   tableMoves,
+}: Partial<Pick<EnvironmentRecord, "tableMoves">>): string | null {
+   return tableMoves === "follow" ? JSON.stringify({ tableMoves }) : null;
+}
+
+/** What cannot be read is the default, which refuses. */
+function tableMovesOf(metadata: unknown): TableMoves {
+   try {
+      const kept: unknown =
+         typeof metadata === "string" ? JSON.parse(metadata) : metadata;
+      const { tableMoves } = (kept ?? {}) as { tableMoves?: unknown };
+      return tableMoves === "follow" ? "follow" : "refuse";
+   } catch {
+      return "refuse";
+   }
+}
+
 function mapToEnvironment(row: Row): EnvironmentRecord {
    return {
       id: row.id as string,
       name: row.name as string,
       path: row.path as string,
       description: row.description as string | undefined,
+      tableMoves: tableMovesOf(row.metadata),
       ...rowTimestamps(row),
       ...rowRevision(row),
    };

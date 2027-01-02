@@ -138,6 +138,27 @@ describe("x-audience on every error field", () => {
       },
    );
 
+   it("keeps a version's missing inputs from the gateway's customers", () => {
+      const schemas = readSpec("api-doc.yaml").components!.schemas!;
+      const audienceOf = (schema: string, property: string) =>
+         (schemas[schema].properties as Record<string, Schema>)[property][
+            "x-audience"
+         ];
+      for (const [schema, property] of [
+         ["Package", "missingInputs"],
+         ["Error", "missingInputs"],
+         ["MissingInput", "connectionName"],
+         ["MissingInput", "handle"],
+         ["MissingInput", "reason"],
+      ]) {
+         expect([schema, property, audienceOf(schema, property)]).toEqual([
+            schema,
+            property,
+            "host",
+         ]);
+      }
+   });
+
    it("reaches v1's per-reason details components through Error.details", () => {
       const fields = errorFields(readSpec("api-doc.v1.yaml")).map(
          ({ field }) => field,

@@ -5,8 +5,9 @@
  * The numbers of an inlined join, read from a stored table on Postgres.
  *
  * Each query is asked live, before the build, and again after it. The answers must be
- * equal, and the spec says which of them the table gives. The data has large whole
- * numbers, decimals and a row with no match.
+ * equal, and the spec says which of them the table gives. Two keys are 9007199254740992
+ * (2^53) and the next one, two are near 6 * 10^18, two decimals have 20 digits, and one
+ * row of `facts` matches no account.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a server the test may create and
  * drop databases on.

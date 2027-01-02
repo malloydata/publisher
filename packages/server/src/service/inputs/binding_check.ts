@@ -33,13 +33,14 @@ import type {
 } from "./contract";
 import type { InputKind } from "../model/ir/column_reads";
 // The leaf modules, not the barrel: the barrel imports this module's callers.
-import type { UnplannedReason } from "../materialization/domain/binding";
+import { UNDER_REFUSE } from "../materialization/domain/never_live";
+import type { RefusedReason } from "../materialization/domain/types";
 import { capabilitiesOf } from "../materialization/domain/dialect";
 import { releaseSpelling } from "../materialization/domain/native_synonyms";
 import { nativeRelation } from "./native_relation";
 import { currentRelease, releaseText } from "./release";
 import { redactSecrets } from "../../redaction";
-import { findingWording } from "../../finding_wording";
+import { callerWording, findingWording } from "../../finding_wording";
 import {
    columnNamed,
    diffColumns,
@@ -275,7 +276,7 @@ const EXACT_NATIVE_DIALECTS: ReadonlySet<string> = new Set([
  * synonyms are folded only within a dialect, so across a change of
  * dialect only case and spacing are.
  */
-function sharedDialect(a: unknown, b: unknown): string | undefined {
+export function sharedDialect(a: unknown, b: unknown): string | undefined {
    const x = dialectOf(a);
    return x !== undefined && x === dialectOf(b) ? x : undefined;
 }
@@ -1317,15 +1318,36 @@ export function tableExpiredFinding(
 }
 
 /**
- * Why a table that must not be answered live has none, where the build plan holds
- * no table for it: waiting repairs neither, so it says what does.
+ * What is said of a source that may answer live and is refused: a plan left out the
+ * stored view, query or rollup over it that may not.
  */
-export function unplannedTableWhy(reason: UnplannedReason): string {
-   const never =
-      "It never answers live (its freshness.fallback is refuse), and no build is planned for it: ";
-   return reason === "upstream_unread"
-      ? `${never}the columns of a table it reads could not be read from the database's catalog. This does not clear by itself. Once the database answers, reload the package, which reads them again, and then build it.`
-      : `${never}its table has no address. This does not clear by itself. The package's not-built warning says what to change.`;
+export function leftOutWording(
+   /** Those that the caller may be told of. */
+   results: readonly string[],
+   /** Whether the caller is told of that source, not of one that reads it. */
+   isNamed: boolean,
+): Pick<LoadFinding, "message" | "why"> {
+   const names = results.map((name) => JSON.stringify(name)).join(", ");
+   const what = `A stored view, query or rollup of ${isNamed ? "it" : "a source it reads"}`;
+   return {
+      message: `${what} is not planned yet.`,
+      why: `${what}${names && ` (${names})`} never answers live (its freshness.fallback is refuse), and the package's build plan does not hold it yet. Until it does, the source is answered only from a stored table that holds its rows. The package's build-plan-incomplete warning (build-plan-unavailable when nothing could be planned) says why.`,
+   };
+}
+
+/**
+ * Why a table that must not be answered live has none, where the build plan holds no
+ * table for it: the refusal's code and its fixed sentence, never the refusal's own text,
+ * which can name a gate or a table. Waiting repairs none, so it says what does.
+ */
+export function unplannedTableWhy(reason: RefusedReason): string {
+   const under = UNDER_REFUSE[reason];
+   const why = under === "answered" ? "it is refused." : under.why;
+   const repair =
+      reason === "upstream_unread"
+         ? "Once the database answers, reload the package, which reads them again, and then build it."
+         : "The package's not-built warning says what to change.";
+   return `It never answers live (its freshness.fallback is refuse), and no build is planned for it (${reason}): ${why} This does not clear by itself. ${repair}`;
 }
 
 /**
@@ -1336,7 +1358,7 @@ export function unplannedTableWhy(reason: UnplannedReason): string {
  * manifest left out and which a gateway strips.
  */
 export function statusFinding(finding: LoadFinding): LoadFinding {
-   const words = findingWording(finding.code);
+   const words = callerWording(finding);
    return {
       id: finding.id,
       scope: finding.scope,

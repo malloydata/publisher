@@ -37,21 +37,21 @@ import type {
    SQLSourceDef,
    TableSourceDef,
 } from "@malloydata/malloy";
+import { databaseBusyMarker } from "../../errors";
 import { logger } from "../../logger";
 import { packageLoadTimes } from "../../package_load_metrics";
 import { redactSecrets } from "../../redaction";
 import { isMaybeHidden } from "../../relation_errors";
+import { isTransientDatabaseMessage } from "../../transient_database_errors";
 import { canonicalJson } from "../address/digest";
+import { underBigQueryProject } from "../connections/connection_type";
 import { within } from "../core/deadline";
 import { savedTargetPath } from "../core/saved_target";
-import {
-   bigQueryDefaultProject,
-   connectionConfigOf,
-   underBigQueryProject,
-} from "../connections/connection_type";
+import { ConnectionsEndedError } from "../core/unless_aborted";
 import {
    copiedTargetSchema,
    predictedTargetSchema,
+   targetSchemaOfJob,
 } from "../extracts/extract_binding";
 import { extractTargetTableOf } from "../extracts/extract_scan";
 import { runBounded } from "../materialization/domain/bounded_pool";
@@ -62,6 +62,7 @@ import {
    type UpstreamTable,
    upstreamTableKey,
 } from "../materialization/domain/upstream_schemas";
+import type { OwnQueryCompiled } from "../extracts/own_query";
 import { inputKey, readKey } from "../model/ir/column_reads";
 import { hasCredential, INSTEAD_OF_CREDENTIAL } from "./embedded_credential";
 import {
@@ -70,11 +71,12 @@ import {
    type ContractColumn,
    contractColumnOf,
    type ContractRelease,
+   dialectsOf,
    type InputContract,
+   listedDialects,
    type VersionContract,
 } from "./contract";
 import { heldByContract } from "./contract_config";
-import { ContractSchemas } from "./contract_schemas";
 import {
    defShape,
    rawTypeRefusal,
@@ -97,7 +99,13 @@ import {
 
 /** What a compile in the load worker asks for (`compile/saves/`, which imports this directory). */
 type WantedInput = { connection: string } & (
-   | { kind: "table"; dialect: string; name: string }
+   | {
+        kind: "table";
+        dialect: string;
+        name: string;
+        /** Of an extract's target: its query, which the job compiled. */
+        compiled?: OwnQueryCompiled;
+     }
    | { kind: "sql"; dialect: string; sql: string }
    /** Its dialect. */
    | { kind: "connection" }
@@ -142,6 +150,10 @@ export interface NativeTypeReader {
    tables(tables: UpstreamTable[]): Promise<UpstreamSchemaReadings>;
    output(connectionName: string, selectStr: string): Promise<OutputTypes>;
 }
+
+/** Whether the database had no room, or was not reached, so that a later read may be answered. */
+export const isForNow = (why: string): boolean =>
+   databaseBusyMarker(why) !== undefined || isTransientDatabaseMessage(why);
 
 /** Why an input keeps its capture from being whole. */
 type MissingReason = "table_unreadable" | "sql_refused" | "not_finished";
@@ -251,6 +263,7 @@ export function contractFrom(
    {
       needsTypes,
       over,
+      dialects = new Map(),
    }: {
       /** Published on this release or a later one (`VersionContract.needsTypes`). */
       needsTypes?: boolean;
@@ -260,8 +273,11 @@ export function contractFrom(
        * input read only now is then judged less strictly, never more.
        */
       over?: VersionContract;
+      /** Of each connection that the files name. What `over` and the inputs say stands. */
+      dialects?: ReadonlyMap<string, string>;
    } = {},
 ): VersionContract {
+   const held = dialectsOf({ connections: over?.connections, inputs });
    return {
       ...(over ?? {
          formatVersion: CONTRACT_FORMAT_VERSION,
@@ -269,6 +285,7 @@ export function contractFrom(
          capturedBy,
       }),
       inputs,
+      connections: listedDialects(new Map([...dialects, ...held])),
       upstreamSchemas: nativeTypes,
       ...(needsTypes
          ? { needsTypes: true as const, holdsExtractInputs: true as const }
@@ -308,10 +325,16 @@ interface ReadLimits {
 
 const NOT_IN_TIME = "It was not read in time.";
 
-const PROJECT_CHANGED =
-   "The BigQuery project of its connection was changed after this version was published, and the version reads other tables of the connection in the project from before.";
-
 const HOLDS_CREDENTIAL = `It has a password or a signed link written into it. ${INSTEAD_OF_CREDENTIAL}`;
+
+const ANOTHER_KIND =
+   "Its connection is another kind of database now than the contract says.";
+
+const BECAME_ANOTHER_KIND =
+   "Its connection became another kind of database while the version's inputs were read.";
+
+const LEFT =
+   "Its connection names another project now than the one that the contract's tables are in. Set the project back, or publish a new version.";
 
 const AFTER_FINISH =
    "This version's capture is finished, and no compile of it asked for this before.";
@@ -372,24 +395,55 @@ export class Capture {
        * that is bound. For a run: no contract holds them.
        */
       private readonly takesCopies = false,
-      /** `isOwn`: this server captured `file` itself. */
-      from?: { isOwn?: boolean },
+      /** Where `file` is known to be read, as for `ContractSchemas`. */
+      readAt?: Parameters<typeof heldByContract>[1],
+      /** Those on which no table is read that is asked for without its project. */
+      left: ReadonlySet<string> = new Set(),
    ) {
       this.file = file;
-      const inFile = file && heldByContract(file, from);
+      const inFile = file && heldByContract(file, readAt);
+      const inContract = dialectsOf(file);
+      const dialects = new Map(inContract);
       this.#lookup = lookup;
       this.#held = (connection) => {
          const held = inFile?.(connection);
+         const { name, dialectName } = connection;
+         // One connection has one dialect in a contract, so nothing of another is added.
+         const dialect = dialects.get(name) ?? dialectName;
+         dialects.set(name, dialect);
+         const isAnotherKind = dialect !== dialectName;
+         const answer = <S extends TableSourceDef | SQLSourceDef>(
+            kind: "table" | "sql",
+            asked: string,
+            unread?: { refused: string; unfinished?: true },
+         ) =>
+            this.#answer<S>(
+               connection,
+               kind,
+               asked,
+               isAnotherKind
+                  ? {
+                       refused: inContract.has(name)
+                          ? ANOTHER_KIND
+                          : BECAME_ANOTHER_KIND,
+                       unfinished: true,
+                    }
+                  : unread,
+            );
          return {
-            table: (path) =>
-               held?.table(path) ??
-               (from?.isOwn
-                  ? this.#inChangedProject(connection, path)
-                  : undefined) ??
-               this.#answer<TableSourceDef>(connection, "table", path),
+            table: (path) => {
+               const found = held?.table(path);
+               if (found && !("unfinished" in found)) return found;
+               const isLeft =
+                  left.has(name) &&
+                  underBigQueryProject("p", path) !== undefined;
+               const unread = isLeft
+                  ? { refused: LEFT, unfinished: true as const }
+                  : found;
+               return answer<TableSourceDef>("table", path, unread);
+            },
             sql: async (text) =>
-               (await held?.sql(text)) ??
-               this.#answer<SQLSourceDef>(connection, "sql", text),
+               (await held?.sql(text)) ?? answer<SQLSourceDef>("sql", text),
          };
       };
       this.source = new SchemaSource(lookup, this.#held, this.#onMiss);
@@ -473,7 +527,11 @@ export class Capture {
          connection = await this.#lookup(input.connection);
       } catch (error) {
          const read = this.#unread(input, messageOf(error));
-         if (!this.#notOpened.has(input.connection)) {
+         // One that a stopped load left says nothing of the connection.
+         if (
+            !(error instanceof ConnectionsEndedError) &&
+            !this.#notOpened.has(input.connection)
+         ) {
             this.#notOpened.add(input.connection);
             logger.warn("A connection that a package reads cannot be opened", {
                connectionName: input.connection,
@@ -499,7 +557,12 @@ export class Capture {
             ? { schema: read.structDef }
             : { refused: redactSecrets(read.error) };
       }
-      const target = await this.#target(connection, input.name);
+      const target = await this.#target(
+         connection,
+         input.name,
+         () => targetSchemaOfJob(connection, input.name, input.compiled),
+         input.compiled !== undefined && "isUnread" in input.compiled,
+      );
       if (target) {
          return "error" in target
             ? { refused: redactSecrets(target.error) }
@@ -553,12 +616,21 @@ export class Capture {
       if (of) of.isUnanswered = true;
    }
 
+   /** `read`, which a target's read may start for others: what it lacks is not that target's. */
+   ofNoTarget<T>(read: () => T): T {
+      return this.#ofTarget.exit(read);
+   }
+
    /** What `path` gives when an extract of the version writes it. */
-   async #target(connection: InfoConnection, path: string) {
-      const of = { isUnanswered: false };
-      const target = await this.#ofTarget.run(of, () =>
-         predictedTargetSchema(connection, path),
-      );
+   async #target(
+      connection: InfoConnection,
+      path: string,
+      /** By default its query compiles here, as the texts written for the files need. */
+      columns = () => predictedTargetSchema(connection, path),
+      isUnanswered = false,
+   ) {
+      const of = { isUnanswered };
+      const target = await this.#ofTarget.run(of, columns);
       if (target && "error" in target && of.isUnanswered) {
          const copied = await this.#copyOf(connection, path);
          if (copied) return copied;
@@ -688,54 +760,29 @@ export class Capture {
    }
 
    /**
-    * Refuses a table that the file lacks and that is named without its project, where
-    * the file holds others of the connection in a project from before: the two would
-    * be of two projects.
+    * The stored answer, or undefined for the caller to read it and store it. Given
+    * `unread`, that is the answer, and nothing is read.
     */
-   #inChangedProject(
-      connection: InfoConnection,
-      path: string,
-   ): { refused: string } | undefined {
-      const { name, dialectName: dialect } = connection;
-      const project = bigQueryDefaultProject(connectionConfigOf(connection));
-      if (
-         !this.file ||
-         project === undefined ||
-         underBigQueryProject(project, path) === undefined
-      ) {
-         return undefined;
-      }
-      const on = { name, bigQueryProject: project };
-      const moved = readInAnotherProject(this.file, on);
-      if (moved.length === 0) return undefined;
-      const answer = { refused: `${PROJECT_CHANGED} ${projectAdvice(moved)}` };
-      const key = readKey(name, "table", path);
-      if (!this.#finished && !this.#asked.has(key)) {
-         this.#asked.set(key, {
-            connectionName: name,
-            kind: "table",
-            asked: path,
-            dialect,
-            answer,
-         });
-      }
-      return answer;
-   }
-
-   /** The stored answer, or undefined for the caller to read it and store it. */
    #answer<S extends TableSourceDef | SQLSourceDef>(
       { name: connectionName, dialectName: dialect }: InfoConnection,
       kind: "table" | "sql",
       asked: string,
+      unread?: Extract<Asked["answer"], { refused: string }>,
    ): { schema: S } | { refused: string } | undefined {
       const key = readKey(connectionName, kind, asked);
       const held = this.#asked.get(key);
       if (!held?.answer) {
          if (this.#finished) return { refused: AFTER_FINISH };
          if (!held) {
-            this.#asked.set(key, { connectionName, kind, asked, dialect });
+            this.#asked.set(key, {
+               connectionName,
+               kind,
+               asked,
+               dialect,
+               ...(unread && { answer: unread }),
+            });
          }
-         return undefined;
+         return unread;
       }
       // A copy: a compile adds to the schema it is given.
       return "refused" in held.answer
@@ -820,7 +867,8 @@ export class Capture {
          if (!answer) missing.push(missingInput(from, "not_finished"));
          else if ("refused" in answer) {
             missing.push(
-               answer.unfinished
+               answer.unfinished ||
+                  (!answer.isForbidden && isForNow(answer.refused))
                   ? missingInput(from, "not_finished", answer.refused)
                   : from.kind === "table"
                     ? missingInput(
@@ -1049,42 +1097,6 @@ export function askedFor(input: InputContract): string[] {
       ...(input.alsoAskedAs ?? []),
    ];
 }
-
-/** `path`, as models name it, and where the contract holds it. */
-interface MovedTable {
-   path: string;
-   handle: string;
-}
-
-/**
- * The tables that `contract`, which this server captured, holds under another BigQuery
- * project than `bigQueryProject`, which connection `name` names now.
- */
-export function readInAnotherProject(
-   contract: VersionContract,
-   { name, bigQueryProject }: { name: string; bigQueryProject: string },
-): MovedTable[] {
-   const schemas = new ContractSchemas(contract, { isOwn: true });
-   const on = {
-      name,
-      connectionType: "bigquery",
-      bigQueryProject,
-      extractAddresses: new Map<string, string>(),
-   };
-   const asked = contract.inputs
-      .filter((i) => i.kind === "table" && i.connectionName === name)
-      .flatMap(askedFor);
-   return [...new Set(asked)].flatMap((path) => {
-      const held = schemas.heldTable(on, path);
-      return held?.isMoved ? [{ path, handle: held.handle }] : [];
-   });
-}
-
-/** What to do about `moved`. No setting leads back to where none named a project. */
-export const projectAdvice = (moved: readonly MovedTable[]): string =>
-   moved.some(({ handle }) => handle.startsWith("`{{projectId}}`"))
-      ? "Publish a new version."
-      : "Set the connection's project back, or publish a new version.";
 
 /** `held` as it is, with the columns that only `input` watches. */
 function withColumnsOf(

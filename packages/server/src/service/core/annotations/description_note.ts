@@ -5,9 +5,10 @@
  * The deprecated description spellings on a given. `#(doc)` is the one
  * description of what it sits on, a given's helper text included, so the two
  * spellings a given's helper text used to take warn as
- * `description-deprecated`, each with the exact `#(doc)` line to write. They
- * are in use, so until 0.33.0 refuses a new publish with them a given with no `#(doc)`
- * still takes its helper text from them ({@link givenHelperText}):
+ * `description-deprecated`, each with the exact `#(doc)` line to write. A new
+ * publish with them is refused (`newPublishRefusals`); a published version
+ * still has them, so a given with no `#(doc)` takes its helper text from
+ * them ({@link givenHelperText}):
  *
  *  - `#(description="…")`, an app route that never existed (Malloy reports a
  *    value of more than one word as `malformed-route`), and `#(description) …`.
@@ -21,7 +22,7 @@
 
 import type { DocumentLocation } from "@malloydata/malloy";
 import {
-   newPublishRefused,
+   NEW_PUBLISH_REFUSED,
    payloadsOnRoute,
    publisherRouteOf,
    type AnnotationFinding,
@@ -31,14 +32,14 @@ import { docOf } from "./doc_note";
 import { hasEnvReference, parseBounded, tagText } from "./motly";
 
 /** Every deprecated description spelling warns with this code. */
-const DESCRIPTION_DEPRECATED_CODE = "description-deprecated";
+export const DESCRIPTION_DEPRECATED_CODE = "description-deprecated";
 
 /** What every deprecated description spelling's warning says. */
 const DEPRECATED =
    "is deprecated: a given's helper text is its `#(doc)`, the one description; " +
-   newPublishRefused("0.33.0");
+   NEW_PUBLISH_REFUSED;
 
-/** The key a given's `#` control tag reads only until 0.33.0. */
+/** The key a given's `#` control tag reads only in a version published before. */
 export const RETIRED_GIVEN_TAG_KEY = "description";
 
 /** `#(description`, spaced or glued, at either level: the deprecated route spelling. */
@@ -47,6 +48,10 @@ const DESCRIPTION_ROUTE = /^#{1,2}\|?\s*\(\s*description\b/i;
 /** `#(description="…")`, `#(description: '…')` or `#(description=Region)`: the value. */
 const GLUED_VALUE =
    /^#{1,2}\|?\s*\(\s*description\s*[=:]\s*(?:(["'])((?:\\.|(?!\1)[^\\\r\n])*)\1|([^\s()"']+)\s*\))/i;
+
+/** `#(description "…")` or `#(description Region)`: the text inside the brackets, which was never read. */
+const BRACKETED_TEXT =
+   /^#{1,2}\|?\s*\(\s*description\s+(?:(["'])((?:\\.|(?!\1)[^\\\r\n])*)\1\s*|([^\s()"'=:][^()"'=:\r\n]*))\)$/i;
 
 /** `#(description) …`: the text after the route. */
 const ROUTED_TEXT = /^#{1,2}\|?\s*\(\s*description\s*\)\s*([\s\S]*)$/i;
@@ -88,6 +93,8 @@ interface GivenNote {
 interface OldSpelling {
    /** Its text; undefined for one that says nothing or cannot be read here. */
    said?: string;
+   /** The text a reader of it never saw: only the line to write shows it. */
+   unread?: string;
    /** It says something, or should: `description=""` is only dropped. */
    asks: boolean;
    message: string;
@@ -303,7 +310,7 @@ function rewriteOf(
          ? `${old.drop}: ${whose} \`#(doc)\` already describes it`
          : `${old.drop}: ${whose} helper text is read from another note`;
    }
-   const line = docLine(old.said);
+   const line = docLine(old.said ?? old.unread);
    if (rest.count > 0) {
       return (
          `no one line keeps the text of every given this note is on, so write ` +
@@ -331,8 +338,11 @@ function oldSpelling(note: string): OldSpelling | undefined {
       const said = glued
          ? (glued[3] ?? glued[2].replace(/\\(.)/g, "$1"))
          : unquoted(ROUTED_TEXT.exec(text)?.[1] ?? "");
+      const inBrackets = BRACKETED_TEXT.exec(text);
+      const unread = inBrackets?.[3] ?? inBrackets?.[2].replace(/\\(.)/g, "$1");
       return {
          said: said.trim() || undefined,
+         ...(unread ? { unread } : {}),
          asks: true,
          message: `\`${text.split(/\r?\n/, 1)[0] ?? ""}\` ${DEPRECATED}`,
          drop: "remove it",

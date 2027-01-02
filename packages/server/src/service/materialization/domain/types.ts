@@ -267,6 +267,11 @@ export interface FreshnessAwareManifestEntry {
     */
    builtAddress?: string;
    /**
+    * The wire entry's `builtTargetTag`, for a run that carries the entry:
+    * nothing compares it.
+    */
+   builtTargetTag?: string;
+   /**
     * The wire entry's `upstreamSchemas`, on an entry with a `ledger`: the
     * upstream types an incremental refresh compares when that ledger records
     * none (run/live_upstream_types.ts, `typesOfEntry`).

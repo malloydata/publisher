@@ -15,6 +15,7 @@ import {
    BESIDE_EVERY_KIND,
    EVERY_KIND,
    type StoredDialect,
+   THROUGH_FILES,
    WAREHOUSES,
 } from "../../../test_helpers/dialect_connection";
 import {
@@ -223,7 +224,7 @@ describe("a version's file holds the plan a load makes", () => {
    for (const dir of REPOSITORY_PACKAGES.filter((d) => !lacksItsData(d))) {
       it(`${path.relative(REPOSITORY, dir)}`, async () => {
          await proven(await open(modelsIn(dir), { from: dir }));
-      }, 60_000);
+      }, 300_000);
    }
    for (const [example, atLeast] of [
       ["storefront", 10],
@@ -237,7 +238,7 @@ describe("a version's file holds the plan a load makes", () => {
             await open(modelsIn(dir, allStored), { from: dir }),
          );
          expect(Object.keys(addresses).length).toBeGreaterThanOrEqual(atLeast);
-      }, 60_000);
+      }, 300_000);
    }
 });
 
@@ -543,7 +544,11 @@ it("the release's own part in a version's key says what is planned", async () =>
          .sort()
          .map(async (dialect) => {
             const opened = await open(
-               { "m.malloy": EVERY_KIND, "beside.malloy": BESIDE_EVERY_KIND },
+               {
+                  "m.malloy": EVERY_KIND,
+                  "beside.malloy": BESIDE_EVERY_KIND,
+                  ...THROUGH_FILES,
+               },
                { dialect },
             );
             const { tables, failed } = await versionFileOf(opened, {

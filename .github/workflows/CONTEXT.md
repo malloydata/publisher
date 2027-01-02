@@ -27,19 +27,22 @@ suites, the skills, examples, scripts, CLI and create-malloy-package tests, and 
 integration and scaffolder e2e suites. Its callers pick one of two shapes with its inputs:
 
 - **`linux: true`** (`build.yml`, every PR and every push to `main`): the whole suite on Linux, split
-  into parallel jobs: `Linux: server component (1/3..3/3)`, `Linux: server unit (1/4..4/4)`,
+  into parallel jobs: `Linux: server component (1/3..3/3)`, `Linux: server unit (1/5..5/5)`,
   `Linux: server integration`, and `Linux: SDK, Console, skills, examples, scripts, CLI, scaffolder`. On the PR that introduced the split each ran 6-9 minutes, about 2 of them setup, and a PR waited about 12 minutes in all, against about 29 for the single Linux leg before.
   A gate job, `Platform: (ubuntu-latest)`, needs all of them and fails unless every one passed. It
   is the **only** required check for the suite (`Cross Platform Tests / Platform: (ubuntu-latest)`,
   the name the single Linux leg had before the split), so regrouping or resharding never touches
   branch protection. Do not make the individual groups required.
 - **`macos_windows: true`**: the whole suite on macOS and Windows, split the same way, with the
-  Windows Defender, `D:` profile and time-zone handling it needs, in eight jobs of one matrix:
-  `Platform: (<os>) server (N/M)`, four shards on Windows and three on macOS, each running its shard
+  Windows Defender, `D:` profile and time-zone handling it needs, in nine jobs of one matrix:
+  `Platform: (<os>) server (N/M)`, five shards on Windows and three on macOS, each running its shard
   of the unit, component and integration suites side by side, and the client suites (SDK, Console,
   skills, examples, scripts, CLI), in a job of their own on Windows and in the last server shard
   on macOS, `Platform: (macos-latest) server (3/3), SDK, Console, skills, examples, scripts, CLI`
   (with two shards the first ran past its 45 minutes and was cancelled while passing).
+  On macOS a shard's unit specs run as two processes in turn, `unit-1` and `unit-2`, because one
+  process ran out of threads or memory near its end and Bun crashed. Each writes its own JUnit file.
+  On both systems a unit, component or integration process that writes none fails the job by name.
   A roll-up, `Platform: (macOS, Windows)`, needs every job that was asked for
   and fails unless every one passed (a cancelled or skipped job fails it); `release-gates.yml`
   marks the commit from the Windows one alone, so resharding never touches the gate. In one job per OS the
@@ -69,12 +72,12 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
   an unlabelled PR merge without them. The free plan runs at most five macOS jobs at a time
   across the organization and GitHub's macOS capacity is the scarcer (a macOS job that waits
   too long for a runner is cancelled: "The job was not acquired by Runner of type hosted"), so
-  macOS gets three jobs to Windows' five. Such a cancellation in a gate run is retried
+  macOS gets three jobs to Windows' six. Such a cancellation in a gate run is retried
   (`rerun-preempted.yml`); one in `release-macs.yml` holds nothing and is rerun by hand (see _Publishing_). The Windows shards are the long pole; all three
   suites are balanced by Linux's `shard-timings.json`, so refreshing it (below) is
   how to rebalance these too. It cannot help a slow machine: the same Mac shard has taken from 25 to
   more than 45 minutes, and a Windows shard of materialization specs takes nearly twice as long as on
-  Linux, so a macOS or Windows shard may take 60.
+  Linux, so the limit is 120 minutes for a macOS server shard and 90 for a Windows one.
 
 `landing-dry-run.yml` runs on each push to a release branch and runs no suite: it runs
 `scripts/release/landing-report.mjs --dry-run` for the branch, writes the report to the job summary,
@@ -96,7 +99,9 @@ local action `.github/actions/test-report` closes the job: it uploads those file
 specs in the job summary and as `::error` annotations on the check run, so a log GitHub cut off still
 says which spec failed. `scripts/release/watch-ci.mjs` prints those annotations under each failed
 check. A layer whose bun died before finishing (a spec that failed to load, a crash, a hang until
-the job timeout) writes no file; the summary says so by name. A hang inside one test is named by
+the job timeout), or that had no test to run, writes no file; the summary says so by name. Where the job kept that layer's log
+(the unit and component suites on macOS and Windows), it also names the last file started (or says that none was), how many
+files never ran and which tests had failed; bun prints no list of the files it has not reached. A hang inside one test is named by
 bun's own per-test timeout (the `--timeout` in each package's `test` script, or bun's 5 s default);
 leave those alone, some are long on purpose. Not covered: the SDK (its script chains several
 `bun test` runs), the example `node --test` runs, and the `bun test` steps of
@@ -394,7 +399,7 @@ When it skips:
 - `Release` and `DCO` are untouched: they run on every change.
 
 **A draft pull request runs a quick tier.** While `github.event.pull_request.draft` is true, only
-`Test gate`, `Docs checks`, `Typecheck`, `Lint and check formatting` and the four server unit shards
+`Test gate`, `Docs checks`, `Typecheck`, `Lint and check formatting` and the five server unit shards
 test; `Release`, `DCO` and the Trivy source scans run as always. Every other test job is skipped by
 its `if:`: `npx test` and `bun-direct test` come from `runtime_test_skipped`, `cross-platform-tests.yml`
 takes `unit_only: true` (its gate then requires only the unit shards), and the Playwright gate passes

@@ -467,6 +467,16 @@ Two ways to run Publisher in Docker: build the image from source, or pull the pr
 Docker Hub. Either way, the container's `WORKDIR` is `/publisher` (mount your `publisher.config.json`
 there), REST is on `:4000`, and MCP is on `:4040`.
 
+Inside the container MCP listens on loopback by default, where a published port does not reach it, so
+the commands below set `PUBLISHER_MCP_HOST=0.0.0.0`. The ports are published on `127.0.0.1` because
+neither REST nor MCP authenticates anyone by default, and whoever reaches a port can read what the
+models can: to serve other machines, put an authenticating gateway in front
+([security-posture.md](security-posture.md#operating-model-a-microservice-behind-your-gateway)).
+Publishing on `127.0.0.1` keeps other machines out, but not a web page in a browser on this one: on `0.0.0.0` the server does
+not check the `Host` name ([the trust boundary](security-posture.md#the-trust-boundary)). Setting
+`PUBLISHER_AUTH_BEARER_TOKENS` closes that, but then each client sends the token, and the Console works
+only through a proxy that adds it ([bearer tokens](security-posture.md#bearer-token-authentication)).
+
 Without that mount the server still starts and reports `operationalState: serving`, with no
 environments and an empty catalog. That is a supported way to run, since environments can be created
 over the API afterwards, so it is not treated as an error. Three places say so: a line
@@ -494,12 +504,18 @@ that uid. A new named volume is. One that an earlier image, which ran as root, w
 one-time chown; [`packages/server/README.docker.md`](../packages/server/README.docker.md#the-server-runs-as-a-non-root-user)
 has the command.
 
+To keep the store on a disk of its own, apart from the package copies, mount that disk and name it with
+`PUBLISHER_STORE_DIRECTORY`. Use a local disk, never a network share, and one server per store.
+[The store's directory](local-state.md#the-stores-directory) says what a start checks, how to move an
+existing store there, and what to do before a rollback.
+
 ### Build from source
 
 ```bash
 docker build -t malloy-publisher .
 docker run -d \
-  -p 4000:4000 -p 4040:4040 \
+  -p 127.0.0.1:4000:4000 -p 127.0.0.1:4040:4040 \
+  -e PUBLISHER_MCP_HOST=0.0.0.0 \
   -v $(pwd)/publisher.config.json:/publisher/publisher.config.json:ro \
   malloy-publisher
 ```
@@ -517,7 +533,8 @@ The official pre-built image is published to Docker Hub at
 ```bash
 docker pull ms2data/malloy-publisher
 docker run -d \
-  -p 4000:4000 -p 4040:4040 \
+  -p 127.0.0.1:4000:4000 -p 127.0.0.1:4040:4040 \
+  -e PUBLISHER_MCP_HOST=0.0.0.0 \
   -v $(pwd)/publisher.config.json:/publisher/publisher.config.json:ro \
   ms2data/malloy-publisher
 ```
@@ -540,7 +557,7 @@ but don't use them for new deployments.
 
 A ready-to-use Compose file lives at
 [`docker-compose.example.yml`](../docker-compose.example.yml) — it runs the pre-built image with both
-ports mapped, a healthcheck that needs `/health/liveness?strict=true` to answer `200` and `/api/v0/status` to
+ports published on `127.0.0.1`, a healthcheck that needs `/health/liveness?strict=true` to answer `200` and `/api/v0/status` to
 report `serving` or `throttled`, and a named volume for `publisher_data/` so
 first-boot package clones survive restarts. To use it:
 

@@ -186,6 +186,8 @@ describe("the versions that a start finds", () => {
          contentHash: "old",
          compilerOutput: "old",
          files: [],
+         readAt: [],
+         dialects: [],
       });
       const asked: string[] = [];
       const answer = await start({
@@ -614,7 +616,8 @@ source: kept is orders -> { group_by: region; aggregate: n }`,
 
 /** The environment, while its one connection does not open. */
 const away = async () => {
-   await keepContract({ ...(await server.contract()), inputs: [] });
+   const { connections: _, ...contract } = await server.contract();
+   await keepContract({ ...contract, inputs: [] });
    const config = new MalloyConfig({ connections: {} });
    config.wrapConnections(() => ({
       lookupConnection: () => Promise.reject(new Error("at secret.host")),

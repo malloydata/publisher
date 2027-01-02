@@ -380,7 +380,7 @@ extract's query reads as that query does not give it live, the whole extract is 
 origin, as an extract over no stored table is:
 
 - a number of an `inline=` join that the table does not give back exactly (a `bigint`, a `numeric`
-  with decimals, a `real`, or a number of a domain,
+  with decimals or of more than 15 digits, a `real`, or a number of a domain,
   [docs/materialization.md](materialization.md)), in an output, an aggregate or a filter;
 - a stored field that reads a name which an extension declares again;
 - a sum or an average, once per row of a join, of a stored field that reads that join
@@ -396,7 +396,8 @@ and the login of the connection must be able to read them. This is so where the 
 
 - **How to recognise it:** the extract's manifest entry has no `extract.upstreams`, its `dataAsOf` is
   the start of its own build, and the server's log has the warning "Extract is built from its
-  origin", with the extract's target.
+  origin", with the extract's target. Its `skipped` names each kind of stored table that could apply
+  and did not answer, with the code of why.
 - **Column types.** Each column has the type that it has in an extract over no stored table: on
   Postgres a `numeric(10,2)` is a `DECIMAL(10,2)`, an `integer` an `INTEGER` and a `bigint` a
   `BIGINT`. A copy built over the stored table can hold the same column as a `DOUBLE`, so the type of
@@ -508,7 +509,9 @@ source](#targets-and-running-them)), but a new upstream starts no build of it ei
 - **Under a host**, which extracts build, and when, is the host's choice. Each manifest entry's
   `extract.upstreams` records the upstream generation or stored table its build read, and its
   `dataAsOf` the oldest of theirs, so a host can compare them with what is bound now. Publisher
-  reports them; it does not act on them.
+  reports them; it does not act on them. Within one run the order of the instructions does not
+  matter: an extract is built after every extract and stored table of that run that it reads, and
+  reads the generation that run built.
 
 ## Declaring how a column compares
 
@@ -898,7 +901,7 @@ fingerprinter reads:
 | MySQL | host, port, database |
 | SQL Server | server and port, or instance; database |
 | MotherDuck | unsupported (see `extract-origin-unsupported`) |
-| DuckLake | data path, metadata schema, the catalog database's host, port and name. DuckLake is an origin only for a chained extract, read from its upstream's copy; the upstream's generation is not in the address (`extract.upstreams` records it) |
+| DuckLake | data path, metadata schema, the catalog database's host, port and name. DuckLake is an origin only for a chained extract, read from its upstream's copy. A chained extract's address also takes in the address of each extract it reads, so it moves when any extract under it moves. The upstream's generation is not in the address (`extract.upstreams` records it) |
 | DuckDB | its name, and each attachment's identity in its `attachedDatabases` (an Azure attachment's host, container and path, its SAS dropped); none when it has any `setupSQL`, which is not read for an identity yet, so an extract that reads it is refused (`extract-connection-identity-incomplete`), even when the `setupSQL` is only filler such as `SELECT 1` for a connection that reads files or URLs; read such data through the package's built-in `duckdb` connection, attach it with `attachedDatabases`, or extract from another connection; a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches, read once per package load (immutable within a version, so cached per version; an unversioned package's edited file is read again at its next reload, which watch mode runs on a save, and a build that reads a file edited since the load writes nothing and fails, asking for a reload, since its table's address names the file as the load read it); a file read by URL (a `file://` URL stays refused as an absolute path) as a warehouse table is by its name: a URL that `new URL()` cannot parse, or one with a query string or a fragment, is refused (`extract-origin-unsupported`); an `http` or `https` URL's identity is `new URL(url)` with its username and password cleared, serialized by `toString()`; a URL of any scheme is refused when its text contains whitespace or a control character (`new URL()` drops them, so two keys could collide), or when the text after `scheme://` and any userinfo contains `%` or has a `/`-segment equal to `.` or `..`, never rewritten into another key; a URL of any other scheme is also refused when it carries userinfo (in `abfss://container@account` the userinfo is the container, so it is neither kept nor cleared), and otherwise its identity is `new URL(url).toString()`, which lower-cases the scheme and percent-encodes, since a query can carry a credential (a presigned signature) or name the content (a version), which cannot be told apart: the ETag a build reads is recorded on the build as provenance, never in the address, so a remote update is new data for the next refresh and a load needs no network request |
 | `publisher` proxy | the remote's configured base URL, plus the remote environment and connection names, as written in the proxy's connection config (the parts of its `connectionUri`; its `accessToken` never). Read from the config alone, with no network call at load |
 | Other | its whole configuration, every secret field dropped |
@@ -918,6 +921,16 @@ earlier address answer 400 `BUILD_INSTRUCTIONS_INVALID`. After that 400, the 409
 with `extract-origin-changed`, the host reads the build plan again. While it cannot be made, because a database
 does not answer, the build plan keeps the earlier address, and each run that names it answers 409
 and tries to make the plan again.
+
+Where the edit also sends a table name that the extract reads to another table (another default project on
+BigQuery, or another storage destination), no build of it runs until the connection is set back, or a new
+version is published (a package with no version is reloaded instead): each fails with `load-table-resolves-elsewhere`
+([When a connection no longer fits a version](inputs.md#when-a-connection-no-longer-fits-a-version)). Its readers, and
+those of each extract that copies it, answer 409 `SOURCE_REFUSED` with that code too, also where another version of the
+package built a copy at the address. So do they where the server cannot tell which table the extract reads, while another name on the connection leads elsewhere. The exception
+is a contract that holds the name under two projects ([One name under two projects](inputs.md#when-a-connection-no-longer-fits-a-version)). An environment
+whose `tableMoves` is `follow` has the extract planned for the new project instead: a build writes a copy of the table there
+([When the versions follow a BigQuery project](inputs.md#when-the-versions-follow-a-bigquery-project)).
 
 A new address starts with no generation. Whatever moved it (an edit to the query or to a
 definition it reads, its `into=`, or a connection's dataset), its readers answer 409
@@ -995,6 +1008,36 @@ Each planned extract is a node of its origin connection's build graph, and its `
 the sources whose tables it reads. Within that graph it sits in a level after every level holding
 one of them, so a chained extract over an extract on the same connection follows it; an upstream in
 another graph is named in `dependsOn` alone.
+
+When the package's extracts could not be planned, the plan carries `extractsUnplanned: true` and
+holds the stored tables' part alone. That is the case when a published version is loaded, at a
+restart or on its first read, while a destination of its extracts cannot be opened. No extract is
+then in `sources`, in `refusedSources` or in a graph, and a package whose only tables are extracts
+answers an empty plan with the mark. The mark says the plan is silent on the extracts, not that the
+package declares none: keep every extract's copy, and build no extract from that plan. Reading
+`GET …/packages/{packageName}/build-plan` starts no planning, so the answer does not depend on
+who read the route before. A query on an extract of the package, or a run that builds the
+package, plans the extracts again, one planning at a time and ever less often (5 seconds after the
+first, doubling to 60): once the destination opens and a planning lands, the plan is whole and the
+field is absent. A package that nothing queries and no run builds can keep the mark until its
+version is loaded again. Up to 0.32.x the same read answered the plan without its extracts and with no
+mark. A standalone run is not changed: it plans its own extracts before it builds. One case
+plans nothing, as on 0.32.x: a standalone run whose `sourceNames` name an extract, in a package
+that also stores a table, answers 400 while the plan is marked, since the plan does not list the
+name, and trying it again does not end the mark. Run the package without that name, or query the
+extract, first. A `materializationSummary` is not changed: in this state it lists no extract, and
+carries no mark.
+
+A dry run (`POST …/packages?dryRun=true`) of a package whose extract's destination cannot be
+opened fails, and answers no plan. Its `buildPlan` can carry the mark only where the destination
+goes away between the dry run's compile and its planning; it then carries it also for a package
+whose only tables are extracts, where up to 0.32.x the dry run answered no `buildPlan`.
+
+While the planning that a load makes is still waiting on an origin or a destination that is slow
+to answer, the read answers 503 `BUILD_PLAN_REFRESHING` with `Retry-After`, as it did before. A
+read during a planning that a query or a run started answers the marked plan until that planning
+lands, and so does a read of a package whose destination took longer to open than its load
+waits.
 
 A dry-run publish (`POST …/packages?dryRun=true`) answers the plan with the extracts joined, also
 for a package whose only stored sources are extracts. Its `materializationSummary`, and a reload's
@@ -1265,7 +1308,12 @@ replaces the previous manifest, every target reports `awaiting_build`, and reade
 **One address per target.** A version declares one extract query per target
 (`extract-target-duplicate`), so it plans one `address` per target; a changed query has a new
 address only in a new version. Two entries for one target, two generations or two addresses
-alike, bind neither: Publisher never picks one.
+alike, bind neither: Publisher never picks one. The address changes too when the connection the
+extract reads is edited to lead to another database, so bind only entries whose `address` the
+version's current build plan has. A run leaves an entry whose target has moved to another address
+out of its manifest, whether it was bound or named in `referenceManifest`; a manifest from an
+earlier release can still hold both. So after an edit to another database, a run and an edit back,
+the target waits for a build.
 
 **`dataAsOf` is an instant.** It is read as RFC 3339 and compared by time, to the millisecond,
 never byte for byte, so the same instant echoed at another precision or offset is the same.
@@ -1452,9 +1500,10 @@ manifest's):
 | the origin's state: `extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported` | that extract alone is refused: its readers fail `SOURCE_REFUSED` (its own `extract-*` finding), `/status` reports it `refused` with its `finding`, and the rest of the package serves | it holds: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming the finding. What its next build does depends on the finding. One its load's column prediction makes (from Malloy's own result types, or its incremental settings: `extract-type-unmapped`, `extract-watermark-unsupported`) marks it refused in the build plan, so no build is attempted: a standalone run skips it, and a host's run whose instructions name it is refused when created (400 `build_instructions_invalid`). Any other leaves its build to run, and one whose origin still cannot be reached or described fails. Under a host's run, whose manifest keeps naming that generation, neither changes what serves. A standalone run of every source that does not build it (it skips it, or its build fails) writes a manifest with no entry for the extract, so once that manifest binds it has no generation bound (a run that wrote no entry at all and failed a build fails instead, and the manifest bound before stays): it is refused (409 `SOURCE_REFUSED` (its own `extract-*` finding)) while a check still finds the finding, and awaits its build (409 `SOURCE_REFUSED` (`load-table-unbuilt`)) once one no longer does. An extract whose query cannot be compiled now (a table or SQL that it reads is missing, its database gives no answer, or its text does not compile) keeps its entry: the run fails for it (`source_refused`, with the reason), its readers are answered from the copy that it has, and the next run after the table is back builds it. A standalone run of named sources carries forward the entry of each extract it does not build, so the extract keeps serving that generation (until its `freshness.max=`, if any, passes) unless the run attempts to build it and that build fails |
 | `extract-upstream-refused` | that extract alone is refused, as above | that extract alone is refused: it reads a stored table the build plan refused, and is not built from the origin in its place (but for one refused for a field over a name declared again or for a sum once per row of a join: [the exception](#targets-and-running-them)); or it reads a column whose type no database gives |
 
-**An extract is compared with its live query.** Each load compiles an extract's query as its build
-reads it and as a live query does, both without stored tables, and compares the SQL, exactly, and the
-connection read. An extract whose two forms differ is refused alone, whatever is bound: it is never
+**An extract is compared with its live query.** The compile of a version, and the
+load of a package that has none, compiles an extract's query as its build reads it and as a live query
+does, both without stored tables, and compares the SQL, exactly, and the connection read.
+An extract whose two forms differ is refused alone, whatever is bound: it is never
 built, its readers fail 409 `SOURCE_REFUSED`, `/status` reports it `refused`, and an `extract-refused`
 package warning says what to change. An extract that copies it, by name or by table, is refused with
 it, with the same code. The code is `extract-invalid` or `extract-caller-dependent`; here neither fails

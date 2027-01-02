@@ -20,6 +20,7 @@
 import type { GivenValue } from "@malloydata/malloy";
 import {
    afterAll,
+   beforeAll,
    describe,
    expect,
    it,
@@ -279,15 +280,44 @@ const PACKAGES: RulePackage[] = [
    ...MORE_PACKAGES,
 ];
 
+/** The words that a package's files quote. */
+const wordsOf = (files: Record<string, string>): string[] => [
+   ...new Set(
+      [
+         ...Object.values(files)
+            .join("\n")
+            .matchAll(/'(\w{1,12})'/g),
+      ].map((m) => m[1]!),
+   ),
+];
+
+/**
+ * How many callers one test asks as. Every caller asks every query of every file, each
+ * compiled twice, so one test for all of a package's callers took more than its five
+ * minutes on a slow Mac.
+ */
+const CALLERS_PER_TEST = 2;
+
+/** The callers of {@link callersOf}, by position, in the parts that one test each asks as. */
+function callerParts(
+   files: Record<string, string>,
+): [from: number, to: number][] {
+   const callers = 2 + 2 * wordsOf(files).length;
+   return Array.from(
+      { length: Math.ceil(callers / CALLERS_PER_TEST) },
+      (_, part) => [
+         part * CALLERS_PER_TEST,
+         Math.min((part + 1) * CALLERS_PER_TEST, callers),
+      ],
+   );
+}
+
 /**
  * No givens; then each word and small number of the package's files alone in
  * every given, and beside every role; then all of them at once.
  */
 function callersOf(model: Model, files: Record<string, string>): Caller[] {
-   const text = Object.values(files).join("\n");
-   const words = [
-      ...new Set([...text.matchAll(/'(\w{1,12})'/g)].map((m) => m[1]!)),
-   ];
+   const words = wordsOf(files);
    const givens = model.getGivens();
    const caller = (only: string | undefined, everyRole: boolean): Caller =>
       Object.fromEntries(
@@ -378,15 +408,23 @@ describe("access rules over a saved model", () => {
       for (const cleanup of cleanups) await cleanup();
    });
 
-   /** Compares each model that `pkg` serves with a fresh compile of its file. */
-   const decidesTheSame = async (
-      { files, asks = [], filterParams }: RulePackage,
+   /** A model that a package serves, and one compiled afresh from the same file. */
+   interface Pair {
+      path: string;
+      restored: Model;
+      fresh: Model;
+   }
+
+   /** Each model that `pkg` serves with a fresh compile of its file, which must be the same model. */
+   const sameModels = async (
+      { files }: RulePackage,
       { pkg, dir }: { pkg: Package; dir: string },
-   ): Promise<void> => {
+   ): Promise<Pair[]> => {
       const paths = Object.keys(files).filter((file) =>
          /\.malloy(nb)?$/.test(file),
       );
       expect(paths.length).toBeGreaterThan(0);
+      const pairs: Pair[] = [];
       for (const path of paths) {
          const restored = pkg.getModel(path)!;
          const [, , config, , { policy }] = hydrated.mock.calls.find(
@@ -412,8 +450,23 @@ describe("access rules over a saved model", () => {
          const load = loaded(fresh);
          expect({ path, load: loaded(restored) }).toEqual({ path, load });
          seen.loads += JSON.stringify(load);
+         pairs.push({ path, restored, fresh });
+      }
+      return pairs;
+   };
+
+   /** Asks both models of each pair every query, as the callers from `from` up to `to`. */
+   const sameAnswers = async (
+      { files, asks = [], filterParams }: RulePackage,
+      pairs: Pair[],
+      [from, to]: [number, number],
+   ): Promise<void> => {
+      for (const { path, restored, fresh } of pairs) {
          const queries = [...everyQuery(fresh), ...asks];
-         for (const givens of callersOf(fresh, files)) {
+         const callers = callersOf(fresh, files);
+         // The parts leave no caller out.
+         expect(callers).toHaveLength(2 + 2 * wordsOf(files).length);
+         for (const givens of callers.slice(from, to)) {
             for (const values of filterParams ? [{}, filterParams] : [{}]) {
                for (const query of queries) {
                   const asked = { path, query, givens, values };
@@ -430,19 +483,42 @@ describe("access rules over a saved model", () => {
       }
    };
 
-   for (const rules of PACKAGES) {
-      it(`decide as a fresh compile does: ${rules.name}`, async () => {
+   /** The tests of one package: that it loads the same models, then a part of its callers each. */
+   const decidesTheSame = (
+      title: string,
+      rules: RulePackage,
+      load: () => Promise<{ pkg: Package; dir: string }>,
+   ): void => {
+      let pairs: Pair[] | undefined;
+      it(`${title}: its models`, async () => {
          hydrated.mockClear();
-         const loadedPkg = await loadTempPackage(rules.files);
-         cleanups.push(loadedPkg.cleanup);
-         await decidesTheSame(rules, loadedPkg);
+         pairs = await sameModels(rules, await load());
       });
+      for (const [from, to] of callerParts(rules.files)) {
+         it(`${title}: callers ${from + 1} to ${to}`, async () => {
+            await sameAnswers(rules, pairs!, [from, to]);
+         });
+      }
+   };
+
+   for (const rules of PACKAGES) {
+      decidesTheSame(
+         `decide as a fresh compile does: ${rules.name}`,
+         rules,
+         async () => {
+            const loadedPkg = await loadTempPackage(rules.files);
+            cleanups.push(loadedPkg.cleanup);
+            return loadedPkg;
+         },
+      );
    }
 
-   it("follow each version's own rules, where versions share their saves", async () => {
-      const stand = await heldServer();
-      cleanups.push(() => stand.close());
-      const { environment } = stand.server;
+   describe("follow each version's own rules, where versions share their saves", () => {
+      let stand: Awaited<ReturnType<typeof heldServer>>;
+      beforeAll(async () => {
+         stand = await heldServer();
+         cleanups.push(() => stand.close());
+      });
       const version = (rule: string): RulePackage => ({
          name: rule,
          files: {
@@ -466,7 +542,7 @@ source: joined is child extend { join_one: child on id = child.id }
       const files = async () =>
          (await new SaveStore(stand.directory).list()).size;
       const load = async (name: string, rules: RulePackage) => {
-         hydrated.mockClear();
+         const { environment } = stand.server;
          const { dir, cleanup } = writeTempPackage(rules.files, {
             manifest: { name },
          });
@@ -478,16 +554,21 @@ source: joined is child extend { join_one: child on id = child.id }
             models.set(file, await heldModel(pkg, file));
          }
          pkg.getModel = (file) => models.get(file);
-         await decidesTheSame(rules, { pkg, dir });
+         return { pkg, dir };
       };
       const first = version("#(access_filter) org_id in $ORGS");
-      await load("one", first);
-      expect(await files()).toBe(4);
-      await load("two", version("#(authorize) 'admin' in $ROLES"));
-      // All but the file that does not import the rule.
-      expect(await files()).toBe(7);
-      await load("three", first);
-      expect(await files()).toBe(7);
+      // The saves on disk after each: "two" adds all but the file that does not import the rule.
+      for (const [name, rules, saves] of [
+         ["one", first, 4],
+         ["two", version("#(authorize) 'admin' in $ROLES"), 7],
+         ["three", first, 7],
+      ] as const) {
+         decidesTheSame(name, rules, async () => {
+            const held = await load(name, rules);
+            expect(await files()).toBe(saves);
+            return held;
+         });
+      }
    });
 
    for (const [name, text] of Object.entries(REFUSED)) {

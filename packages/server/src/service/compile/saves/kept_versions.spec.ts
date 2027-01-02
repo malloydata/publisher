@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { PackageLoadTimeoutError } from "../../../errors";
+import { PackageLoadTimeoutError, PackageManifestError } from "../../../errors";
 import { sha256Hex } from "../../address/digest";
 import {
    deleteUnlisted,
@@ -39,6 +39,8 @@ const fileOf = (contentHash: string, texts: string[]): VersionFile => ({
       exports: { sources: [], queries: [] },
       authorSql: [],
    })),
+   readAt: [],
+   dialects: [],
 });
 
 async function save(directory: string, name: string, texts: string[]) {
@@ -81,6 +83,7 @@ const made = (versionId: string) =>
    ({
       key: `made ${versionId}`,
       inputsHash: `in ${versionId}`,
+      file: fileOf(versionId, []),
       saves: {
          askedTables: [UNTYPED, { connectionName: "wh", table: "typed" }],
       },
@@ -124,6 +127,109 @@ describe("the versions a start finds", () => {
          "made no contract",
       ]);
       expect(diskFull).toBe(false);
+   });
+
+   it("reads no file that was written just now, unless its row has another's key", async () => {
+      const directory = folder();
+      const mine = await save(directory, "mine", ["a"]);
+      const other = await save(directory, "other", ["b"]);
+      const file = fileOf("mine", ["a"]);
+      const written = { key: mine, file };
+      const same = kept("p", "same", { key: mine, written });
+      const lost = kept("p", "lost", { key: other, written });
+      const { asked, maker } = makerOf(made);
+      const { outcomes } = await makeKeptVersions([same, lost], {
+         directory,
+         maker,
+         workers: 1,
+         listed: NOTHING,
+      });
+      expect(asked).toEqual([]);
+      expect((outcomes.get(same) as { file: VersionFile }).file).toBe(file);
+      expect(outcomes.get(lost)).toEqual({
+         key: other,
+         file: fileOf("other", ["b"]),
+      });
+      // What it lists may have gone since.
+      await new SaveStore(directory).delete(sha256Hex("a"));
+      await makeKeptVersions([kept("p", "gone", { key: mine, written })], {
+         directory,
+         maker,
+         workers: 1,
+         listed: NOTHING,
+      });
+      expect(asked).toEqual(["gone"]);
+   });
+
+   it("gives a job what the version's file records, and makes the version without it where that gives another key", async () => {
+      const refusedSql = [
+         { connection: "wh", dialect: "postgres", sql: "SELECT 1" },
+      ];
+      for (const [gives, recorded, given] of [
+         ["the key of the file", refusedSql, [refusedSql]],
+         ["another key", refusedSql, [refusedSql, undefined]],
+         // Nothing to leave out: the same job would give the same key.
+         ["another key", undefined, [undefined]],
+      ] as const) {
+         const directory = folder();
+         const key = await save(directory, "lost", ["a"]);
+         await new VersionFiles(directory).put(key, {
+            ...fileOf("lost", ["a"]),
+            ...(recorded && { refusedSql: [...recorded] }),
+         });
+         await new SaveStore(directory).delete(sha256Hex("a"));
+         const was: unknown[] = [];
+         const version = kept("p", "lost", {
+            key,
+            toMake: async (file) => {
+               was.push(file?.version.refusedSql);
+               return { contentHash: "lost" } as VersionToMake;
+            },
+         });
+         const { maker } = makerOf((versionId) => ({
+            ...(made(versionId) as object as Extract<Made, { key: string }>),
+            ...(gives === "the key of the file" && { key }),
+         }));
+         await makeKeptVersions([version], {
+            directory,
+            maker,
+            workers: 1,
+            listed: NOTHING,
+         });
+         expect({ gives, was }).toEqual({ gives, was: [...given] });
+      }
+   });
+
+   it("does not lay a publisher.json that is refused to what the version's file records", async () => {
+      const directory = folder();
+      const key = await save(directory, "lost", ["a"]);
+      await new VersionFiles(directory).put(key, {
+         ...fileOf("lost", ["a"]),
+         refusedSql: [
+            { connection: "wh", dialect: "postgres", sql: "SELECT 1" },
+         ],
+      });
+      await new SaveStore(directory).delete(sha256Hex("a"));
+      let makes = 0;
+      const version = kept("p", "lost", {
+         key,
+         toMake: async () => {
+            makes++;
+            throw new PackageManifestError("It is no JSON.");
+         },
+      });
+      const { outcomes } = await makeKeptVersions([version], {
+         directory,
+         maker: makerOf(made).maker,
+         workers: 1,
+         listed: NOTHING,
+      });
+      expect(outcomes.get(version)).toEqual({
+         key: undefined,
+         reason: "It is no JSON.",
+         isRefused: true,
+      });
+      expect(makes).toBe(1);
    });
 
    it("makes as many packages at once as there are workers, a package's versions in turn", async () => {
@@ -187,6 +293,7 @@ describe("the versions a start finds", () => {
       });
       expect(outcomes.get(versions[3]!)).toEqual({
          key: "made good",
+         file: fileOf("good", []),
          made: { inputsHash: "in good", untyped: [UNTYPED] },
       });
       expect(JSON.stringify([...outcomes.values()])).not.toContain("/srv");
@@ -266,11 +373,12 @@ describe("the versions a start finds", () => {
       expect(versions.map((version) => outcomes.get(version))).toEqual([
          {
             key: "made one",
+            file: fileOf("one", []),
             made: { inputsHash: "in one", untyped: [UNTYPED] },
          },
          left,
          left,
-         { key: there },
+         { key: there, file: fileOf("there", ["a"]) },
       ]);
    });
 });
@@ -367,6 +475,7 @@ describe("the files nothing lists", () => {
             exits === 1
                ? {
                     key: "made v",
+                    file: fileOf("v", []),
                     made: { inputsHash: "in v", untyped: [UNTYPED] },
                  }
                : { key: undefined, reason: expect.stringContaining("exited") },

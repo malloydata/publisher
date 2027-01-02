@@ -34,7 +34,7 @@ import { completedFileHash, asPublished } from "../inputs/capture_requests";
 import { decodeContractForms } from "../inputs/contract";
 import type { ReadContract } from "../inputs/named_contract";
 import { PackageLoadPool } from "../package/load/package_load_pool";
-import { captureNew } from "./capture_new";
+import { captureNew, captureUnversioned, leftOutOfRun } from "./capture_new";
 import { startVersions } from "./start_versions";
 
 const FILES = {
@@ -339,3 +339,79 @@ it("answers 503 for a publish whose worker is gone, and the reason of one that i
    expect(gone).toBeInstanceOf(ServiceUnavailableError);
    expect(internalErrorToHttpError(gone as Error).status).toBe(503);
 });
+
+const LOGIN = 'password authentication failed for user "reader"';
+
+it("says a rejected login once in the text of a run's left-out file, counts that file's inputs, and says to run again", () => {
+   const missing = ["orders", "customers", "elsewhere"].map((asked) => ({
+      connectionName: "warehouse",
+      kind: "table" as const,
+      asked,
+      lacks: "schema" as const,
+      reason: "table_unreadable" as const,
+      detail: `Error fetching schema for ${asked}: ${LOGIN}`,
+   }));
+   const [file, ...others] = leftOutOfRun({
+      saves: {
+         made: [
+            {
+               path: "orders.malloy",
+               state: "refused",
+               inputs: [
+                  { kind: "table", connection: "warehouse", name: "orders" },
+                  { kind: "table", connection: "warehouse", name: "customers" },
+               ],
+            },
+         ],
+      },
+      missing,
+   } as never);
+   expect(others).toEqual([]);
+   expect(file).toEqual({
+      path: "orders.malloy",
+      why: `Connection warehouse could not sign in to its database, which rejected its login. (load-table-missing) 2 inputs read through it were not read. Check the credentials of the connection, and run again. The database said: Error fetching schema for orders: ${LOGIN}`,
+      doesNotCompile: false,
+      canRetry: true,
+   });
+});
+
+it("refuses a reload once for a connection whose login the database rejected, and says to reload", async () => {
+   fs.mkdirSync(folder(), { recursive: true });
+   const manifest = JSON.stringify({ name: KEY[1] });
+   for (const [name, text] of Object.entries({
+      ...FILES,
+      "publisher.json": manifest,
+   })) {
+      fs.writeFileSync(path.join(folder(), name), text);
+   }
+   const warehouse = server.warehouse as unknown as {
+      fetchSchemaForTables(tables: Record<string, string>): Promise<unknown>;
+   };
+   warehouse.fetchSchemaForTables = async (tables) => ({
+      schemas: {},
+      errors: Object.fromEntries(
+         Object.keys(tables).map((key) => [key, LOGIN]),
+      ),
+   });
+   server.forgetSchemas();
+   const refused = await thrownBy(
+      captureUnversioned(server.environment.atStart(), row(), {
+         folder: folder(),
+         directory: path.join(root, "saves"),
+         pool,
+         checks: NO_CHECKS,
+         signal: new AbortController().signal,
+         lackedBefore: [],
+      }),
+   );
+   expect(refused).toBeInstanceOf(InputsRefusedError);
+   expect((refused as InputsRefusedError).findings).toMatchObject([
+      {
+         code: "load-table-missing",
+         cause: "connection",
+         message:
+            "Connection warehouse could not sign in to its database, which rejected its login.",
+         why: `2 inputs read through it were not read. Check the credentials of the connection, and reload the package. The database said: ${LOGIN}`,
+      },
+   ]);
+}, 60_000);

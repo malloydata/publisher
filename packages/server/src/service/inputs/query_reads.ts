@@ -23,6 +23,8 @@ export interface LiveReads {
    inputs: VersionInput[];
    /** Each relation it reads that is neither an input nor a stored table. */
    outside: { connectionName: string; handle: string }[];
+   /** Every relation it reaches, by `inputKey`: a table that Publisher built among them. */
+   reached: ReadonlySet<string>;
 }
 
 interface ReadSettings {
@@ -68,6 +70,7 @@ export function liveReads(
       inputKey(input.connectionName, input.handle);
    const held = new Set(contract.inputs.map(keyOf));
    return {
+      reached,
       inputs: contract.inputs
          .filter((input) => reached.has(keyOf(input)))
          .map((input) => versionInput(contract, input, settings)),

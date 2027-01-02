@@ -25,10 +25,25 @@ import {
    GivenSchemas,
    type GivenConnection,
    type GivenInput,
+   type Read,
+   type ReadInputs,
 } from "./given_schemas";
+import {
+   type ComparedSides,
+   extractTargetsOf,
+   recordedExtracts,
+   verdictsOf,
+} from "./extract_targets";
 import { makeSaves, type MadeSave, type SavesJob } from "./make_saves";
 import type { MissingInput, ParsedTexts } from "./model_keys";
-import type { BoundExtracts } from "./package_files";
+import {
+   dialectsOf,
+   listedDialects,
+   otherPathsOf,
+   type VersionContract,
+} from "../../inputs/contract";
+import { isPlaceOfExtract } from "../../extracts/extract_scan";
+import { type BoundExtracts, PackageFiles } from "./package_files";
 import type { PlanDiagnostic } from "../../materialization/domain/plan_diagnostic";
 import type { BuildModels } from "../../materialization/plan/build_models";
 import type { AskedTable } from "../../materialization/plan/stored_tables";
@@ -56,14 +71,6 @@ export type { SavesJob };
  */
 export const MOST_READS = 20;
 
-export interface ReadInputs {
-   inputs: GivenInput[];
-   connections: GivenConnection[];
-}
-
-/** Reads inputs. What it does not answer counts as refused. */
-export type Read<Answer> = (missing: MissingInput[]) => Promise<Answer>;
-
 export type WholeSaves = {
    made: MadeSave[];
    /** The files that compiled from the text an extract scan wrote. */
@@ -74,6 +81,8 @@ export type WholeSaves = {
    storedTables?: { facts?: PlannedTables; from: object };
    /** The tables whose types that plan asks for, to be read for the version's contract. */
    askedTables: AskedTable[];
+   /** The extracts that were compared with their live queries. */
+   compared?: ComparedSides[];
    /** What their plan reports. The caller logs it. */
    diagnostics: PlanDiagnostic[];
    /** How long that plan took. Absent: none was made. */
@@ -92,6 +101,8 @@ export async function makeWholeSaves(
    read: Read<ReadInputs>,
 ): Promise<WholeSaves> {
    let { inputs, connections } = job;
+   const targets = extractTargetsOf(job, read);
+   const readWithTargets = targets?.read ?? read;
    const parsed: ParsedTexts = new Map();
    const rewritten = (job.extracts?.rewrites ?? []).map(
       ({ modelPath, source }) => ({ path: modelPath, hash: sha256Hex(source) }),
@@ -108,8 +119,19 @@ export async function makeWholeSaves(
             planMs,
             buildModels,
          } = answer;
+         const compared =
+            targets &&
+            !job.plansOnly &&
+            (await targets.compare(
+               // Without the texts that the scan wrote.
+               new PackageFiles(job.folder, {
+                  bound: job.extracts!.bound,
+                  rewrites: [],
+               }).urlReader,
+            ));
          return {
             made,
+            ...(compared && { compared }),
             dialects,
             rewritten,
             ...(job.storedTables && {
@@ -129,7 +151,7 @@ export async function makeWholeSaves(
       const { missing } = answer;
       const found =
          reads < MOST_READS
-            ? await read(missing)
+            ? await readWithTargets(missing)
             : { inputs: [], connections: [] };
       const answered = new Set(
          [
@@ -222,6 +244,7 @@ export function savesAnswerOf(message: unknown): WholeSaves {
          "code",
          "message",
       ]) ||
+      !each((message as Partial<WholeSaves>).compared ?? [], ["id"]) ||
       !holdsPlanned((message as Partial<WholeSaves>).storedTables?.facts) ||
       !holdsBuilds((message as Partial<WholeSaves>).buildModels)
    ) {
@@ -285,11 +308,18 @@ function holdsInputs(message: unknown): message is ReadInputs {
 
 function holdsExtracts(extracts: unknown): boolean {
    if (extracts === undefined) return true;
-   const { bound, rewrites, views } = (extracts ??
+   const { bound, rewrites, views, definitions, queries } = (extracts ??
       {}) as Partial<BoundExtracts>;
    return (
       each(bound, ["modelPath", "sha256"]) &&
       each(rewrites, ["modelPath", "source"]) &&
+      Array.isArray(definitions) &&
+      definitions.every((text) => typeof text === "string") &&
+      each(queries, ["connection", "target", "text", "name"]) &&
+      queries!.every(
+         ({ follows }) =>
+            follows === undefined || typeof definitions[follows] === "string",
+      ) &&
       (views === undefined || each(views, ["generated", "view"]))
    );
 }
@@ -338,9 +368,106 @@ function idOf(input: GivenInput | MissingInput): string {
    return JSON.stringify([input.kind, input.connection, text]);
 }
 
+/** The dialect of each connection that the files of `saves` name. */
+export function dialectsNamed({
+   inputs,
+   connections,
+   dialects,
+}: Pick<WholeSaves, "inputs" | "connections" | "dialects">): Map<
+   string,
+   string
+> {
+   const known = new GivenSchemas(inputs, connections).dialects;
+   const names = [
+      ...inputs.map((i) => i.connection),
+      ...dialects.map((d) => d.name),
+   ];
+   return new Map(
+      names.flatMap((name) => {
+         const dialect = known.get(name);
+         return dialect ? [[name, dialect] as const] : [];
+      }),
+   );
+}
+
+/**
+ * `VersionFile.readAt`: of the tables that the job was given, and of those that only
+ * `contract` has. The query of an extract is no file's, so the job was not given all
+ * that it reads.
+ */
+export function placesOf(
+   inputs: readonly GivenInput[],
+   contract: VersionContract | undefined,
+): VersionFile["readAt"] {
+   const given = inputs.flatMap((input) =>
+      input.kind === "table" && input.schema
+         ? [
+              {
+                 connection: input.connection,
+                 asked: input.name,
+                 held: input.schema.tablePath,
+              },
+           ]
+         : [],
+   );
+   const named = new Set(given.map(nameOf));
+   const others = (contract?.inputs ?? []).flatMap((input) => {
+      if (input.kind !== "table") return [];
+      const { connectionName: connection, handle: held } = input;
+      const paths = otherPathsOf(input);
+      return (paths.length > 0 ? paths : [held])
+         .map((asked) => ({ connection, asked, held }))
+         .filter((place) => !named.has(nameOf(place)));
+   });
+   return [...given, ...others]
+      .filter(
+         ({ connection, asked, held }) =>
+            !isPlaceOfExtract(connection, asked, held),
+      )
+      .sort((a, b) => (nameOf(a) < nameOf(b) ? -1 : 1));
+}
+
+const nameOf = ({
+   connection,
+   asked,
+}: Pick<VersionFile["readAt"][number], "connection" | "asked">) =>
+   JSON.stringify([connection, asked]);
+
+/**
+ * What `said` holds that the job's `inputs` and `dialects`, which the key of its file
+ * holds, do not say. Environments share a version file, and each is told what it says,
+ * so its key holds this too. Undefined: there is none.
+ */
+function onlyInContract(
+   said: Pick<VersionFile, "readAt" | "dialects">,
+   { inputs, dialects }: Pick<WholeSaves, "inputs" | "dialects">,
+): Pick<VersionFile, "readAt" | "dialects"> | undefined {
+   const given = new Set(
+      inputs.flatMap((input) =>
+         input.kind === "table" && input.schema
+            ? [nameOf({ connection: input.connection, asked: input.name })]
+            : [],
+      ),
+   );
+   const inKey = [
+      ...inputs.map(({ connection: name, dialect }) => ({ name, dialect })),
+      ...dialects,
+   ];
+   const only = {
+      readAt: said.readAt.filter((place) => !given.has(nameOf(place))),
+      dialects: said.dialects.filter(({ name, dialect }) => {
+         const held = inKey.filter((one) => one.name === name);
+         return (
+            held.length === 0 || held.some((one) => one.dialect !== dialect)
+         );
+      }),
+   };
+   return only.readAt.length + only.dialects.length > 0 ? only : undefined;
+}
+
 /**
  * Writes the file of the version whose saves `made` are, after them, and
- * answers its key and the inputs hash in it, for the version's row: a start cannot
+ * answers it with its key and the inputs hash in it, for the version's row: a start cannot
  * work that out without a compile. Undefined: a file has no save for a reason that may pass, so
  * there is no version file, and the version is made again at the next start.
  */
@@ -348,6 +475,7 @@ export async function writeVersionFile(
    versions: VersionFiles,
    {
       contentHash,
+      contract,
       made,
       rewritten,
       inputs,
@@ -355,9 +483,16 @@ export async function writeVersionFile(
       dialects,
       storedTables,
       listing,
+      compared = [],
+      job = {},
    }: Omit<WholeSaves, "askedTables" | "diagnostics" | "buildModels"> &
-      Pick<VersionFile, "contentHash" | "listing">,
-): Promise<{ key: string; inputsHash: string } | undefined> {
+      Pick<VersionFile, "contentHash" | "listing"> & {
+         /** The job that made them. */
+         job?: Pick<SavesJob, "extracts" | "storedTables" | "verdicts">;
+         /** What it was made over, whole or not: it holds what the extracts' own queries read. */
+         contract?: VersionContract;
+      },
+): Promise<{ key: string; inputsHash: string; file: VersionFile } | undefined> {
    if (made.some(({ save }) => save)) {
       throw new Error(
          "A trial's saves are not in the store: no version has them.",
@@ -393,21 +528,40 @@ export async function writeVersionFile(
    }
    files.sort((a, b) => (a.path < b.path ? -1 : 1));
    const compilerOutput = VERSION_OUTPUT;
+   const named = dialectsNamed({ inputs, connections, dialects });
+   const said = {
+      readAt: placesOf(inputs, contract),
+      // What the contract says stands.
+      dialects: listedDialects(new Map([...named, ...dialectsOf(contract)])),
+   };
+   const contractOnly = onlyInContract(said, { inputs, dialects });
    const inputsHash = compileInputsHash(
       new GivenSchemas(inputs, connections).inputs,
       rewritten,
       {
          ...(dialects.length > 0 && { dialects }),
          ...(storedTables && { storedTables: storedTables.from }),
+         ...(contractOnly && { contractOnly }),
       },
    );
    const key = compiledVersionKey({ contentHash, inputsHash, compilerOutput });
-   await versions.put(key, {
+   const refusedSql = inputs.flatMap((input) => {
+      if (input.kind !== "sql" || input.schema !== null) return [];
+      const { connection, dialect, sql } = input;
+      return [{ connection, dialect, sql }];
+   });
+   const extracts = recordedExtracts(job, inputs);
+   const liveCheck = verdictsOf(job, compared);
+   const file = await versions.put(key, {
       contentHash,
       compilerOutput,
       files,
+      ...said,
       ...(listing && { listing }),
       ...(storedTables?.facts && { storedTables: storedTables.facts }),
+      ...(refusedSql.length > 0 && { refusedSql }),
+      ...(extracts && { extracts }),
+      ...(liveCheck && { liveCheck }),
    });
-   return { key, inputsHash };
+   return { key, inputsHash, file };
 }

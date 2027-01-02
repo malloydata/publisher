@@ -15,12 +15,15 @@ A short Docker section in the [deployment guide](../../docs/deployment.md) cover
 docker build -t malloy-publisher .
 docker run -d \
   --name malloy-publisher \
-  -p 4000:4000 -p 4040:4040 \
+  -p 127.0.0.1:4000:4000 -p 127.0.0.1:4040:4040 \
+  -e PUBLISHER_MCP_HOST=0.0.0.0 \
   -v $(pwd)/publisher.config.json:/publisher/publisher.config.json:ro \
   malloy-publisher
 ```
 
 Once `/api/v0/status` reports `operationalState: "serving"`, the REST API is at `http://localhost:4000` and MCP at `http://localhost:4040/mcp`.
+
+Inside the container MCP listens on loopback by default, where a published port does not reach it, so the commands here set `PUBLISHER_MCP_HOST=0.0.0.0`. The ports are published on `127.0.0.1` because neither REST nor MCP authenticates anyone by default, and whoever reaches a port can read what the models can: to serve other machines, put an authenticating gateway in front.
 
 `serving` says the server is up, not that it loaded anything. If the config never reached `/publisher/publisher.config.json`, the server still starts and serves an empty catalog, which is a supported way to run because environments can be created over the API afterwards. Read the counts rather than the state: the server prints one `PUBLISHER_READY` line to stderr on boot, and a server that was given no config also prints a line naming the path it checked.
 
@@ -40,7 +43,8 @@ If you don't want to build the image yourself, the official pre-built image is p
 docker pull ms2data/malloy-publisher
 docker run -d \
   --name malloy-publisher \
-  -p 4000:4000 -p 4040:4040 \
+  -p 127.0.0.1:4000:4000 -p 127.0.0.1:4040:4040 \
+  -e PUBLISHER_MCP_HOST=0.0.0.0 \
   -v $(pwd)/publisher.config.json:/publisher/publisher.config.json:ro \
   ms2data/malloy-publisher
 ```
@@ -78,7 +82,8 @@ To keep `publisher_data/` across restarts:
 ```bash
 docker run -d \
   --name malloy-publisher \
-  -p 4000:4000 -p 4040:4040 \
+  -p 127.0.0.1:4000:4000 -p 127.0.0.1:4040:4040 \
+  -e PUBLISHER_MCP_HOST=0.0.0.0 \
   -v $(pwd)/publisher.config.json:/publisher/publisher.config.json:ro \
   -v publisher_data:/publisher/publisher_data \
   malloy-publisher
@@ -180,7 +185,7 @@ All flags exposed by `bin/malloy-publisher --help` have an equivalent env var, s
 |---|---|---|---|
 | `PUBLISHER_PORT` | `--port <n>` | `4000` | REST API port. |
 | `PUBLISHER_HOST` | `--host <h>` | `0.0.0.0` | REST bind address, and the fallback for MCP. |
-| `PUBLISHER_MCP_HOST` | `--mcp-host <h>` | `127.0.0.1` | MCP bind address. Takes precedence over `PUBLISHER_HOST`. |
+| `PUBLISHER_MCP_HOST` | `--mcp-host <h>` | `127.0.0.1` | MCP bind address. Takes precedence over `PUBLISHER_HOST`. The default is the container's own loopback, which a published port does not reach: set `0.0.0.0` to use MCP from outside the container. |
 | `PUBLISHER_MCP_CORS_ORIGINS` | | (none) | Comma-separated origins allowed cross-origin access to MCP; `*` allows any. Unset means none. |
 | `PUBLISHER_MCP_PORT` | `--mcp-port <n>` | `4040` | MCP API port. |
 | `PUBLISHER_MCP_CONFIG_FILE_ENABLED` | `--mcp-config-file-enabled`, `--no-mcp-config-file-enabled` | `false` **in this image** | Whether the server writes a `.mcp.json` into its working directory on startup. That file exists so an AI agent opened in that directory finds the server; nothing starts an agent session inside the container, and the git-working-tree guard that would normally cover `/publisher` cannot fire because `.dockerignore` excludes `.git`. Left on, every boot would create a file there, which matters if you bind-mount a project directory at `/publisher`. Pass `-e PUBLISHER_MCP_CONFIG_FILE_ENABLED=true` to turn it back on. Images before this one set the deprecated `PUBLISHER_NO_MCP_CONFIG=1` instead, so `-e PUBLISHER_NO_MCP_CONFIG=` no longer turns it on, and `-e PUBLISHER_NO_MCP_CONFIG=0` now fails startup, since it disagrees with the image's own value. Note this is one of the env vars the image sets for you: `docker run -e PUBLISHER_MCP_CONFIG_FILE_ENABLED` (no `=`) and a Compose `environment:` entry with no value both *delete* it when the host does not have it set, which re-enables the write. |
@@ -253,7 +258,8 @@ To enable BigQuery samples or your own BigQuery connections, mount a service-acc
 ```bash
 docker run -d \
   --name malloy-publisher \
-  -p 4000:4000 -p 4040:4040 \
+  -p 127.0.0.1:4000:4000 -p 127.0.0.1:4040:4040 \
+  -e PUBLISHER_MCP_HOST=0.0.0.0 \
   -v $(pwd)/publisher.config.json:/publisher/publisher.config.json:ro \
   -v $(pwd)/gcp-sa.json:/etc/publisher/gcp-sa.json:ro \
   -e GOOGLE_APPLICATION_CREDENTIALS=/etc/publisher/gcp-sa.json \

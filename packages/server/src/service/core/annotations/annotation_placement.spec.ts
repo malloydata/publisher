@@ -221,7 +221,7 @@ source: qs is raw extend {
       const modelDef = await compile({
          "m.malloy": `${HEAD}source: s is raw extend {
   join_one: j is raw extend {
-    #(clasification) "x"
+    #(docs) x
     dimension: jd is a + 1
   } on a = j.a
 }

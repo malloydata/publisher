@@ -85,6 +85,8 @@ export async function generateCached<T>(args: {
    maxTokensPerItem: number;
    budget: SyncRequestBudget;
    shouldStop?: () => boolean;
+   /** Keep the rows of items no longer present. */
+   keepsAll?: boolean;
 }): Promise<CachedRun<T>> {
    const { db, table, environmentName, packageName } = args;
    const promptHash = sha256(args.instructions);
@@ -100,7 +102,7 @@ export async function generateCached<T>(args: {
    // that replaced it under the same name: it deletes nothing. Checked per
    // key, since the package can be replaced while the deletes run.
    for (const key of stored.keys()) {
-      if (args.shouldStop?.()) break;
+      if (args.keepsAll || args.shouldStop?.()) break;
       if (!present.has(key)) {
          await db.run(
             `DELETE FROM ${table} WHERE environment_name = ? AND package_name = ? AND item_key = ?`,

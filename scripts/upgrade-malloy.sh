@@ -60,7 +60,18 @@ echo "Updated all @malloydata/* packages to ^$NEW_VERSION (except @malloydata/ma
 echo "Pulling new versions with 'bun install'..."
 bun install
 
-echo "Syncing DuckDB build version to Malloy's @duckdb/node-api engine..."
+#
+# DuckDB is held at 2.0.1 on purpose, and this script does not move it. The
+# root package.json "resolutions" pin @duckdb/node-api and
+# @duckdb/node-bindings to 2.0.1-r.1, so the install above resolves Malloy's
+# DuckDB connector to that version whatever the connector itself asks for
+# (0.0.443 asks for an older one), and the sync below then finds nothing to
+# change. Leave those two resolution lines alone in a Malloy upgrade: without
+# them the sync would pin the server and the Dockerfile to the connector's own
+# DuckDB version, a downgrade. Moving DuckDB is a change of its own: edit the
+# two resolutions, then run sync-duckdb-version.js --write.
+echo "Syncing DuckDB build version to the @duckdb/node-api engine the install resolved..."
+echo "  (DuckDB is held by the root package.json resolutions; a Malloy upgrade does not move it.)"
 bun scripts/sync-duckdb-version.js --write
 
 # Keep the root "pg" resolution, and packages/server's direct pg dependency,

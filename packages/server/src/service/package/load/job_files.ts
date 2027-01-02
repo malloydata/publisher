@@ -13,9 +13,8 @@
  * translations are stored before it asks for them.
  */
 import {
-   CacheManager,
-   InMemoryModelCache,
    type CachedModel,
+   type CacheManager,
    type URLReader,
 } from "@malloydata/malloy";
 import type { DataStyles } from "@malloydata/render";
@@ -23,9 +22,11 @@ import * as path from "path";
 import { fileURLToPath } from "url";
 import { MODEL_FILE_SUFFIX } from "../../../constants";
 import { dataStylesForFile } from "../../model/data_styles";
+import { FileImports } from "../../model/file_imports";
 import { importReadOrder } from "../../model/import_order";
 import { sha256Hex } from "../../address/digest";
 import { compileURL, diskFile } from "../../core/compile_root";
+import { fileKey, sameFileURL } from "../../core/overlay_key";
 
 type TextReader = {
    readURL: (url: URL) => Promise<string>;
@@ -53,15 +54,15 @@ export interface JobFiles {
    compiledTexts: Map<string, string>;
    /** Each file's own `--! styles` data styles, by URL. */
    stylesByUrl: Map<string, DataStyles>;
-   /** The sha256 of each notebook's text, by `urlKey`; kept out of `texts` so no digest-keyed serving decision reads it. */
+   /** The sha256 of each notebook's text, by `fileKey`; kept out of `texts` so no digest-keyed serving decision reads it. */
    notebookShas: Map<string, string>;
    /**
-    * The load's translations, by URL as Malloy spells it; give each model a
+    * The load's translations, by `fileKey`; give each model a
     * ModelCacheView over them.
     */
    models: Map<string, CachedModel>;
    /**
-    * The `urlKey` of every package model another package file imports, filled
+    * The `fileKey` of every package model another package file imports, filled
     * in by compileOrder. Only these are kept in `models`.
     */
    imported: Set<string>;
@@ -76,7 +77,7 @@ export function jobFiles(inner: TextReader): JobFiles {
    const reads = new Map<string, Promise<string>>();
    const reader: TextReader = {
       readURL: (url: URL): Promise<string> => {
-         const key = url.toString();
+         const key = fileKey(url.toString());
          let read = reads.get(key);
          if (!read) {
             read = (async () => {
@@ -112,31 +113,6 @@ export function jobFiles(inner: TextReader): JobFiles {
 }
 
 /**
- * One spelling of a file URL, for telling whether two spellings name the same
- * file. A file is read under the URL's encoded form
- * (`my%20models/b%C3%A4se.malloy`), while a modelDef's `dependencies`, and an
- * importer asking for a translation, name it decoded (`my models/bäse.malloy`).
- */
-export function urlKey(url: string): string {
-   try {
-      return new URL(url).href;
-   } catch {
-      return url;
-   }
-}
-
-const sameUrl = (a: string, b: string) => a === b || urlKey(a) === urlKey(b);
-
-/** A URL as Malloy names an import: decoded (see urlKey). */
-function decodedUrl(url: string): string {
-   try {
-      return decodeURI(url);
-   } catch {
-      return url;
-   }
-}
-
-/**
  * The load's model cache as one model's compile sees it: every import comes
  * from the shared cache, but never the model's own file. So each model is
  * translated itself and keeps its own problems (a model Malloy returns from
@@ -163,32 +139,25 @@ function decodedUrl(url: string): string {
  * the files cannot change, so the `CacheManager`'s invalidation checks (a
  * re-read and hash of every dependency on each hit) have nothing to catch.
  *
- * The store is keyed by the URL exactly as Malloy spells it, as a
- * `CacheManager` is. A translation carries its URL's spelling in its source
- * IDs, locations and registry keys, and Malloy translates a model compiled as
- * itself under its encoded URL (`my%20models/b%C3%A4se.malloy`) but an import
- * under its decoded one (`my models/bäse.malloy`). Where the two differ, the
- * model's own translation would give an importer a different modelDef than
- * translating the import itself does, so it is not served for the import.
- * Malloy also stores each newly translated import under the spelling
- * importers ask for, so for such a path the first importer's translation is
- * the one the later importers reuse, and the model's own translation, which
- * no importer can ask for, is not stored at all.
+ * The store is keyed by {@link fileKey}, and holds only what was translated under that
+ * spelling: an import that Malloy names by another is the model's own translation
+ * too (see FileImports).
  */
-export class ModelCacheView extends CacheManager {
+export class ModelCacheView extends FileImports {
    constructor(
       private readonly files: Pick<JobFiles, "models" | "imported" | "stats">,
       private readonly ownUrl: string,
+      over: FileImports["over"],
    ) {
-      super(new InMemoryModelCache());
+      super(over);
    }
 
    override async getCachedModelDef(
-      ...[, url]: Parameters<CacheManager["getCachedModelDef"]>
+      ...[reader, url]: Parameters<CacheManager["getCachedModelDef"]>
    ): ReturnType<CacheManager["getCachedModelDef"]> {
-      if (sameUrl(url, this.ownUrl)) return undefined;
-      const hit = this.files.models.get(url);
-      if (!hit) return undefined;
+      if (sameFileURL(url, this.ownUrl)) return undefined;
+      const hit = this.files.models.get(fileKey(url));
+      if (!hit) return super.getCachedModelDef(reader, url);
       this.files.stats.reused++;
       return {
          modelDef: structuredClone(hit.modelDef),
@@ -199,10 +168,7 @@ export class ModelCacheView extends CacheManager {
    override async setCachedModelDef(
       ...[url, cached]: Parameters<CacheManager["setCachedModelDef"]>
    ): ReturnType<CacheManager["setCachedModelDef"]> {
-      if (!this.files.imported.has(urlKey(url))) return false;
-      // Importers ask for an import decoded, so the model's own translation,
-      // stored under an encoded spelling that differs, would never be read.
-      if (sameUrl(url, this.ownUrl) && decodedUrl(url) !== url) return false;
+      if (url !== fileKey(url) || !this.files.imported.has(url)) return false;
       this.files.models.set(url, {
          modelDef: structuredClone(cached.modelDef),
          invalidationKeys: { ...cached.invalidationKeys },
@@ -225,7 +191,7 @@ export function modelFileTexts(
 ): Map<string, string> {
    const byPath = new Map<string, string>();
    for (const url of [modelUrl, ...importReadOrder(dependencies)]) {
-      const key = urlKey(url);
+      const key = fileKey(url);
       const text = files.compiledTexts.get(key) ?? files.texts.get(key);
       if (text !== undefined && key.startsWith("file:")) {
          byPath.set(fileURLToPath(key), text);
@@ -235,7 +201,7 @@ export function modelFileTexts(
 }
 
 /**
- * The sha256 of every `file:` text the load read, by {@link urlKey}: what each
+ * The sha256 of every `file:` text the load read, by {@link fileKey}: what each
  * compile read, failed ones included (first read wins, so every model of one
  * load reads the same text). See `LoadPackageResult.fileDigests`.
  */
@@ -244,7 +210,7 @@ export function fileTextDigests(
 ): Record<string, string> {
    const digests: Record<string, string> = {};
    for (const [url, text] of files.texts) {
-      const key = urlKey(url);
+      const key = fileKey(url);
       if (!key.startsWith("file:")) continue;
       digests[key] = sha256Hex(text);
    }
@@ -263,7 +229,7 @@ export function dataStylesForModel(
 ): DataStyles {
    let styles: DataStyles = {};
    for (const url of [modelUrl, ...importReadOrder(dependencies)]) {
-      styles = { ...styles, ...(files.stylesByUrl.get(urlKey(url)) ?? {}) };
+      styles = { ...styles, ...(files.stylesByUrl.get(fileKey(url)) ?? {}) };
    }
    return styles;
 }
@@ -323,7 +289,7 @@ export async function compileOrder(
                .replace(/\\/g, "/");
             if (inPackage.has(rel)) {
                deps.push(rel);
-               imported.add(urlKey(resolved.href));
+               imported.add(fileKey(resolved.href));
             }
          } catch {
             // Not a path this scan understands.

@@ -3073,8 +3073,9 @@ function storedRollupReads(
          if (drifted) {
             return `the stored \`${fieldName}\` (${drifted.storedType}) cannot be read as live's ${drifted.declaredType}`;
          }
-         if (plan.refusals.length > 0) {
-            return `the stored \`${fieldName}\` (${storedColumn.type}) cannot hold live's integer exactly`;
+         const [lost] = plan.refusals;
+         if (lost) {
+            return `the stored \`${fieldName}\` (${lost.storedType}) cannot hold live's integer exactly`;
          }
          const [read] = plan.casts;
          if (read) {

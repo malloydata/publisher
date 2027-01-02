@@ -29,7 +29,7 @@ import {
    type WrittenGeneration,
    generationsRecordedBy,
    ServingReader,
-   newestServingEntries,
+   newestServingManifest,
    SUPERSEDED_TABLES_KEY,
 } from "../domain/serving_line";
 import {
@@ -52,8 +52,10 @@ import {
    entryDestination,
 } from "../domain/types";
 import { addressMoved } from "../domain/binding";
+import type { PlannedExtract } from "../domain/extract_generation";
 import { contractWithoutPassedKeys } from "../domain/column_contract";
 import { entryGeneration, isGeneration, sameBuild } from "../domain/generation";
+import { mayBeSameTable } from "../domain/physical_table";
 import {
    fetchManifestEntries,
    MANIFEST_FETCH_TIMEOUT_MS,
@@ -169,6 +171,35 @@ async function rereadBound(
          { manifestLocation: named, code: errorCodeOf(err) },
       );
       return undefined;
+   }
+}
+
+/** The end of an extract's address, which is its entry's id. */
+const EXTRACT_ID = /__x[0-9a-f]{16}$/;
+
+/**
+ * Leaves out of `carried` each extract's entry at an address its target has
+ * left: the plan has the target at another one, as after its connection was
+ * edited to lead to another database. No bind reads it, and beside the one the
+ * run builds it would leave its target with two entries, which bind neither.
+ * Never while the plan could not decide the target, whose bound generation is
+ * the one that serves.
+ */
+function leaveOutMovedExtracts(
+   carried: Record<string, ManifestEntry>,
+   pkg: { getExtractPlan?(): readonly PlannedExtract[] },
+): void {
+   const ids = Object.keys(carried).filter((id) => EXTRACT_ID.test(id));
+   const plan = ids.length > 0 ? (pkg.getExtractPlan?.() ?? []) : [];
+   for (const id of ids) {
+      const table = id.replace(EXTRACT_ID, "");
+      const planned = plan.filter((p) => mayBeSameTable(p.table, table));
+      if (
+         planned.length > 0 &&
+         planned.every((p) => !p.refusal && p.address !== id)
+      ) {
+         delete carried[id];
+      }
    }
 }
 
@@ -469,11 +500,18 @@ export class ManifestCommitter {
     * version's, or the unversioned slot's.
     */
    async mostRecentEntries(
+      ...of: Parameters<ManifestCommitter["mostRecentManifest"]>
+   ): Promise<Record<string, ManifestEntry>> {
+      return (await this.mostRecentManifest(...of)).entries;
+   }
+
+   /** The same entries, with the metadata of the run that committed them. */
+   async mostRecentManifest(
       environmentId: string,
       packageName: string,
       excludeId: string,
       reader: ServingReader = {},
-   ): Promise<Record<string, ManifestEntry>> {
+   ): Promise<ReturnType<typeof newestServingManifest>> {
       const list =
          (await readRunHistory(
             this.repository,
@@ -481,7 +519,7 @@ export class ManifestCommitter {
             packageName,
             reader.owned !== undefined ? { version: reader.owned } : undefined,
          )) ?? [];
-      return newestServingEntries(list, reader, excludeId);
+      return newestServingManifest(list, reader, excludeId);
    }
 
    /** See domain/serving_line.ts, `newestIncrementalEntries`. */
@@ -627,11 +665,16 @@ export class ManifestCommitter {
     * Each fills the fields a reference omits (sourceName, schema). Each step
     * is best-effort: a fetch/read failure leaves the entries as they are. A
     * reference built at another address than its own (`address_moved`) seeds
-    * nothing, and no bound entry stands in for it.
+    * nothing, and no bound entry stands in for it. Nor is an extract's entry
+    * carried from any of them once its target has another address
+    * ({@link leaveOutMovedExtracts}).
     */
    async seedFromReferences(
       referenceManifest: ManifestReference[] | undefined,
-      pkg: { getReadableManifestLocation(): string | null },
+      pkg: {
+         getReadableManifestLocation(): string | null;
+         getExtractPlan?(): readonly PlannedExtract[];
+      },
       snapshot: FetchedManifest | undefined,
       instructions: BuildInstruction[],
       store: {
@@ -669,6 +712,7 @@ export class ManifestCommitter {
                : {}),
          };
       }
+      leaveOutMovedExtracts(carried, pkg);
       return carried;
    }
 
@@ -728,6 +772,9 @@ export class ManifestCommitter {
                // The address it was built at, held to its key below.
                ...(e.builtAddress !== undefined
                   ? { builtAddress: e.builtAddress }
+                  : {}),
+               ...(e.builtTargetTag !== undefined
+                  ? { builtTargetTag: e.builtTargetTag }
                   : {}),
                ...(e.ledger ? { ledger: e.ledger } : {}),
                // How old its rows are, for an extract built over it.
@@ -989,7 +1036,8 @@ export function referenceManifestToEntries(
  * `base`, the entry filed at `address`, without the facts that name one
  * build of the table when `ref` names another: its `ledger`, its `builtAt`,
  * its `mergeKeyNotUnique` (a finding of
- * one build of one table), its `builtAddress` and its `generation`. The
+ * one build of one table), its `builtAddress`, its `builtTargetTag` and its
+ * `generation`. The
  * merged entry would otherwise carry one build's boundary beside another's
  * generation, and an extension over it would read that boundary as the build
  * it is (incremental_upstream.ts). Builds are compared by generation at the
@@ -1033,6 +1081,7 @@ function withoutForeignBuild(
    // claimed for a table whose build never supplied it.
    if (otherTable || otherBuild) {
       delete out.builtAddress;
+      delete out.builtTargetTag;
       delete out.generation;
    }
    return out;

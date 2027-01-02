@@ -109,7 +109,5 @@ Several pages say a table is _withdrawn_ or _loses its binding_ where this page 
 
 ## Open
 
-- **Does moving an input to a different table recompile the version?** Rule 5 says only bindings change;
-  [inputs §3](../inputs.md#refusal-is-a-flag-a-rebind-is-treated-like-a-republish) says it recompiles.
 - **Does the binding record hold stored tables?** [Inputs §3](../inputs.md#the-binding-record) says expiry
   marks a stored table's record `refused`; as built, the record holds none.

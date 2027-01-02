@@ -159,10 +159,10 @@ describe("a gated base's rollup, built and served", () => {
 
    type Answer = { rows?: unknown[]; servedBy?: string; error?: string };
 
-   /** A query names its model with an `x.malloy:` prefix; else m.malloy. */
+   /** A query names its model with a `<file>.malloy:` prefix; else m.malloy. */
    const modelOf = (q: string) =>
-      q.startsWith("x.malloy:") ? "x.malloy" : "m.malloy";
-   const textOf = (q: string) => q.replace(/^x\.malloy:/, "");
+      /^\w+\.malloy(?=:)/.exec(q)?.[0] ?? "m.malloy";
+   const textOf = (q: string) => q.replace(/^\w+\.malloy:/, "");
 
    async function answer(
       query: string,
@@ -279,6 +279,40 @@ source: x_r2 is redef extend {
 }
 `;
 
+   /**
+    * Plain renames: each keeps the location of the source it renames, which is in
+    * another file than the one that declares the rename.
+    */
+   const RENAMES = {
+      "one.malloy": `##! experimental { persistence givens }
+import "m.malloy"
+source: here is by_region
+source: here_ext is here extend { dimension: one is 1 }
+source: here_lock is lock_ext
+source: here_redef is redef
+source: here_redef_r is redef_r
+`,
+      "two.malloy": `##! experimental { persistence givens }
+import { here, here_lock, here_redef } from "one.malloy"
+import { REGION, CAT, ROLES } from "m.malloy"
+source: there is here
+source: there_lock is here_lock
+source: there_redef is here_redef
+`,
+   };
+   const RENAMED = [
+      "one.malloy:here",
+      "one.malloy:here_ext",
+      "two.malloy:there",
+   ];
+   const RENAMED_LOCK = ["one.malloy:here_lock", "two.malloy:there_lock"];
+   const RENAMED_REDEFINED = [
+      ["one.malloy:here_redef", "total"],
+      ["one.malloy:here_redef_r", "t2"],
+      ["two.malloy:there_redef", "total"],
+   ];
+   const ask = (at: string, rest: string) => at.replace(":", ":run: ") + rest;
+
    // Every one denied live, for every caller.
    const REDEFINED = [
       ["m.malloy:", "redef", "total"],
@@ -327,6 +361,56 @@ source: x_r2 is redef extend {
       "the lock refuses": { REGION: "east", CAT: "A", ROLES: ["viewer"] },
       "missing given": undefined,
    };
+
+   it("a plain rename in another file answers from the rollup, as live does", async () => {
+      await setUp({ "m.malloy": MODEL, ...RENAMES });
+      const queries = [
+         ...[...RENAMED, ...RENAMED_LOCK].flatMap((s) => [
+            ask(s, " -> { aggregate: total }"),
+            ask(s, " -> { group_by: region; aggregate: total }"),
+         ]),
+         ...RENAMED_REDEFINED.flatMap(([s, m]) => [
+            ask(s, ` -> { aggregate: ${m} }`),
+            ask(s, ` -> { group_by: region; aggregate: ${m} }`),
+         ]),
+      ];
+      const all = async () => {
+         const answers = new Map<string, Answer>();
+         for (const q of queries) {
+            for (const [caller, givens] of Object.entries(CALLERS)) {
+               answers.set(`${caller}|${q}`, await answer(q, givens));
+            }
+         }
+         return answers;
+      };
+      const live = await all();
+      expect((await build()).status).toBe("MANIFEST_FILE_READY");
+      const served = await all();
+      for (const [key, { rows, error }] of served) {
+         const before = live.get(key)!;
+         expect({ rows, error }, key).toEqual({
+            rows: before.rows,
+            error: before.error,
+         });
+      }
+      const from = (caller: string, s: string, m = "total") =>
+         served.get(`${caller}|${ask(s, ` -> { aggregate: ${m} }`)}`)!;
+      for (const s of [...RENAMED, ...RENAMED_LOCK]) {
+         // Each rename of an extension, or two files away, is answered live.
+         expect(from("east", s), s).toEqual({
+            rows: [{ total: 40 }],
+            servedBy: s === "one.malloy:here" ? "rollup" : "live",
+         });
+         expect(from("missing given", s).error, s).toBeDefined();
+      }
+      for (const s of RENAMED_LOCK) {
+         expect(from("the lock refuses", s).error, s).toMatch(/Access denied/);
+      }
+      // The filter would read another column: refused, whatever file renames it.
+      for (const [s, m] of RENAMED_REDEFINED) {
+         expect(from("east", s, m).error, s).toMatch(/Access denied/);
+      }
+   });
 
    {
       it("every caller answers as live, an inherited gate's rollup refused", async () => {

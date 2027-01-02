@@ -153,14 +153,17 @@ one, so the host keeps it. [Inputs](inputs.md#2-contracts) has the whole rule; i
 
 1. **Read it once.** After the publish, `GET …/versions/{versionId}/contract` answers `contractFile`,
    the text to store byte for byte, and `contractHash`, the sha256 of its bytes. A 404 with
-   `missingInputs` means that the contract is not whole yet, not that the version is down.
+   `missingInputs` means that the contract is not whole yet, not that the version is down. From
+   0.33.0 the answer to the publish itself has that list when the publish could not read some inputs.
 2. **Name it on every placement, bind and reload:** `contractLocation`, where the file is, and
    `contractHash`. The location must be under the environment's package storage or one of the
    server's [`contractLocationRoots`](configuration.md). A signed `https://` link always needs the
    hash. A server that already has the file of that hash reads nothing.
 3. **Set `inputs.policy` to `host`** on each server. A break against a contract that the host named
    then refuses the sources that read the input. A break against one that the server captured itself
-   is only reported, except for a source with an access rule. `require` also refuses every query on a
+   is only reported, except for a source with an access rule. Under every value, what reads a table
+   name that an edit of a connection sent to another table is refused
+   ([inputs.md](inputs.md#when-a-connection-no-longer-fits-a-version)). `require` also refuses every query on a
    version whose contract the host has not named; use it only once the host names them all.
    While a return to 0.30.x is possible, set it with the variable `PUBLISHER_INPUTS_POLICY`, which
    0.30.x ignores; it does not start with the setting in the file or on the command line.

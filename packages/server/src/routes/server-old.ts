@@ -31,6 +31,7 @@ import { MaterializationController } from "../controller/materialization.control
 import { ModelController } from "../controller/model.controller";
 import {
    loadFindingsAnswer,
+   withInputTypeChanges,
    PackageController,
    setPackagePatchDeprecationHeaders,
 } from "../controller/package.controller";
@@ -406,9 +407,14 @@ export function registerLegacyRoutes(
             const contentHash = environment.contentHashOf(_package);
             return {
                // A publish answers its author.
-               ..._package.getPackageMetadata({ accessRuleWarnings: true }),
+               ...(await withInputTypeChanges(
+                  environment,
+                  _package,
+                  _package.getPackageMetadata({ accessRuleWarnings: true }),
+               )),
                ...(contentHash === undefined ? {} : { contentHash }),
                ..._package.inputsAnswer(),
+               ..._package.missingInputs(),
                ...loadFindingsAnswer(_package),
             };
          },

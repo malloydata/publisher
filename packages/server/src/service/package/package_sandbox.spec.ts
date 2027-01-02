@@ -7,8 +7,12 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+// It installs what closes an instance and counts it.
+import { sandboxesOpenedFor } from "../../test_helpers/sandboxes_opened";
+import "../connections/connection";
 import { closeMalloyConfig } from "../duckdb/duckdb_hard_close";
 import { UnknownConnectionKeys } from "../address/stored_identity";
+import { runBounded } from "../materialization/domain/bounded_pool";
 import { Package } from "./package";
 import {
    configuredStoredIdentity,
@@ -88,5 +92,57 @@ describe("a package's DuckDB sandbox", () => {
          { one: 1 },
       ]);
       await closeMalloyConfig(config);
+   });
+
+   it("is not opened by a read that outlives the work its connections were for", async () => {
+      const packagePath = fs.realpathSync(
+         fs.mkdtempSync(path.join(os.tmpdir(), "sandbox-pkg-")),
+      );
+      roots.push(packagePath);
+      const sandboxes = sandboxesOpenedFor(packagePath);
+      const stopped = new Error("stopped");
+      const late: unknown[] = [];
+      let reads!: Promise<unknown>;
+      let goOn!: () => void;
+      const isClosed = new Promise<void>((resolve) => (goOn = resolve));
+
+      await expect(
+         Package.withConnectionsOf(
+            { packageName: "pkg", packagePath },
+            () => new MalloyConfig({ connections: {} }),
+            {} as Parameters<typeof Package.withConnectionsOf>[2],
+            async ({ connections }) => {
+               const read = async () => {
+                  const sandbox = (await connections.lookupConnection(
+                     "duckdb",
+                  )) as DuckDBConnection;
+                  await sandbox.runSQL("SELECT 1");
+               };
+               await read();
+               expect(sandboxes.open()).toBe(1);
+               // One read has started, and two wait for their turn.
+               reads = runBounded(
+                  [
+                     () => isClosed,
+                     () => read().catch((error) => void late.push(error)),
+                     () => read().catch((error) => void late.push(error)),
+                  ],
+                  1,
+               );
+               throw stopped;
+            },
+         ),
+      ).rejects.toBe(stopped);
+      expect(sandboxes.open()).toBe(0);
+
+      goOn();
+      await reads;
+      sandboxes.stop();
+
+      expect(sandboxes.opened()).toBe(1);
+      expect(late.map(String)).toEqual([
+         expect.stringContaining("have ended"),
+         expect.stringContaining("have ended"),
+      ]);
    });
 });

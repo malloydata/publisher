@@ -103,6 +103,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "memory.stuckReadinessAfterMs": "PUBLISHER_MEMORY_STUCK_READINESS_AFTER_MS",
    "memory.stuckExitAfterMs": "PUBLISHER_MEMORY_STUCK_EXIT_AFTER_MS",
    "packageLoad.workers": "PUBLISHER_PACKAGE_LOAD_WORKERS",
+   "packageLoad.jobsAfterReady": "PUBLISHER_PACKAGE_LOAD_JOBS_AFTER_READY",
    "packageLoad.jobTimeoutMs": "PUBLISHER_PACKAGE_LOAD_JOB_TIMEOUT_MS",
    "packageLoad.timeoutMs": "PUBLISHER_PACKAGE_LOAD_TIMEOUT_MS",
    "packageLoad.rebuildCompiledModels":
@@ -139,6 +140,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "duckdb.threads": "PUBLISHER_DUCKDB_THREADS",
    "duckdb.tempDirectory": "PUBLISHER_DUCKDB_TEMP_DIRECTORY",
    "store.onUnusable": "PUBLISHER_STORE_ON_UNUSABLE",
+   "store.directory": "PUBLISHER_STORE_DIRECTORY",
    "store.backend": "PUBLISHER_STORE_BACKEND",
    "store.postgresUrl": "PUBLISHER_STORE_POSTGRES_URL",
    "store.secretsKey": "PUBLISHER_STORE_SECRETS_KEY",

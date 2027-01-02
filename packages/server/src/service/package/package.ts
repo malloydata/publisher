@@ -33,13 +33,19 @@ import {
    type LoadFinding,
    virtualTypeConflict,
 } from "../inputs/binding_check";
-import { contractAnswers, contractConfig } from "../inputs/contract_config";
+import type { ConnectionFit, Written } from "../inputs/connection_fit";
+import { type CompiledFor, PackageFit } from "../inputs/package_fit";
+import {
+   asNamed,
+   contractAnswers,
+   contractConfig,
+   dialectsIn,
+} from "../inputs/contract_config";
 import { isToldByChecks } from "../inputs/input_state";
 import { READ_LIVE_UNRECORDED, type OnMiss } from "../inputs/schema_source";
 import { refusedToBuilds } from "../inputs/duckdb_release_reads";
 import type { LoadInputsResult } from "./load/protocol";
 import {
-   dialectsOf,
    refusalFindingFor,
    refusalOf,
    refusedSourcesOf,
@@ -69,12 +75,14 @@ import {
    type UnreadContract,
    type VersionContract,
 } from "../inputs/contract";
+import { placesNow } from "../inputs/contract_at_settings";
 import {
    enterLoadPhase,
    packageLoadSignal,
    throwIfLoadAborted,
 } from "../sessions/package_load_deadline";
 import type { ExtractReaderStoredSource } from "../materialization/domain/plan_input";
+import { isBoundIn } from "../materialization/domain/binding";
 import { namesExtractAddress } from "../materialization/domain/extract_generation";
 import {
    inheritDigestConnections,
@@ -94,7 +102,10 @@ import {
    extractNotBuilt,
    type ExtractEnvironment,
 } from "../extracts/extract_binding";
+import { type KeptVerdicts, LIVE_CHECK } from "../extracts/extract_live_check";
+import type { ExtractOwnQueries } from "../extracts/own_query";
 import { OriginChecks } from "../extracts/origin_checks";
+import { ConnectionsEndedError } from "../core/unless_aborted";
 import { SAVED_TARGET_SCHEMA, savedTargetPath } from "../core/saved_target";
 import {
    plannedExtractGenerationBound,
@@ -133,7 +144,10 @@ import {
 import { UnknownConnectionKeys } from "../address/stored_identity";
 import { storedAddressPortOf } from "./stored_address_port";
 import type { VersionFiles } from "../versions/package_content_hash";
-import { droppedEntryWarnings } from "../versions/version_file_hashes";
+import {
+   dataFilesDigest,
+   droppedEntryWarnings,
+} from "../versions/version_file_hashes";
 import {
    readLiveUpstreamTypes,
    readTargetContainers,
@@ -165,6 +179,7 @@ import "@malloydata/db-duckdb/native";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { findingSeverity } from "../core/annotations/annotation_reader";
 import {
+   type GivenValue,
    type LookupConnection,
    Connection,
    FixedConnectionMap,
@@ -186,7 +201,9 @@ import type { SourceAddress } from "../entities/internal_types";
 import { toApiEntities } from "../entities/to_api";
 import type { IndexUpstreamsUnknown } from "../materialization/domain/index_upstreams";
 import { isUnconditionalDenyAuthorize } from "../governance/access_gates";
+import { lockedForCaller } from "../governance/discovery_lock";
 import { splitSourcePath } from "../entities/explore_walk";
+import { entitiesWithoutHiddenTargets } from "../entities/hidden_targets";
 import { components } from "../../api";
 import {
    getPackageLoadPool,
@@ -198,6 +215,7 @@ import { operatorLlmConfigured } from "../../config";
 import { findingWording } from "../../finding_wording";
 import {
    queryBoundaryActive,
+   manifestProblemError,
    readPackageManifest,
 } from "../core/package_manifest";
 import {
@@ -234,6 +252,7 @@ import {
    SourceRefusedError,
    type SkillSetNotFoundReason,
    type WorkflowNotFoundReason,
+   type MissingInputAnswer,
 } from "../../errors";
 import { applyExtensionSessionSettings } from "../duckdb/duckdb_session_setup";
 import { IdleClose } from "../duckdb/idle_instance";
@@ -254,6 +273,7 @@ import {
    invalidatedInstanceOf,
    isDuckDBConnectionClosed,
    ownDuckDBConnection,
+   ownsOpenDuckDBConnection,
 } from "../duckdb/duckdb_hard_close";
 import { fatalErrorType, watchDuckDBKillers } from "../../duckdb_fatal";
 import {
@@ -266,7 +286,6 @@ import { errorCodeOf } from "../../error_code";
 import {
    decidedAgainst,
    withheldFrom,
-   withholdsCopy,
    withUntypedReads,
 } from "../extracts/extract_stored_upstreams";
 import { ExtractStatusCache } from "../extracts/extract_status_cache";
@@ -470,6 +489,7 @@ import {
    failedCompile,
    findingLines,
 } from "../core/last_compile";
+import { fileKey } from "../core/overlay_key";
 import { plansProxiesAsHost } from "../core/simulation";
 import {
    inheritSessionCapConnections,
@@ -478,7 +498,6 @@ import {
 import { sha256Hex } from "../address/digest";
 import { parseSourceID } from "../core/source_identity";
 import {
-   refusedSinceLoad,
    columnsBySource,
    VersionPermits,
    type VersionPermitsParts,
@@ -512,22 +531,27 @@ export interface PackageOfVersion {
    dryRun?: boolean;
    /** The contract that the version is compiled against. */
    contract?: VersionContract;
+   /** The one in the store, where `contract` is another (`tableMoves: follow`). */
+   storedContract?: VersionContract;
    /** For one with no contract, whether it was published on 0.31.0 or later (`keepsUntyped`). */
    needsTypes?: true;
    /** It has no contract, or has not all of one: what its load found lacks something. */
    lacksContract?: boolean;
    /** The tables whose types its contract lacks: it warns of them. */
    typesUnread?: readonly UpstreamTable[];
+   /** What could not be read for its contract. */
+   missingInputs?: MissingInputAnswer[];
    /** What else its load reports of its inputs. */
    ofInputs?: readonly FindingDraft[];
    unreadContract?: UnreadContract;
    /** The checks of its inputs, which say what may run. Absent: nothing is checked. */
    permits?: Pick<
       VersionPermitsParts,
-      "checks" | "version" | "loadedAt" | "judgedBy"
+      "checks" | "version" | "loadedAt" | "judgedBy" | "compiledFor"
    >;
-   /** The dialect of a connection of its environment now; undefined where nothing tells it. */
-   dialectNow?(connectionName: string): string | undefined;
+   /** What it was compiled for, and what says whether its connections still fit that. Asked where there are no `permits`. */
+   compiledFor?: CompiledFor;
+   fit?: ConnectionFit;
    /** Its environment's destinations, for a package that declares extracts. */
    extracts?: ExtractEnvironment;
    /** A read or a build found the stored tables at `addresses` altered: bind the version anew. */
@@ -558,6 +582,17 @@ export interface PackageOfVersion {
       /** Keeps `found` for the next load. Never rejects. */
       keep(found: InputCheckState["extracts"]): Promise<void>;
    };
+}
+
+/** What holds of a source for every caller. */
+interface JudgedSource {
+   /** The file that declares it, and its name there. */
+   path: string;
+   name: string;
+   /** Its identity in {@link Package.listedSources}. */
+   identity: string | undefined;
+   /** `#(authorize) false`, or declared by no file of the package. */
+   denied: boolean;
 }
 
 interface ServedReport {
@@ -746,14 +781,6 @@ export function buildPackageSandbox(packagePath: string): DuckDBConnection {
 
 const isError = ({ severity }: LoadFinding): boolean => severity === "error";
 
-/** Whether `handle` is how a read of a table bound in `snapshot` names it. */
-const isBoundIn = (
-   { bindings, entries }: Pick<Snapshot, "bindings" | "entries">,
-   handle: string,
-): boolean =>
-   Object.hasOwn(entries, handle) ||
-   bindings.some((bound) => bound.virtualHandle === handle);
-
 /** The finding of the file `path`, which did not compile, as `error` says. */
 function fileRefused(
    path: string,
@@ -901,6 +928,10 @@ function recordListingCount(count: ListingCount): void {
    } else recordIndexUpstreamsUnknown(count[1]);
 }
 
+/** A compile's message as a list answers it: it quotes lines of the file. */
+const masked = (message: string | undefined) =>
+   message && redactSecrets(message);
+
 export class Package implements LoadGatedPackage {
    private readonly environmentName: string;
    private packageName: string;
@@ -985,15 +1016,10 @@ export class Package implements LoadGatedPackage {
    private standingFindings: LoadFinding[] = [];
    /** Of each model file of a held version that did not compile, the finding. */
    private refusedFiles: ReadonlyMap<string, LoadFinding> = new Map();
-   /**
-    * The `load-contract-unreadable` finding for the inputs of a handed
-    * contract this release could not decode, which compile live: kept
-    * across a manifest bind, whose check covers only the rest
-    * (docs/inputs.md, §2).
-    */
-   private skippedInputsFinding: LoadFinding | undefined;
    /** The tables whose types this load's own contract lacks ({@link completeInputContract}). */
    private upstreamTypesUnread: readonly UpstreamTable[] = [];
+   /** See {@link missingInputs}. */
+   private missing: MissingInputAnswer[] = [];
    /**
     * Each input's binding (docs/inputs.md, §3): bound, or refused by its
     * binding check, by {@link inputKey}. Undefined when nothing is refused
@@ -1067,7 +1093,7 @@ export class Package implements LoadGatedPackage {
    public runInputs: PackageToRun["runInputs"];
    /** {@link PackageOfVersion.incompatibleFound}. */
    private incompatibleFound: PackageOfVersion["incompatibleFound"];
-   private dialectNow: PackageOfVersion["dialectNow"];
+   private fit?: PackageFit;
    private get mz(): PackageMaterialization {
       if (this.held) {
          const { version, errorOf } = this.held;
@@ -1162,6 +1188,8 @@ export class Package implements LoadGatedPackage {
     * it. Set with the boundary; empty without one.
     */
    private servedSourceAddresses = new Map<string, SourceAddress>();
+   /** Every source the surface lists, by the same identity. Undefined: no surface, all are. */
+   private listedSources: ReadonlySet<string> | undefined;
    /** The last discovery, which the lint re-runs over. */
    private discovery?: ReportDiscovery;
    /** Manifest deprecations the load tolerated, reported at publish and in `warnings`. */
@@ -1622,9 +1650,10 @@ export class Package implements LoadGatedPackage {
                : undefined,
          };
       });
-      const { boundaries, sourceAddresses } = this.surfaceOf(files);
-      this.modelPolicy.setQueryBoundaries(boundaries);
-      this.servedSourceAddresses = sourceAddresses;
+      const surface = this.surfaceOf(files);
+      this.modelPolicy.setQueryBoundaries(surface.boundaries);
+      this.servedSourceAddresses = surface.sourceAddresses;
+      this.listedSources = surface.listedSources;
    }
 
    private surfaceOf(files: readonly SurfaceFile[], paths = this.modelPaths()) {
@@ -1649,7 +1678,7 @@ export class Package implements LoadGatedPackage {
       if (this.held) return;
       for (const [modelPath, model] of this.models) {
          // A model built outside a load (a spec's double) may not take them.
-         model.setInputRefusals?.(() => this.inputVerdicts);
+         model.setInputRefusals?.(() => this.verdictsNow());
          this.askPermitsFor(modelPath, model);
       }
    }
@@ -1657,17 +1686,11 @@ export class Package implements LoadGatedPackage {
    private askPermitsFor(modelPath: string, model: Model): void {
       const { permits } = this;
       if (!permits) {
-         let compiledIn: ReturnType<typeof dialectsOf> | undefined;
-         model.setChangedDialect?.(() => {
-            compiledIn ??= dialectsOf(model.getModelDef()?.contents);
-            for (const [name, dialects] of compiledIn) {
-               const now = this.dialectNow?.(name);
-               if (now === undefined) continue;
-               if (dialects.size > 1 || !dialects.has(now)) {
-                  return (...of) => this.changedSinceLoad(...of);
-               }
-            }
-            return undefined;
+         model.setAskFit?.(() => {
+            const { fit } = this;
+            return !fit || fit.isWhole()
+               ? undefined
+               : (...of) => fit.ask(...of);
          });
          return;
       }
@@ -1684,8 +1707,9 @@ export class Package implements LoadGatedPackage {
                     modelPath,
                     declares: (name) =>
                        Object.hasOwn(model.getModelDef()?.contents ?? {}, name),
-                    isStored: (handle) =>
-                       pinned !== undefined && isBoundIn(pinned, handle),
+                    isStored: (connectionName, handle) =>
+                       pinned !== undefined &&
+                       isBoundIn(pinned, connectionName, handle),
                  });
          },
          // The query has failed already, and gets its own error.
@@ -1694,22 +1718,6 @@ export class Package implements LoadGatedPackage {
                (query) => permits.noteRejected(query),
                () => {},
             ),
-      );
-   }
-
-   private changedSinceLoad(
-      compiled: CompiledQuery,
-      sourceName: string | undefined,
-   ): LoadFinding | undefined {
-      const { dialectNow } = this;
-      return (
-         dialectNow &&
-         refusedSinceLoad(compiled, {
-            environment: this.environmentName,
-            package: this.packageName,
-            sourceName,
-            dialectNow,
-         })
       );
    }
 
@@ -1740,7 +1748,7 @@ export class Package implements LoadGatedPackage {
       const refusal = refusalOf(
          query,
          contents,
-         this.inputVerdicts ?? new Map(),
+         this.verdictsNow() ?? new Map(),
          { asWritten },
       );
       return (
@@ -1759,7 +1767,9 @@ export class Package implements LoadGatedPackage {
       this.modelPolicy.setSiblingModelDefResolver(
          // An import may spell the package's own absolute path.
          (url: string): ModelDef | undefined =>
-            byUrl.get(inCompileFolder(url, this.packagePath))?.getModelDef(),
+            byUrl
+               .get(fileKey(inCompileFolder(url, this.packagePath)))
+               ?.getModelDef(),
       );
    }
 
@@ -1776,7 +1786,7 @@ export class Package implements LoadGatedPackage {
    public static async refuseUnreadableManifest(folder: string): Promise<void> {
       await Package.validatePackageManifestExistsOrThrowError(folder);
       const read = await readPackageManifest(folder);
-      if (!("manifest" in read)) throw new PackageManifestError(read.message);
+      if (!("manifest" in read)) throw manifestProblemError(read);
    }
 
    /** `files`: what the folder held before the models that it answers from were compiled. */
@@ -1932,7 +1942,7 @@ export class Package implements LoadGatedPackage {
                model: sm.modelPath,
                message:
                   `The load-time checks could not read this model ` +
-                  `(${errMessage(hydrateErr)}), so its render-tag and dashboard findings ` +
+                  `(${redactSecrets(errMessage(hydrateErr))}), so its render-tag and dashboard findings ` +
                   `are unknown rather than clean.`,
                severity: "error",
                code: RENDER_TAG_CHECK_FAILED_CODE,
@@ -2182,19 +2192,12 @@ export class Package implements LoadGatedPackage {
       extractTargets,
       inputs,
       dryRun = false,
-      asPublishedBefore,
       judgeAuthorSql = Package.authorSqlVerdict,
    }: VersionToList & {
-      /**
-       * A spec's alone: the package's own connections, over which a publish
-       * listed its version before a load worker did. No caller in the server
-       * gives it.
-       */
-      asPublishedBefore?: MalloyConfig;
       /** Asked of the main thread by a load worker, which opens no DuckDB. */
       judgeAuthorSql?: JudgeAuthorSql;
    }): Promise<ListedVersion> {
-      const config = asPublishedBefore ?? Package.toMalloyConfig(dialects);
+      const config = Package.toMalloyConfig(dialects);
       const { walked, ...packageMetadata } = await readPackageMetadata(
          folder,
          paths,
@@ -2523,15 +2526,18 @@ export class Package implements LoadGatedPackage {
       version,
       dryRun = false,
       contract,
+      storedContract,
       needsTypes,
       lacksContract,
       typesUnread = [],
+      missingInputs = [],
       ofInputs = [],
       unreadContract,
       permits,
       extracts,
       incompatibleFound,
-      dialectNow,
+      compiledFor,
+      fit,
       asIfBuilt,
       overBuilt,
       runInputs,
@@ -2587,6 +2593,8 @@ export class Package implements LoadGatedPackage {
                         extracts: origins.last,
                      },
                   },
+                  undefined,
+                  version.liveCheck,
                ),
             },
             () => isBuilding?.() === true || pkg.servesTablesFromItsSandbox(),
@@ -2594,7 +2602,14 @@ export class Package implements LoadGatedPackage {
       );
       pkg.dryRun = dryRun;
       pkg.incompatibleFound = incompatibleFound;
-      pkg.dialectNow = dialectNow;
+      if (fit && compiledFor && !permits) {
+         pkg.fit = new PackageFit({
+            fit,
+            compiledFor,
+            environment: environmentName,
+            package: packageName,
+         });
+      }
       pkg.asIfBuilt = asIfBuilt;
       pkg.overBuilt = overBuilt;
       pkg.runInputs =
@@ -2607,7 +2622,9 @@ export class Package implements LoadGatedPackage {
          isNewPublish: needsTypes,
       });
       pkg.inputs = contract && { contract };
+      pkg.storedContract = storedContract;
       pkg.upstreamTypesUnread = typesUnread;
+      pkg.missing = missingInputs;
       pkg.inputReads = version.listing.readers;
       if (permits) pkg.usePermits({ ...permits, facts: version.authorSql });
       pkg.hold(version, packageMetadata);
@@ -2658,16 +2675,24 @@ export class Package implements LoadGatedPackage {
             report ? [[path, report]] : [],
          ),
       );
-      this.entities = Object.freeze(listing.entities);
+      // A listing that was saved holds the message as the compile gave it.
+      this.entities = Object.freeze(
+         listing.entities.map((model) =>
+            model.error === undefined
+               ? model
+               : { ...model, error: redactSecrets(model.error) },
+         ),
+      );
       this.renderTagWarnings = listing.warnings.renderTags;
       this.entitiesWarnings = listing.warnings.entities;
       this.readerWarnings = listing.warnings.notebookCells as ReportWarning[];
       this.reportWarnings = listing.warnings.reports as ReportWarning[];
-      const { boundaries, sourceAddresses } = this.surfaceOf(
+      const { boundaries, sourceAddresses, listedSources } = this.surfaceOf(
          version.surfaceFiles(),
          version.paths,
       );
       this.servedSourceAddresses = sourceAddresses;
+      this.listedSources = listedSources;
       const folder = this.packagePath;
       this.held = new ModelsInUse({
          version,
@@ -2915,6 +2940,75 @@ export class Package implements LoadGatedPackage {
       return this.inputs?.contract;
    }
 
+   /** See {@link PackageOfVersion.storedContract}. */
+   private storedContract?: VersionContract;
+
+   /** The input contract as its host knows it, which no edit of a connection changes. */
+   public getStoredContract(): VersionContract | undefined {
+      return this.storedContract ?? this.getInputContract();
+   }
+
+   /** Where `input`, of {@link getStoredContract}, is read now. */
+   public placesOfInput(input: InputContract): string[] {
+      const now = this.getInputContract();
+      return this.storedContract && now
+         ? placesNow(input, now)
+         : [input.handle];
+   }
+
+   private verdictsMoved?: {
+      of: ReadonlyMap<string, InputVerdict>;
+      now: ReadonlyMap<string, InputVerdict>;
+   };
+
+   /**
+    * {@link inputVerdicts}, which are by the names of the contract in the store, by the
+    * tables that those are read at now: a host's refusal goes with the name.
+    */
+   private verdictsNow(): ReadonlyMap<string, InputVerdict> | undefined {
+      const of = this.inputVerdicts;
+      if (!of || !this.storedContract) return of;
+      if (this.verdictsMoved?.of !== of) {
+         const now = new Map(of);
+         for (const input of this.storedContract.inputs) {
+            const { connectionName, handle } = input;
+            const verdict = of.get(inputKey(connectionName, handle));
+            if (verdict?.verdict !== "refused") continue;
+            for (const place of this.placesOfInput(input)) {
+               now.set(inputKey(connectionName, place), verdict);
+            }
+         }
+         this.verdictsMoved = { of, now };
+      }
+      return this.verdictsMoved.now;
+   }
+
+   /** The rows of `permits` by the names of the contract in the store, each as it stands where it is read now. */
+   private rowsByStored(permits: VersionPermits, found: LoadFinding[]) {
+      const stored = this.getStoredContract()!;
+      const rows = inputRowsOf(stored);
+      return stored.inputs.map((input, i) => {
+         const row = rows[i]!;
+         const at = permits.withStanding(
+            this.placesOfInput(input).map((handle) => ({
+               ...row,
+               handle,
+               ...(row.relation !== undefined && { relation: handle }),
+            })),
+         );
+         const now = at.find(({ state }) => state === "broken") ?? at[0]!;
+         const virtualName = redactSecrets(row.handle, "operator");
+         return this.toldOfInput(
+            { ...now, handle: row.handle },
+            findingsOn(found, now).map((finding) => ({
+               ...finding,
+               detail: { ...finding.detail, virtualName },
+            })),
+            now.handle,
+         );
+      });
+   }
+
    /**
     * What a publish and its dry run answer about the version's inputs
     * (docs/inputs.md, §2 and §3): `inferredContracts` and `inputs`. Empty
@@ -2932,15 +3026,13 @@ export class Package implements LoadGatedPackage {
       if (permits) {
          const found = this.findingsOfChecks(permits);
          return {
-            ...this.contractAnswer(contract),
-            inputs: permits
-               .withStanding(inputRowsOf(contract))
-               .map((row) => shownInputRow(this.toldOfInput(row, found))),
+            ...this.contractAnswer(this.getStoredContract()!),
+            inputs: this.rowsByStored(permits, found).map(shownInputRow),
          };
       }
       const checked = this.inputsChecked;
       return {
-         ...this.contractAnswer(contract),
+         ...this.contractAnswer(this.getStoredContract()!),
          inputs: inputRowsOf(contract).map((row) => {
             const verdict = this.inputVerdicts?.get(
                inputKey(row.connectionName, row.handle),
@@ -2970,6 +3062,11 @@ export class Package implements LoadGatedPackage {
             return shownInputRow({ ...bound, findings: [...own, ...recorded] });
          }),
       };
+   }
+
+   /** What a publish answers of the inputs that it could not read; nothing when it read them all. */
+   public missingInputs(): { missingInputs?: MissingInputAnswer[] } {
+      return this.missing.length > 0 ? { missingInputs: this.missing } : {};
    }
 
    /**
@@ -3064,9 +3161,13 @@ export class Package implements LoadGatedPackage {
    private toldOfInput(
       row: InputRowWire & { state?: string },
       found: readonly LoadFinding[],
+      /** Where it is read now. */
+      place = row.handle,
    ): InputRowWire & { findings?: LoadFinding[] } {
       const key = inputKey(row.connectionName, row.handle);
-      const byHost = this.inputVerdicts?.get(key);
+      const byHost =
+         this.inputVerdicts?.get(key) ??
+         this.verdictsNow()?.get(inputKey(row.connectionName, place));
       const own = findingsOn(found, row);
       const isChecked = row.state === "bound" || row.state === "broken";
       if (!byHost && !isChecked && own.length === 0) return row;
@@ -3446,6 +3547,16 @@ export class Package implements LoadGatedPackage {
       return this.permits?.connectionNames() ?? [];
    }
 
+   /** As {@link changedConnections}, once what has to be opened to tell it was. */
+   public async changedConnectionsOnceOpen(): Promise<string[]> {
+      return (await this.fit?.changedOnceOpen()) ?? [];
+   }
+
+   /** With no permits: the connections that no longer fit what it was loaded for. */
+   public changedConnections(): string[] {
+      return this.fit?.changed() ?? [];
+   }
+
    /** Why files are refused for a connection's secret that cannot be decrypted. */
    public secretsUnreadable(): string[] {
       return (this.held?.version.paths ?? []).flatMap((path) => {
@@ -3458,7 +3569,14 @@ export class Package implements LoadGatedPackage {
 
    /** The handles of this copy bound to the refusal provider. */
    public refusedInputCount(): number {
-      return this.refusedInputs().size;
+      const refused = this.refusedInputs();
+      if (!this.storedContract) return refused.size;
+      // By the contract in the store, as `GET …/inputs` lists them.
+      return this.storedContract.inputs.filter((input) =>
+         this.placesOfInput(input).some((place) =>
+            refused.has(inputKey(input.connectionName, place)),
+         ),
+      ).length;
    }
 
    /**
@@ -3469,7 +3587,7 @@ export class Package implements LoadGatedPackage {
       ofChecks?: readonly LoadFinding[],
    ): ReadonlyMap<string, InputVerdict> {
       const refused = new Map(
-         [...(this.inputVerdicts ?? [])].filter(
+         [...(this.verdictsNow() ?? [])].filter(
             ([, { verdict }]) => verdict === "refused",
          ),
       );
@@ -3533,7 +3651,7 @@ export class Package implements LoadGatedPackage {
                  Object.entries(reaches).flatMap(([name, keys]) => {
                     const key = keys.find((one) => {
                        // A host's refusal is of every reader (`refusedByHost`).
-                       const byHost = this.inputVerdicts?.get(one)?.verdict;
+                       const byHost = this.verdictsNow()?.get(one)?.verdict;
                        if (byHost === "refused") return true;
                        const read = this.columnsReadIn(modelPath, name, one);
                        return verdicts
@@ -3619,7 +3737,12 @@ export class Package implements LoadGatedPackage {
    public usePermits(
       parts: Pick<
          VersionPermitsParts,
-         "checks" | "version" | "loadedAt" | "judgedBy" | "facts"
+         | "checks"
+         | "version"
+         | "loadedAt"
+         | "judgedBy"
+         | "compiledFor"
+         | "facts"
       >,
    ): void {
       this.permits = new VersionPermits({
@@ -3640,7 +3763,7 @@ export class Package implements LoadGatedPackage {
     */
    private isStoredRelation(connectionName: string, handle: string): boolean {
       return (
-         isBoundIn(this.mz.binding.servedSnapshot(), handle) ||
+         isBoundIn(this.mz.binding.servedSnapshot(), connectionName, handle) ||
          this.inputReads.some(
             (read) =>
                read.extractTarget &&
@@ -3673,15 +3796,6 @@ export class Package implements LoadGatedPackage {
                  severity: "warn",
               }
             : undefined;
-   }
-
-   /**
-    * Whether this copy was handed a contract with inputs it could not
-    * decode, which compile live: such a copy never stands for a contract
-    * read whole (docs/inputs.md, §2).
-    */
-   public leftContractInputsOut(): boolean {
-      return this.skippedInputsFinding !== undefined;
    }
 
    private compile:
@@ -3761,6 +3875,13 @@ export class Package implements LoadGatedPackage {
     * whose sources fold its id.
     */
    private versionFiles: VersionFiles | undefined;
+
+   /** See {@link dataFilesDigest}: none for a package that is no published version. */
+   public versionDataFiles(): string | undefined {
+      return this.getVersionId() === undefined
+         ? undefined
+         : dataFilesDigest(this.versionFiles);
+   }
 
    /**
     * The version a load of it is, with its file manifest, for the load's
@@ -3998,30 +4119,64 @@ export class Package implements LoadGatedPackage {
    }
 
    /**
-    * Why the plan refuses the extract into `target` whatever generation is
+    * Why the plan refuses the extract into a target whatever generation is
     * bound (`withheldFrom`): for a stored upstream, or because its text does
     * not match what a live query reads. The last plan answers while a later
     * one is made; before the first, the text alone does, and what it cannot
-    * clear is undecided.
+    * clear is undecided. That plan is of the whole package and is made here,
+    * so one answer serves each target of a list.
     */
-   public storedUpstreamRefusal(
+   public storedUpstreamRefusals(): (
       target: string,
-   ): PlannedExtract["refusal"] | undefined {
+   ) => PlannedExtract["refusal"] | undefined {
       this.replanUndecided();
       const last = this.mz.plan.lastExtractPlan;
-      if (last) return withheldFrom(last, target);
+      if (last) {
+         return (target) =>
+            this.extractLedElsewhere(target) ?? withheldFrom(last, target);
+      }
       const byText = extractBinderOf(this.malloyConfig)?.planByText();
-      if (!byText) return undefined;
-      const refusal = this.mz.plan
-         .joinedExtracts(byText)
-         .find((p) => p.target === target)?.refusal;
-      if (!withholdsCopy(refusal)) return undefined;
-      if (decidedAgainst(refusal)) return refusal;
-      return {
-         code: "extract-origin-unreachable",
-         message: "its package's extracts are not planned yet",
-         undecided: "read",
+      if (!byText) return (target) => this.extractLedElsewhere(target);
+      const plan = this.mz.plan.joinedExtracts(byText);
+      return (target) => {
+         const refusal =
+            this.extractLedElsewhere(target) ?? withheldFrom(plan, target);
+         if (!refusal || decidedAgainst(refusal)) return refusal;
+         return {
+            code: "extract-origin-unreachable",
+            message: "its package's extracts are not planned yet",
+            undecided: "read",
+         };
       };
+   }
+
+   /**
+    * Why no reader is given the copy of the extract into `target`, where the connection
+    * leads a table name of its query to another table. The copy's address is of the
+    * project that the connection names now, so the one that is bound may be the copy of
+    * that other table, built by another version.
+    */
+   private extractLedElsewhere(
+      target: string,
+   ): PlannedExtract["refusal"] | undefined {
+      const fit = this.permits ?? this.fit;
+      const binder = extractBinderOf(this.malloyConfig);
+      if (!binder || !fit) return undefined;
+      const asked = binder.tablesAskedFor(target) ?? [undefined];
+      const stands = asked.flatMap((table) => fit.askedFor(table) ?? []);
+      if (stands.length === 0) return undefined;
+      return stands.every((each) => each === "outdated")
+         ? {
+              code: "extract-origin-unreachable",
+              message:
+                 "its version is being compiled for the table that its name leads to now",
+              undecided: "read",
+           }
+         : {
+              code: "load-table-resolves-elsewhere",
+              message:
+                 "a table name that its query uses leads to another table now",
+           };
    }
 
    /** See {@link MaterializationPackage.buildRefusal}. */
@@ -4054,25 +4209,39 @@ export class Package implements LoadGatedPackage {
       );
    }
 
-   private refusalToBuild(
+   private async refusalToBuild(
       name: string,
       root: unknown,
       modelDef: unknown,
-      how?: { build: boolean },
-   ): SourceRefusedError | undefined {
+      {
+         writesTo,
+         inputs,
+         ...how
+      }: {
+         build?: boolean;
+         writesTo?: Written;
+         inputs?: readonly string[];
+      } = {},
+   ): Promise<SourceRefusedError | InputCheckPendingError | undefined> {
       const { contents } = (modelDef ?? {}) as Partial<ModelDef>;
-      const changed = this.changedSinceLoad(
-         { query: root, contents, ...how },
-         name,
+      const fits = await this.fit?.ask(
+         { query: root, contents, inputs, ...how },
+         { sourceName: name, runs: true, isCompiledAgain: true, writesTo },
       );
-      if (changed) return new SourceRefusedError(name, changed);
+      if (fits && "refused" in fits) {
+         return new SourceRefusedError(name, fits.refused);
+      }
+      if (fits && "waiting" in fits) {
+         return new InputCheckPendingError(name, fits.unread);
+      }
       const contract = this.inputs?.contract;
-      if (!contract || !this.inputVerdicts) return undefined;
+      const refusals = this.verdictsNow();
+      if (!contract || !refusals) return undefined;
       const refusal = refusalOf(
          root,
          contents,
          refusedToBuilds(
-            this.inputVerdicts,
+            refusals,
             new Set(
                this.inputReads
                   .filter((r) => r.extractTarget)
@@ -4155,14 +4324,29 @@ export class Package implements LoadGatedPackage {
                {
                   sourceName: name,
                   modelPath,
-                  isStored: (handle) => compiled?.tables?.has(handle) === true,
+                  isStored: (_, handle) =>
+                     compiled?.tables?.has(handle) === true,
                   readsWhole: true,
+                  writesTo: {
+                     connectionName: planned.connection,
+                     table: planned.target,
+                  },
                },
             );
          });
       }
+      const writesTo = {
+         connectionName: planned.connection,
+         table: planned.target,
+      };
       if (compiled) {
-         return this.refusalToBuild(name, compiled.query, compiled.modelDef);
+         return this.refusalToBuild(name, compiled.query, compiled.modelDef, {
+            writesTo,
+         });
+      }
+      const { inputs } = planned;
+      if (planned.sql && !inputs && this.fit?.isWhole() === false) {
+         return new InputCheckPendingError(name);
       }
       return this.withModels([planned.modelPath], ([model]) => {
          const modelDef = model?.getModelDef();
@@ -4171,6 +4355,8 @@ export class Package implements LoadGatedPackage {
             name,
             [contents?.[planned.queryName], contents?.[name]],
             modelDef,
+            // The package's own copy of it is bound to its target, and says nothing of its origin.
+            { writesTo, inputs },
          );
       });
    }
@@ -4353,9 +4539,7 @@ export class Package implements LoadGatedPackage {
       if (!dryRun) binder.keepPlacesFor(() => this.getVersionId());
       // An extract whose stored upstream the build plan refused is refused
       // alone: its readers answer 409 naming that upstream.
-      binder.setUpstreamRefusals((address) =>
-         this.storedUpstreamRefusal(address),
-      );
+      binder.setUpstreamRefusals(() => this.storedUpstreamRefusals());
       binder.setCopyChecks((declared) => this.copyCheckOf(declared));
       await this.refreshExtracts();
    }
@@ -4762,10 +4946,153 @@ export class Package implements LoadGatedPackage {
    /**
     * {@link entities} under the rules `GET …/models/{path}` applies: only the
     * files on the package's surface, and no source locked with
-    * `#(authorize) false` (its fields and schema go with it). The whole set is
-    * for a host that indexes, and asks for it.
+    * `#(authorize) false` (its fields and schema go with it), and of a join to
+    * a source this leaves out, only what the join says. The whole set is for a
+    * host that indexes, and asks for it. Made for each answer, not kept: the
+    * cut of a large package is megabytes.
     */
-   public getSurfaceEntities(): ApiModelEntities[] {
+   public async getSurfaceEntities(): Promise<ApiModelEntities[]> {
+      const shown: ApiModelEntities[] = [];
+      // One at a time: a version that keeps no model in memory reads each.
+      for (const model of this.entitiesOnSurface()) {
+         // Without a join there is nothing to cut, and no model to read.
+         const joins = model.fields?.some(({ join }) => join);
+         shown.push(joins ? await this.entitiesWithJoinsCut(model) : model);
+      }
+      return shown;
+   }
+
+   private entitiesWithJoinsCut(
+      entities: ApiModelEntities,
+   ): Promise<ApiModelEntities> {
+      return this.withModelAt(entities.modelPath, async (model) => {
+         // Nothing says what its joins point at, so none of it is shown.
+         if (!model) return { modelPath: entities.modelPath };
+         const hidden = await this.hiddenSources(
+            model,
+            model.joinTargets(),
+            undefined,
+            model.publishedSourceIds(),
+         );
+         return hidden.size === 0
+            ? entities
+            : entitiesWithoutHiddenTargets(entities, model.joinTrees(), (id) =>
+                 hidden.has(id),
+              );
+      });
+   }
+
+   /**
+    * Of the sources `ids` names (`name@file`), those discovery does not show
+    * the caller: not exported by any file the package lists, nor among
+    * `shown`, the ones the file being read shows itself (undefined: curation
+    * is lifted for this read, and hides none); denied to everyone
+    * (`#(authorize) false`); or locked for a caller who holds `givens`. Each is
+    * judged in the file that declares it, whatever imports it; one that a cell
+    * of a `.malloynb` declares, in `reader`, the model that names them. One that
+    * neither declares counts as hidden.
+    */
+   public async hiddenSources(
+      reader: Model,
+      ids: Iterable<string>,
+      givens: Record<string, GivenValue> | undefined,
+      shown: ReadonlySet<string> | undefined,
+   ): Promise<Set<string>> {
+      const hidden = new Set<string>();
+      const asked = new Map<string, { id: string; name: string }[]>();
+      const judged = await this.judgeSources(reader, ids);
+      for (const [id, { path, name, identity, denied }] of judged) {
+         const listed =
+            this.listedSources === undefined ||
+            shown === undefined ||
+            shown.has(id) ||
+            (identity !== undefined && this.listedSources.has(identity));
+         if (denied || !listed) hidden.add(id);
+         else if (givens) {
+            asked.set(path, [...(asked.get(path) ?? []), { id, name }]);
+         }
+      }
+      for (const [path, wanted] of asked) {
+         await this.withModelAt(path, async (model) => {
+            const names = wanted.map(({ name }) => name);
+            const locked =
+               model && (await lockedForCaller(model, names, givens));
+            for (const { id, name } of wanted) {
+               if (!locked || locked.has(name)) hidden.add(id);
+            }
+         });
+      }
+      return hidden;
+   }
+
+   /** What {@link judgeSources} found; a package's files do not change after its load. */
+   private readonly judgedSources = new Map<string, JudgedSource>();
+
+   /** What holds of each of `ids` for every caller, each file read once. */
+   private async judgeSources(
+      reader: Model,
+      ids: Iterable<string>,
+   ): Promise<Map<string, JudgedSource>> {
+      const found = new Map<string, JudgedSource>();
+      const unread: string[] = [];
+      for (const id of new Set(ids)) {
+         const judged = this.judgedSources.get(id);
+         if (judged) found.set(id, judged);
+         else unread.push(id);
+      }
+      const judge = (
+         model: Model | undefined,
+         here: readonly string[],
+         path: string,
+         ofCells = false,
+      ) => {
+         const sources = new Map(
+            model?.getSources(true)?.map((source) => [source.name, source]),
+         );
+         for (const id of here) {
+            // A cell's source has an identity of this compile alone, which
+            // only the model that holds it can name.
+            const name = ofCells
+               ? model?.nameOfSourceId(id)
+               : parseSourceID(id)?.name;
+            const source = name === undefined ? undefined : sources.get(name);
+            const judged = {
+               path,
+               name: name ?? "",
+               identity:
+                  name === undefined
+                     ? undefined
+                     : model?.definitionIdentity(name),
+               denied: !source || isUnconditionalDenyAuthorize(source),
+            };
+            found.set(id, judged);
+            if (model && !ofCells) this.judgedSources.set(id, judged);
+         }
+      };
+      const pathOf = unread.length > 0 ? this.pathByImportUrl() : undefined;
+      const byPath = Map.groupBy(unread, (id) => {
+         const url = parseSourceID(id)?.url;
+         return url === undefined ? undefined : pathOf?.(url);
+      });
+      for (const [path, here] of byPath) {
+         if (path !== undefined) {
+            await this.withModelAt(path, (model) => judge(model, here, path));
+            continue;
+         }
+         // `internal://` is what Malloy calls the text of a cell.
+         const isOfCell = (id: string) =>
+            parseSourceID(id)?.url.startsWith("internal://") === true;
+         judge(reader, here.filter(isOfCell), reader.getPath(), true);
+         judge(
+            undefined,
+            here.filter((id) => !isOfCell(id)),
+            "",
+         );
+      }
+      return found;
+   }
+
+   private entitiesOnSurface(): ApiModelEntities[] {
       const names = this.published();
       return (this.entities ?? []).flatMap((model) => {
          const file = names[model.modelPath];
@@ -5086,7 +5413,11 @@ export class Package implements LoadGatedPackage {
          }),
       ];
       if (allWarnings.length > 0) {
-         metadata.warnings = allWarnings;
+         // One can quote a compile's or a database's own text.
+         metadata.warnings = allWarnings.map((warning) => ({
+            ...warning,
+            message: redactSecrets(warning.message),
+         }));
       }
       return metadata;
    }
@@ -5304,7 +5635,8 @@ export class Package implements LoadGatedPackage {
     *  - `build-plan-unavailable` (`error`): there is no plan. `model` is
     *    the file it failed on, when the failure names one.
     *  - `build-plan-incomplete` (`warn`): the plan leaves out the files a
-    *    version refused, in fixed words, since `inputFindings` reports each.
+    *    version refused, in fixed words, since `inputFindings` reports each; or
+    *    tables of the file that `model` names, as planning them failed.
     *
     * None names or quotes what the package does not publish
     * ({@link visiblePlanFailure}).
@@ -5329,8 +5661,34 @@ export class Package implements LoadGatedPackage {
             },
          ];
       }
-      if (this.refusedModelPaths().size === 0) return [];
+      const { files = [], readAgain = [] } = this.mz.plan.unplanned ?? {};
+      const unplanned = files.map((file): ApiPackageWarning => {
+         const passes = readAgain.includes(file);
+         const { model, text } = this.visiblePlanFailure(
+            passes
+               ? `${file}: the server had no free database session to read a table that they read`
+               : `${file}: its stored tables could not be planned`,
+         );
+         return {
+            ...(model !== undefined ? { model } : {}),
+            code: BUILD_PLAN_INCOMPLETE_CODE,
+            message:
+               "The package's build plan leaves out stored tables of a " +
+               `model file, and no build makes them: ${text}. Until it ` +
+               "plans, a source of that file that declares " +
+               'freshness.fallback="refuse", itself or for a rollup, view ' +
+               "or query over it, answers 409 SOURCE_REFUSED, and any " +
+               `other answers live. ${passes ? "The server reads the table again by itself." : again}`,
+            severity: "warn",
+         };
+      });
+      // Two that the package does not publish read the same.
+      const failed = [
+         ...new Map(unplanned.map((w) => [w.message, w])).values(),
+      ];
+      if (this.refusedModelPaths().size === 0) return failed;
       return [
+         ...failed,
          {
             code: BUILD_PLAN_INCOMPLETE_CODE,
             message:
@@ -5930,7 +6288,7 @@ export class Package implements LoadGatedPackage {
     * of a route Publisher owns (`annotation-near-miss`), or a prefix Malloy
     * cannot route (`annotation-malformed-route`). Warnings only: a near miss
     * of a materialization route (`materialization-near-miss`), or of one that
-    * governs access (`annotation-access-near-miss`), fails the load instead (see {@link formatInvalidAnnotations}). Each model
+    * governs access or classification (`annotation-access-near-miss`), fails the load instead (see {@link formatInvalidAnnotations}). Each model
     * reports only the notes in its own file, so a shared import is reported
     * once.
     */
@@ -6009,7 +6367,14 @@ export class Package implements LoadGatedPackage {
     * author curated away. This only explains the refusal.
     */
    public brokenSurfaceWarnings(): ApiPackageWarning[] {
-      if (this.held) return this.held.version.listing.warnings.brokenSurface;
+      if (this.held) {
+         return this.held.version.listing.warnings.brokenSurface.map(
+            (warning) => ({
+               ...warning,
+               message: redactSecrets(warning.message),
+            }),
+         );
+      }
       const exploreSet = this.exploreSet();
       if (!exploreSet || exploreSet.size === 0) return [];
       const surface = Array.from(this.models.entries()).filter(
@@ -6053,7 +6418,10 @@ export class Package implements LoadGatedPackage {
                   .map(
                      ([modelPath, model]) =>
                         `${modelPath}: ` +
-                        `${model.getCompilationError()?.message ?? "unknown error"}`,
+                        redactSecrets(
+                           model.getCompilationError()?.message ??
+                              "unknown error",
+                        ),
                   )
                   .join("; "),
          },
@@ -6116,6 +6484,15 @@ export class Package implements LoadGatedPackage {
       | Pick<ModelsInUse, "use" | "useAlone" | "useOne" | "inUse">
       | undefined {
       return this.held;
+   }
+
+   private async withModelAt<R>(
+      modelPath: string,
+      run: (model: Model | undefined) => R | Promise<R>,
+   ): Promise<R> {
+      return this.held
+         ? this.held.useOne(modelPath, run)
+         : run(this.getModel(modelPath));
    }
 
    private async withModels<R>(
@@ -6246,8 +6623,22 @@ export class Package implements LoadGatedPackage {
     */
    public releaseConnections(): Promise<void> {
       this.released = true;
-      this.mz.binding.dispose();
+      this.mz.dispose();
       return closeMalloyConfig(this.malloyConfig);
+   }
+
+   /**
+    * Join the DuckDB sandbox of `replaced`, the copy that this one replaced, before
+    * that copy lets go of it: the sandbox is in memory and closes with its last
+    * holder, and the tables stored in it exist nowhere else. This copy opens its own
+    * hold only when something reads it, which may be later. With no stored table that
+    * it serves in it, it closes once idle.
+    */
+   public async keepSandboxOf(replaced: Package): Promise<void> {
+      if (this.released || !ownsOpenDuckDBConnection(replaced.malloyConfig)) {
+         return;
+      }
+      await this.getMalloyConnection(PACKAGE_SANDBOX_CONNECTION);
    }
 
    /**
@@ -6537,7 +6928,7 @@ export class Package implements LoadGatedPackage {
                   path: modelPath,
                   packageName: this.packageName,
                   isHidden: isHidden(modelPath),
-                  error,
+                  error: masked(error),
                };
             }),
       );
@@ -6617,7 +7008,8 @@ export class Package implements LoadGatedPackage {
          byUrl.set(compileURL(modelPath).href, modelPath);
       }
       // An import may spell the package's own absolute path.
-      return (url) => byUrl.get(inCompileFolder(url, this.packagePath));
+      return (url) =>
+         byUrl.get(fileKey(inCompileFolder(url, this.packagePath)));
    }
 
    /**
@@ -6842,7 +7234,7 @@ export class Package implements LoadGatedPackage {
                autorun: true,
                entryFile: modelPath,
                givens: [],
-               error: model.getCompilationError()?.message,
+               error: masked(model.getCompilationError()?.message),
             };
          }
          // Served whatever the surface: it limits what tiles read, not listing.
@@ -7402,6 +7794,15 @@ export class Package implements LoadGatedPackage {
       return warnings;
    }
 
+   /** Whether the package lists this file, as a model or a report; every file where it hides none. */
+   public publishesFile(modelPath: string): boolean {
+      return (
+         !this.exploreSet() ||
+         this.isListedModelPath(modelPath) ||
+         this.isServedReport(modelPath)
+      );
+   }
+
    /** Whether discovery made this file a served report, of either layout. */
    public isServedReport(modelPath: string): boolean {
       return this.reports.has(modelPath);
@@ -7451,7 +7852,8 @@ export class Package implements LoadGatedPackage {
          title: title ?? report.name,
          description,
          editable: report.path.endsWith(MODEL_FILE_SUFFIX),
-         ...(error !== undefined && { error }),
+         // A listing that was saved holds the message as the compile gave it.
+         ...(error !== undefined && { error: redactSecrets(error) }),
       };
    }
 
@@ -7505,11 +7907,26 @@ export class Package implements LoadGatedPackage {
          entry.error === undefined
       ) {
          try {
-            notebook = await this.withModels([report.path], ([model]) =>
-               model?.getNotebook(),
+            // The read says who asks with no givens, so a source is withheld,
+            // and a join to it cut, by the rules for every caller.
+            notebook = await this.withModelAt(report.path, async (model) =>
+               model?.getNotebook(
+                  await this.hiddenSources(
+                     model,
+                     model.joinTargets(),
+                     undefined,
+                     model.publishedSourceIds(),
+                  ),
+                  await this.hiddenSources(
+                     model,
+                     model.notebookSourceIds(),
+                     undefined,
+                     undefined,
+                  ),
+               ),
             );
          } catch (err) {
-            entry.error = errMessage(err);
+            entry.error = redactSecrets(errMessage(err));
          }
       }
       return {
@@ -7539,6 +7956,8 @@ export class Package implements LoadGatedPackage {
       extracts?: { packageName: string; environment: ExtractEnvironment },
       /** Closes the sandbox while nothing uses it, unless this says it is needed. */
       sandboxIsNeeded?: () => boolean,
+      /** Whether the work that it is for is over: nobody would close a sandbox built after it. */
+      hasEnded?: () => boolean,
    ): MalloyConfig {
       let unbound: ((name?: string) => Promise<Connection>) | undefined;
       const binder = extracts
@@ -7549,6 +7968,8 @@ export class Package implements LoadGatedPackage {
            )
          : undefined;
       const malloyConfig = new MalloyConfig({ connections: {} });
+      // Read now, not at the lookup: a copy that is unloaded keeps to its own.
+      const era = extracts?.environment.sandboxEra?.(packagePath);
       // One sandbox per package config, built on its first lookup.
       let sandbox: DuckDBConnection | undefined;
       const idle =
@@ -7624,12 +8045,14 @@ export class Package implements LoadGatedPackage {
                   // A closed sandbox (a model still holding a released package)
                   // is rebuilt, as Malloy's managed lookup did after its close.
                   if (!sandbox || isDuckDBConnectionClosed(sandbox)) {
+                     if (hasEnded?.()) throw new ConnectionsEndedError();
                      // In this package's isolation scope, by its configured path: two packages never share a sandbox, even through a symlink.
                      const built = withDuckDBIsolationScope(
                         {
                            owner: "package",
                            root: packagePath,
                            kind: "sandbox",
+                           era,
                         },
                         () => buildPackageSandbox(packagePath),
                      );
@@ -7712,31 +8135,44 @@ export class Package implements LoadGatedPackage {
          bound: { modelPath: string; sha256: string }[];
          rewrites: { modelPath: string; source: string }[];
          views: ReRootedView[];
-      };
+      } & ExtractOwnQueries;
       connections: Map<string, Connection>;
       readerStored: readonly ExtractReaderStoredSource[];
       /** Ask once the files are compiled. */
       queryTargets(): readonly ExtractQueryTarget[];
    }> {
+      let hasFailed = false;
+      let hasEnded = false;
       const config = Package.buildPackageMalloyConfig(
          packagePath,
          connections,
          {
             packageName,
-            environment: withVersionExtracts(
-               environment,
-               { contract, check: "later" },
-               "error",
-            ),
+            environment: {
+               ...withVersionExtracts(
+                  { ...environment, comparedLater: true },
+                  { contract, check: "later" },
+                  "error",
+               ),
+               standIn: originStandIns(environment, contract),
+            },
          },
+         undefined,
+         () => hasEnded,
       );
       try {
          const binder = extractBinderOf(config)!;
-         const [bound, texts, views] = await Promise.all([
+         const [bound, texts, views, own] = await Promise.all([
             binder.boundFiles(),
             binder.rerootedTexts(),
             binder.viewsReRooted(),
+            binder.ownQueries(),
          ]);
+         for (const [name, cause] of binder.awayFromTexts()) {
+            if (await binder.bindsConnection(name)) {
+               throw new ExtractConnectionAwayError(name, { cause });
+            }
+         }
          const answering = new Map<string, Connection>();
          for (const { name } of environment.connections?.() ?? []) {
             if (name && (await binder.bindsConnection(name))) {
@@ -7754,12 +8190,15 @@ export class Package implements LoadGatedPackage {
                   source,
                })),
                views,
+               ...own,
             },
             connections: answering,
             readerStored: await binder.readerStored(),
             queryTargets: () => binder.queryTargets(),
          };
       } catch (cause) {
+         hasFailed = true;
+         if (cause instanceof ExtractConnectionAwayError) throw cause;
          // The scan opens it at several places, and does not say that it did.
          for (const { name, type } of environment.connections?.() ?? []) {
             if (!name || type !== "ducklake") continue;
@@ -7776,6 +8215,9 @@ export class Package implements LoadGatedPackage {
          }
          throw cause;
       } finally {
+         // Where one of the reads fails, the others go on, and nobody has what
+         // they find. The connections answered by one that did not are used yet.
+         hasEnded = hasFailed;
          await closeMalloyConfig(config);
       }
    }
@@ -7793,14 +8235,19 @@ export class Package implements LoadGatedPackage {
       environment: ExtractEnvironment,
       run: (config: MalloyConfig) => Promise<R>,
    ): Promise<R> {
+      let hasEnded = false;
       const config = Package.buildPackageMalloyConfig(
          packagePath,
          connections,
          { packageName, environment },
+         undefined,
+         () => hasEnded,
       );
       try {
          return await run(config);
       } finally {
+         // Work that was stopped can have reads left that wait for their turn.
+         hasEnded = true;
          await closeMalloyConfig(config);
       }
    }
@@ -8076,6 +8523,25 @@ function cellModelDef({
    return query && modelDef ? { ...modelDef, queryList: [query] } : modelDef;
 }
 
+/** See {@link ExtractEnvironment.standIn}. A managed database is opened: an extract is built there. */
+function originStandIns(
+   { connections }: ExtractEnvironment,
+   contract: VersionContract,
+): NonNullable<ExtractEnvironment["standIn"]> {
+   const dialects = dialectsIn(contract);
+   return (name) => {
+      const config = connections?.().find((one) => one.name === name);
+      const dialect = dialects.get(name);
+      if (!config?.type || config.type === "ducklake" || !dialect) return;
+      return recordConnectionType(
+         // A compile asks for no more.
+         asNamed(name, dialect) as Connection,
+         config.type,
+         { config },
+      );
+   };
+}
+
 /**
  * `extracts` as a load of a published version reads them. Its extracts'
  * queries compile against its contract, and, under enforce, so do the readers
@@ -8088,7 +8554,15 @@ function withVersionExtracts(
    inputs: PackageLoadInputs | undefined,
    /** What a read that the contract lacks gets. */
    onMiss: OnMiss = READ_LIVE_UNRECORDED,
+   /** What its file says of them. */
+   liveCheck?: KeptVerdicts,
 ): ExtractEnvironment {
+   if (liveCheck?.check === LIVE_CHECK) {
+      extracts = {
+         ...extracts,
+         compared: new Map(liveCheck.verdicts.map((each) => [each.id, each])),
+      };
+   }
    if (!inputs) return extracts;
    const { contract } = inputs;
    const version: ExtractEnvironment = {

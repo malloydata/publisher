@@ -112,7 +112,12 @@ import {
    storedMalloyType,
    TIMEFRAMES,
 } from "./served_copy";
-import { savedCopyOf, servedCopyOf, type SavedServedCopy } from "./saved_copy";
+import {
+   SavedCopyMismatchError,
+   savedCopyOf,
+   servedCopyOf,
+   type SavedServedCopy,
+} from "./saved_copy";
 import { type CopyReport, reportOf, rerootedIn } from "./copy_report";
 import { failingReroots, rerootKey } from "./served_copy_containment";
 import { logger } from "../../../logger";
@@ -1264,47 +1269,69 @@ export class ServedCopyServe {
       pinned: Pinned,
       {
          sourceIDs,
+         live,
       }: {
          sourceIDs: ReadonlySet<string>;
+         /** No table answers the query. */
+         live: boolean;
       },
    ): Promise<WholeQueryChoice> {
       const form = await this.formAt(pinned);
-      const reached = storedTablesReached(pinned, sourceIDs, form.leftOut);
-      return chooseForQuery(reached, form.exists, form.unread);
+      const reached = storedTablesReached(pinned, sourceIDs, form);
+      return chooseForQuery(reached, form.exists, form.unread, live);
    }
 
    /**
-    * The form that queries at the pin read: whether there is one, and the tables it
-    * was made without, by address, each with why.
+    * The form that queries at the pin read: whether there is one, the tables it was
+    * made without, by address, each with why, and those that no source of the file was
+    * found to read, of which it says nothing.
     */
    private async formAt(pinned: Pinned): Promise<{
       exists: boolean;
       /** Reading it failed. */
       unread: boolean;
       leftOut: ReadonlyMap<string, ServedCopyProblemReason>;
+      notFound: ReadonlySet<string>;
    }> {
       const form = await this.ensureCompiled(pinned);
       const leftOut = new Map<string, ServedCopyProblemReason>();
       const read = new Set(form.rerooted.map((b) => b.virtualHandle));
+      const idsOf = (b: Binding) =>
+         (b.sourceIDs ?? []).map(
+            (id) => this.materializePlans[id]?.sourceID ?? id,
+         );
+      // An extension that its base's table answers has a table that is not read.
+      const throughBase = new Set(
+         (form.throughBase ?? []).map(({ sourceID }) => sourceID),
+      );
+      const notFound = new Set(
+         this.copyBindings(pinned)
+            .filter((b) => !idsOf(b).some((id) => throughBase.has(id)))
+            .map((b) => b.virtualHandle)
+            .filter((handle) => !read.has(handle)),
+      );
       // One that could not be read says nothing of its sources: the next query tries again.
       const problems = form.escaped ? [] : form.problems;
       for (const { sourceID, sourceName, reason } of problems) {
-         if (servesInPart(reason)) continue;
          for (const b of this.copyBindings(pinned)) {
-            const ids = (b.sourceIDs ?? []).map(
-               (id) => this.materializePlans[id]?.sourceID ?? id,
-            );
             const isIts = sourceID
-               ? ids.includes(sourceID)
+               ? idsOf(b).includes(sourceID)
                : !sourceName || sourceName === b.sourceName;
             if (!isIts || read.has(b.virtualHandle)) continue;
+            notFound.delete(b.virtualHandle);
+            if (servesInPart(reason)) continue;
             // The first says why; what follows from it comes after.
             if (!leftOut.has(b.virtualHandle)) {
                leftOut.set(b.virtualHandle, reason);
             }
          }
       }
-      return { exists: read.size > 0, unread: form.escaped === true, leftOut };
+      return {
+         exists: read.size > 0,
+         unread: form.escaped === true,
+         leftOut,
+         notFound,
+      };
    }
 
    /**
@@ -1375,7 +1402,11 @@ export class ServedCopyServe {
             }
             return copy;
          } catch (error) {
-            this.logCopyUnread(errMessage(error));
+            this.logCopyUnread(
+               error instanceof SavedCopyMismatchError
+                  ? error.message
+                  : errorCodeOf(error),
+            );
             // The next query reads again what could not be read.
             return {
                ...lanes,
@@ -1517,7 +1548,7 @@ export class ServedCopyServe {
                sourceName,
                sourceID: node.sourceID,
                reason: "column_types",
-               ...leftOutDetail(subject, columnsLeftOut),
+               ...leftOutDetail(subject, columnsLeftOut, zoned.leftOut),
             });
             return undefined;
          }
@@ -1623,7 +1654,10 @@ export class ServedCopyServe {
          readSourceClassifications(def.fields as IrField[] | undefined),
          read.lane,
          (field, column) =>
-            bigIntegerReadOf(field, column, bigIntegerOptionsOf(def, binding)),
+            bigIntegerReadOf(field, column, {
+               ...bigIntegerOptionsOf(def, binding),
+               inRecord: true,
+            }),
          // The leaf's key check, as the build that wrote the table
          // recorded it in its contract (`pairLeafKeyChecksOf`), read only
          // while it checked the key the leaf declares now: nothing
@@ -2599,13 +2633,13 @@ export class ServedCopyServe {
       return { materializer, servedDef, servedRuntime };
    }
 
-   /** The saved copy is not used, so none of the model's stored tables answers. */
+   /** Says once, for each reason, that the saved copy is not used. */
    private logCopyUnread(reason: string): void {
       if (this.saidUnread === reason) return;
       this.saidUnread = reason;
       const versionId = this.host.versionId?.();
       logger.warn(
-         "The saved model over the stored tables could not be used; no stored table answers its sources",
+         "The saved model over the stored tables could not be used; its materialized sources are not answered from their tables",
          {
             modelPath: this.host.modelPath(),
             ...(this.host.packageName && {

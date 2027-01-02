@@ -99,6 +99,7 @@ import type { KeyCheckKind } from "../../../materialization_metrics";
 import { withSpan } from "../../../telemetry";
 import { errMessage } from "../../../utils";
 import { TablePath, UnquotableIdentifierError } from "../../core/quoting";
+import { targetTagOf } from "../../connections/connection_type";
 import { DatabaseTier } from "./database_build_strategy";
 import { ALREADY_BUILT, alreadyBuilt } from "./already_built";
 import { generationPastResumed, keptByResume, RESUMED } from "./run_resume";
@@ -751,7 +752,7 @@ export class InstructedBuild {
       // before, so the run settles CANCELLED here rather than committing a
       // partial manifest that would serve.
       if (run.signal?.aborted) throw new BuildCancelledError();
-      recordUnresolvedInstructions(run, instructions, options.refusedAtPlan);
+      recordUnresolvedInstructions(run, instructions, options);
       const settled = settleRefusals(run);
       const otherFailures = Object.assign(
          {},
@@ -1128,6 +1129,7 @@ export class InstructedBuild {
          run,
          sourceEntityId,
          withRollupUpstreamReuse(run, persistSource, sourceEntityId, built),
+         connection,
       );
       // A build answered "already built" from its record keeps the key
       // checks its build recorded: checked now, they would describe today's
@@ -1863,7 +1865,10 @@ export const INSTRUCTION_UNRESOLVED_CODE: SourceFailureCode =
 function recordUnresolvedInstructions(
    run: InstructedRun,
    instructions: BuildInstruction[],
-   refusedAtPlan: InstructedBuildOptions["refusedAtPlan"],
+   {
+      refusedAtPlan,
+      leftOutOf,
+   }: Pick<InstructedBuildOptions, "refusedAtPlan" | "leftOutOf">,
 ): void {
    // Several instructions may name one source (the index applies the last
    // for each sourceID and address, and reports the clash): one the index
@@ -1945,11 +1950,16 @@ function recordUnresolvedInstructions(
          pendingSources.add(refused.sourceID);
          continue;
       }
-      const reason =
-         `No source in the package's build plan resolves the instruction ` +
-         `for '${key}' (table '${instruction.physicalTableName}'), so it was ` +
-         `not built. Read the package's build plan again and instruct the ` +
-         `sources it holds.`;
+      const without = leftOutOf?.(instruction);
+      const reason = without
+         ? `The run goes without ${without.name}, which declares ` +
+           `the source of '${key}' (table ` +
+           `'${instruction.physicalTableName}'), so it was not built: ` +
+           without.why
+         : `No source in the package's build plan resolves the instruction ` +
+           `for '${key}' (table '${instruction.physicalTableName}'), so it was ` +
+           `not built. Read the package's build plan again and instruct the ` +
+           `sources it holds.`;
       run.failedReasons.push(reason);
       reportSourceFailed(
          {
@@ -1973,7 +1983,8 @@ function recordUnresolvedInstructions(
          physicalTableName: instruction.physicalTableName,
          reason,
          code: INSTRUCTION_UNRESOLVED_CODE,
-         retryable: false,
+         // The same instruction may do once what the file reads is back.
+         retryable: without?.canRetry ?? false,
       };
    }
 }
@@ -2864,7 +2875,8 @@ export function withInstructedGeneration(
  * which build it is: that is its generation), `builtAddress`, the
  * content address it was built at (a bind declines it filed under any other,
  * `address_moved`), with the scheme it was computed under
- * (`addressScheme`), and in `builtFrom` each
+ * (`addressScheme`), in `builtTargetTag` the `targetTag` of the connection
+ * it was built on, and in `builtFrom` each
  * stored table a build read that its SQL did not already name (a rollup
  * built over its base's table, `readFrom`).
  */
@@ -2872,6 +2884,7 @@ function withBuiltProvenance(
    run: InstructedRun,
    address: string,
    entry: ManifestEntry,
+   connection: MalloyConnection,
 ): ManifestEntry {
    const builtFrom = [...(entry.builtFrom ?? [])];
    for (const upstream of run.readFrom?.get(address) ?? []) {
@@ -2892,8 +2905,16 @@ function withBuiltProvenance(
       });
    }
    const { builtFrom: _unset, ...rest } = entry;
+   // An entry taken from an earlier build's record keeps what that build
+   // wrote. One read back from its table's stamp has no such record, and its
+   // table was found through this connection.
+   const isRecorded =
+      (entry.reused === ALREADY_BUILT || entry.reused === RESUMED) &&
+      !run.readBackAddresses?.has(address);
+   const targetTag = isRecorded ? undefined : targetTagOf(connection);
    return {
       ...rest,
+      ...(targetTag !== undefined ? { builtTargetTag: targetTag } : {}),
       // An entry a re-sent instruction, or a resume, did not build keeps
       // when its build finished.
       builtAt:

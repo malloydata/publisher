@@ -159,6 +159,14 @@ The Docker image already sets `NODE_EXTRA_CA_CERTS` to its Amazon RDS bundle
 (`/etc/ssl/certs/rds-global-bundle.pem`), and the variable names one file. If you also connect to RDS,
 point it at a file holding both.
 
+## BigQuery default project
+
+`defaultProjectId` is the project of a table name that does not give one, such as
+`bigquery.table('dataset.table')`. Set it also where the credential would give the project. A
+published version is refused when a table name leads to another project than it was published with,
+and the server can tell that only from the settings
+([inputs.md](inputs.md#when-a-connection-no-longer-fits-a-version)).
+
 ## BigQuery service-account impersonation
 
 A BigQuery connection can run as a dedicated service account without holding any key
@@ -1059,6 +1067,53 @@ connection can point it at a host they control and have the stored credential se
 does not authenticate either operation, so this is not a new boundary on a bare Publisher, but a
 deployment that gates reads and writes separately should gate connection writes as tightly as it
 gates credential reads.
+
+## Telling which database a table was built in (`targetTag`)
+
+`targetTag` is a host's own name for the database a connection points at. Publisher stores it with
+the connection and returns it on reads, and each build of a stored table on the connection copies it
+to the table's manifest entry as `builtTargetTag`. A host that points a connection at another
+database sends a new `targetTag` with that edit, and can then tell the tables built before it from
+the tables built after it.
+
+```jsonc
+{
+  "name": "warehouse",
+  "type": "postgres",
+  "targetTag": "orders-eu", // yours; each table built on it records it
+  "postgresConnection": { "host": "db.internal", "password": "…" },
+}
+```
+
+Publisher compares it with nothing. It is no part of a stored table's address or of any digest, so
+setting or changing it rebuilds no table and takes none out of serving: what to do about a table
+whose `builtTargetTag` is another is the host's to decide. An entry with no `builtTargetTag` says
+nothing about its database: the connection had no tag, the table was built before 0.33.0, the entry
+is known only from a run's `referenceManifest`, or it is an `#(extract)`'s, whose table is in a
+storage destination.
+
+**Send `targetTag` with every update of the connection, as you do `configEtag`.** After an upgrade from
+0.32.x, send it again too: 0.32.x keeps a stored tag over any update that leaves it out, so the tag
+may name a database that the connection has left.
+
+An update that sends the tag sets it, and an empty one clears it. An update that leaves it out keeps
+the stored tag, unless the update moves the addresses of the tables stored on the connection: then
+the tag is cleared, since it may name the database before. Examples:
+
+- **Cleared:** another host, port, database, catalog, schema, account, project or bucket. A host or
+  port alone counts, though it may be a pooler in front of the same database.
+- **Kept:** another password, token, key, user, role or warehouse, on a connection whose settings say
+  which database it reads.
+
+Where the settings do not say that, the tag is cleared more often than the database changes. Examples
+are a MotherDuck connection, a Postgres host or URI with no database, and a keyword/value string
+(`host=… dbname=…`): there a new `sessionLimit`, or a `configEtag` that is new or left out, can clear
+the tag, and in a connection string a new password alone.
+
+Publisher cannot see every move, and keeps the tag over one that it does not see. Known ones are a
+MotherDuck token of another organization, an edit to `setupSQL` that attaches or selects another
+database, a `proxy` that leads to another network, and some edits of a DuckLake catalog's or an
+attached database's connection string, where it names no database or several hosts.
 
 ## Telling whether a Publisher still holds the config you sent (`configEtag`)
 

@@ -192,18 +192,26 @@ export async function readBack(
       "GET",
       `/api/v0/${prefix}/cfg/packages/cfgpkg/materializations`,
    );
+   const runs = (Array.isArray(mz.body)
+      ? mz.body
+      : ((mz.body as { materializations?: unknown[] } | undefined)
+           ?.materializations ?? [])) as unknown as {
+      id: string;
+      status: string;
+      metadata?: Record<string, unknown> | null;
+   }[];
    out.materializations =
       mz.status === 200
-         ? (
-              (Array.isArray(mz.body)
-                 ? mz.body
-                 : ((mz.body as { materializations?: unknown[] })
-                      .materializations ?? [])) as {
-                 id: string;
-                 status: string;
-              }[]
-           ).map((m) => `${m.id.slice(0, 8)}:${m.status}`)
+         ? runs.map((m) => `${m.id.slice(0, 8)}:${m.status}`)
          : brief(mz, 300);
+   // 0.32.x answers these from a run's stored metadata, later releases from
+   // its columns.
+   out.runControlFields = runs.map(({ metadata: m }) => [
+      m?.trigger,
+      m?.mode,
+      m?.scope,
+      m?.versionId,
+   ]);
    out.queryCfg = brief(
       await query(
          s.base,
@@ -237,6 +245,24 @@ export async function readBack(
       ),
       200,
    );
+   // With `capturedAt`: a release that found none would capture it again.
+   const contracts: Record<string, unknown> = {};
+   for (const at of ["cfg/packages/cfgpkg", "apienv/packages/apipkg"]) {
+      const { status, body } = await http(
+         s.base,
+         "GET",
+         `/api/v0/${prefix}/${at}/versions/1.0.0/contract`,
+      );
+      const held = (body ?? {}) as Record<string, unknown>;
+      contracts[at] = [
+         status,
+         held.origin,
+         held.contractHash,
+         held.contractFile,
+         held.capturedAt,
+      ];
+   }
+   out.contracts = contracts;
    return out;
 }
 

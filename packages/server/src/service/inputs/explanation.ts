@@ -11,7 +11,7 @@
  */
 
 import { getDialect } from "@malloydata/malloy";
-import { findingWording } from "../../finding_wording";
+import { anotherKindWording, findingWording } from "../../finding_wording";
 import { redactSecrets } from "../../redaction";
 import { affectedFields, columnKey } from "./affected_fields";
 import {
@@ -76,7 +76,7 @@ export function operatorFinding(
       ...said,
       why: [
          said.why,
-         ...differences(finding),
+         ...differences(input, finding),
          ...notesOfGone(input, finding, capturedBy),
       ].join(" "),
       detail: {
@@ -198,7 +198,7 @@ export function callerFinding(
 }
 
 /** What differs, in the database's own words. */
-function differences(finding: Finding): string[] {
+function differences(input: InputContract, finding: Finding): string[] {
    switch (finding.kind) {
       case "columns":
          return finding.columns.map(
@@ -213,6 +213,16 @@ function differences(finding: Finding): string[] {
          return [
             `The connection was ${finding.expected} and is ${finding.found} now.`,
          ];
+      case "resolves_elsewhere": {
+         const [asked, held, now] = [
+            finding.asked,
+            finding.held,
+            finding.now,
+         ].map((path) => path && redactSecrets(path, "operator"));
+         return [
+            `On connection ${input.connectionName}, ${asked} was read at ${held}, and leads to ${now ?? "no table"} now.`,
+         ];
+      }
       default:
          return [];
    }
@@ -245,15 +255,21 @@ export const readerNamed = (sourceName: string | undefined): string =>
    sourceName === undefined ? "this query" : `source ${sourceName}`;
 
 /**
- * What a caller hears of a package with no version whose connection is of another
- * dialect than it was loaded on: as a version's does, but a reload repairs it.
+ * What a caller hears of a package with no version whose connection no longer fits what
+ * it was loaded for: as of a version, but a reload repairs it.
  */
 export const changedSinceLoad = (
-   finding: Extract<Finding, { kind: "dialect_changed" }>,
+   finding: Extract<
+      Finding,
+      { kind: "dialect_changed" | "resolves_elsewhere" }
+   >,
    sourceName: string | undefined,
 ): FindingDraft => ({
    ...saidOf(finding, sourceName),
-   why: "Set the connection back to the kind of database that the package was loaded on, or reload the package.",
+   why:
+      finding.kind === "dialect_changed"
+         ? "Set the connection back to the kind of database that the package was loaded on, and the package answers again with no reload. Or change its files to fit the new database, and reload the package."
+         : "The settings of its connection send the name elsewhere than when the package was loaded. Set them back, and the package answers again with no reload. Or reload the package, which then reads the table that the name leads to now.",
 });
 
 /** What both parts say: what is wrong, how to repair it, and who can. */
@@ -339,14 +355,22 @@ function saidOf(
             message: `A connection that ${reader} reads through was removed.`,
             why: "Add the connection again under the same name, or publish a new version of the package that does not use it.",
          };
+      case "resolves_elsewhere":
+         return {
+            ...said,
+            cause: "connection",
+            code: "load-table-resolves-elsewhere",
+            fixedBy: "operator",
+            ...findingWording("load-table-resolves-elsewhere", sourceName),
+            message: `A table name that ${reader} uses leads to another table now.`,
+         };
       case "dialect_changed":
          return {
             ...said,
             cause: "connection",
             code: "load-table-unreadable",
             fixedBy: "operator",
-            message: `A connection that ${reader} reads through is now another kind of database.`,
-            why: "Set the connection back to the kind of database the version was published on, or publish a new version of the package.",
+            ...anotherKindWording(reader),
          };
    }
 }

@@ -70,21 +70,26 @@ describe("publisher_package_load_phase_duration_ms", () => {
    });
 
    it("ends the load's own metric where its models are ready, but for a failed load", async () => {
-      const load = (fails: boolean) =>
-         measurePackageLoad(
+      let readyMs = 0;
+      const load = (fails: boolean) => {
+         const started = performance.now();
+         return measurePackageLoad(
             "pkg",
             () => "compilation_error",
             async () => {
                packageLoadTimes()!.modelsReady();
+               if (!fails) readyMs = performance.now() - started;
                await Bun.sleep(60);
                if (fails) throw new Error("no");
             },
          );
+      };
       await load(false);
       await load(true).catch(() => {});
       const msOf = async (status: string) =>
          (await harness.collectHistogram(LOAD, { status })).sum;
-      expect(await msOf("success")).toBeLessThan(50);
+      // Rounded, so up to one more.
+      expect(await msOf("success")).toBeLessThan(readyMs + 2);
       expect(await msOf("compilation_error")).toBeGreaterThan(50);
    });
 

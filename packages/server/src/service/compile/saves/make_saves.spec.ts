@@ -24,12 +24,14 @@ import {
 import { withSteadyNames } from "../../../test_helpers/steady_names";
 import { PackageLoadPool } from "../../package/load/package_load_pool";
 import { compileURL } from "../../core/compile_root";
+import { FileImports } from "../../model/file_imports";
+import { mkSourceID } from "../../core/source_identity";
 import { StoredTablesPlanner } from "../../materialization/plan/stored_tables";
 import { modelReadsOf } from "../../inputs/model_reads";
 import { compiledVersionKey } from "../../address/compiled_model_key";
 import { VERSION_OUTPUT } from "../../address/compiler_output";
 import { sha256Hex } from "../../address/digest";
-import type { GivenInput } from "./given_schemas";
+import type { GivenInput, ReadInputs } from "./given_schemas";
 import {
    makeSaves as answerOf,
    type MadeSave,
@@ -46,7 +48,6 @@ import {
    MOST_READS,
    savesAnswerOf,
    writeVersionFile,
-   type ReadInputs,
 } from "./whole_saves";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "make-saves-"));
@@ -463,6 +464,10 @@ source: three is wh.sql("""${chain("%{ two -> { select: * } }")}""")`,
 #(materialize) freshness.fallback=refuse
 source: never_live is v -> { select: * }
 `,
+               "far.malloy": `import "never_live.malloy"
+source: far is never_live -> { select: * }
+source: unrelated is wh.table('shop.orders')
+`,
             });
             expect(saves.made.map(({ state }) => state)).not.toContain(
                "unsaved",
@@ -475,6 +480,14 @@ source: never_live is v -> { select: * }
                      name: "never_live",
                   },
                ],
+               sourceBases: {
+                  [mkSourceID("far", compileURL("far.malloy").href)]: [
+                     {
+                        base: expect.stringContaining("never_live"),
+                        by: "query",
+                     },
+                  ],
+               },
             });
             // These may pass at another time, so the job fails with them.
             for (const error of [
@@ -1001,7 +1014,10 @@ query: q is wh.table('shop.orders') -> { select: id }`;
             `>>>malloy\n${EXTRACT}\n`,
          );
          job.paths.unshift("cell.malloynb");
-         for (const extracts of [undefined, { bound: [], rewrites: [] }]) {
+         for (const extracts of [
+            undefined,
+            { bound: [], rewrites: [], definitions: [], queries: [] },
+         ]) {
             const made = await makeSaves({ ...job, extracts });
             expect(made).toMatchObject([
                { path: "cell.malloynb", state: "failed" },
@@ -1018,7 +1034,7 @@ query: q is wh.table('shop.orders') -> { select: id }`;
          const job = jobOf(folderOf(files));
          const [refused] = await makeSaves(job);
          const bound = [{ modelPath: "i.txt", sha256: sha256Hex(EXTRACT) }];
-         const extracts = { bound, rewrites: [] };
+         const extracts = { bound, rewrites: [], definitions: [], queries: [] };
          const [saved] = await makeSaves({ ...job, extracts });
          expect(saved.state).toBe("saved");
          expect(saved.key).not.toBe(refused.key);
@@ -1044,7 +1060,12 @@ query: q is wh.table('shop.orders') -> { select: id }`;
          const job = jobOf(folderOf(files));
          for (const modelPath of ["gone.malloy", "i.txt"]) {
             const bound = [{ modelPath, sha256: sha256Hex("another text") }];
-            const extracts = { bound, rewrites: [{ modelPath, source: "" }] };
+            const extracts = {
+               bound,
+               rewrites: [{ modelPath, source: "" }],
+               definitions: [],
+               queries: [],
+            };
             await expect(makeSaves({ ...job, extracts })).rejects.toThrow(
                `${modelPath} changed while the package was loaded. Load it again.`,
             );
@@ -1127,6 +1148,8 @@ query: q is wh.table('shop.orders') -> { select: id }`;
       const trial = [{ path: "new.malloy", text }];
       const bound = [{ modelPath: "new.malloy", sha256: sha256Hex(text) }];
       const extracts = {
+         definitions: [],
+         queries: [],
          bound,
          rewrites: [{ modelPath: "new.malloy", source }],
       };
@@ -1191,6 +1214,7 @@ query: q is wh.table('shop.orders') -> { select: id }`;
                const { _modelDef } = await new Runtime({
                   urlReader: files.urlReader,
                   connections,
+                  cacheManager: new FileImports({ connections }),
                })
                   .loadModel(compileURL(file))
                   .getModel();

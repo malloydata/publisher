@@ -19,7 +19,7 @@ import { VersionFiles } from "../compile/saves/version_file";
 import { DUCKLAKE } from "../connections/types/ducklake";
 import { ExtractBinder } from "../extracts/extract_binding";
 
-/** What 0.32.6 states where this release states more. */
+/** What a release before those changes states. */
 const BEFORE = outputsOf({ ...stated, planChanges: [] }).versionOutput;
 const NAME = { environmentName: "e1", packageName: "pkg", versionId: "1.0.0" };
 
@@ -87,7 +87,7 @@ afterEach(async () => {
    lake.restore();
 });
 
-/** Publishes `classOfCopy`'s files as 0.32.6 makes them, and keeps what it saved. */
+/** Publishes `classOfCopy`'s files as a release before makes them, and keeps what it saved. */
 async function publishedBefore(classOfCopy: string): Promise<void> {
    type Written = { outputsAsWritten(...given: unknown[]): Promise<unknown> };
    const plain = spyOn(

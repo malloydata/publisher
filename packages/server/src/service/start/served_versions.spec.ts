@@ -143,7 +143,7 @@ it("describes itself alike in its publish and when it is loaded again", async ()
       "index.malloy": `import "orders.malloy"\nimport "asked.malloy"\nexport { orders, asked }`,
       "asked.malloy": `##! experimental.givens
 given: ROLE :: string
-#(pii) x
+#(docs) x
 #(doc) Who asks
 #(authorize) $ROLE = 'admin'
 source: asked is warehouse.table('orders') extend {
@@ -369,7 +369,9 @@ it("warns of a bound table that is not there, until a bind reads it", async () =
    expect(await unread()).toEqual([
       expect.objectContaining({
          severity: "warn",
-         message: expect.stringMatching(/kept_built.*could not be read/),
+         message: expect.stringMatching(
+            /kept_built.*could not be read.*the catalog query failed: .*does not exist.*answered live/,
+         ),
       }),
    ]);
    expect(await answer(await now())).toMatchObject({ rows: LIVE });

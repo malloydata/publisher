@@ -31,6 +31,10 @@ coverage
 *.swo
 *~
 
+# A local server's store, and what it keeps beside it
+**/publisher.db*
+**/publisher_data
+
 # Exclude large directories that aren't needed for build
 examples/
 malloy-samples/

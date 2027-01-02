@@ -34,7 +34,6 @@ import * as path from "path";
 import { pathToFileURL } from "url";
 import type { Worker } from "node:worker_threads";
 import {
-   JOBS_AFTER_READY,
    DEFAULT_PACKAGE_LOAD_SCHEMA_CACHE_BYTES,
    PackageLoadPool,
    REFUSED_READ_RETRY,
@@ -2691,21 +2690,31 @@ describe("PackageLoadPool.stopIdleWorkers", () => {
       const before = await four;
       expect(new Set(before).size).toBe(4);
       const after = new Set(await Promise.all(later));
-      expect(after.size).toBeLessThanOrEqual(JOBS_AFTER_READY);
+      expect(after.size).toBeLessThanOrEqual(2);
       for (const thread of after) expect(before).toContain(thread);
-      expect(most).toBeLessThanOrEqual(JOBS_AFTER_READY);
-      await until(() => pool.size === JOBS_AFTER_READY);
+      expect(most).toBeLessThanOrEqual(2);
+      await until(() => pool.size === 2);
       expect(said(warn, "exited")).toEqual([]);
    });
 
-   for (const [poolWorkers, atOnce] of [
-      [1, 1],
-      [2, 2],
-      [4, 2],
+   for (const [poolWorkers, set, atOnce] of [
+      [1, undefined, 1],
+      [2, undefined, 2],
+      [4, undefined, 2],
+      [4, 1, 1],
+      [4, 3, 3],
+      // Never more than the workers.
+      [2, 5, 2],
    ] as const) {
-      it(`runs ${atOnce} at once after ready with ${poolWorkers} worker(s), and says so`, async () => {
+      const jobs = set ? `packageLoad.jobsAfterReady ${set}` : "no setting";
+      it(`runs ${atOnce} at once after ready with ${poolWorkers} worker(s) and ${jobs}, and says so`, async () => {
          open(poolWorkers);
-         pool.jobsAfterReady();
+         withSettings(
+            set
+               ? { env: { PUBLISHER_PACKAGE_LOAD_JOBS_AFTER_READY: `${set}` } }
+               : {},
+            () => pool.jobsAfterReady(),
+         );
          expect(
             said(info, "Package-load jobs after ready").map(
                (call) => (call as unknown[])[1],
@@ -2735,7 +2744,7 @@ describe("PackageLoadPool.stopIdleWorkers", () => {
       expect(workers().every((w) => !w.isReady)).toBe(true);
       pool.jobsAfterReady();
       expect(new Set(await three).size).toBe(3);
-      await until(() => pool.size === JOBS_AFTER_READY);
+      await until(() => pool.size === 2);
    });
 
    it("goes on with two jobs at once after some ran out of time", async () => {
@@ -2753,14 +2762,14 @@ describe("PackageLoadPool.stopIdleWorkers", () => {
       );
       clearInterval(look);
       expect(new Set(names)).toEqual(new Set(["PackageLoadTimeoutError"]));
-      expect(most).toBe(JOBS_AFTER_READY);
+      expect(most).toBe(2);
    });
 
    it("stops the idle workers past two at once when told to", async () => {
       open(4);
       await Promise.all([load("a"), load("b"), load("c"), load("d")]);
       pool.jobsAfterReady();
-      await until(() => pool.size === JOBS_AFTER_READY);
+      await until(() => pool.size === 2);
       expect(await load("e")).toStartWith("thread-");
    });
 });

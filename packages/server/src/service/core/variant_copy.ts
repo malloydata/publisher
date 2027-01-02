@@ -18,7 +18,7 @@ const COPY_SUFFIXES = [
 ];
 
 /**
- * The package-relative path of the file a variant's copy at `relative`
+ * The path or URL of the file a variant's copy at `relative`
  * copies, or `relative` itself when it is no such copy.
  */
 export function copiedFileOf(relative: string): string {
@@ -29,4 +29,15 @@ export function copiedFileOf(relative: string): string {
       }
    }
    return relative;
+}
+
+/**
+ * The URL of the author's file that `url`, a file generated from its text with every
+ * field kept, was written from: a variant's copy, or a rollup's build copy (of the file,
+ * or of its copy). Undefined for any other file.
+ */
+export function rewrittenFileOf(url: string): string | undefined {
+   const built = /^(.*\.malloy)\..+\.rollup-build\.malloy$/s.exec(url)?.[1];
+   const file = copiedFileOf(built ?? url);
+   return file === url ? undefined : file;
 }

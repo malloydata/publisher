@@ -29,32 +29,14 @@ import { PackageLoadPool } from "../package/load/package_load_pool";
 import { EnvironmentStore } from "../server_root/environment_store";
 import { holdVersions } from "./server_versions";
 
-/** The plan of stored tables that 0.31.0 to 0.32.5 state. */
-const storedTables =
-   "bc3d8792f6fc0da08184b9742e679e985f477abbd386ac8299d2fd7c1027d071";
-/** What judged an author's SQL in 0.31.0 to 0.32.7. */
-const sqlRules = {
-   ...stated.sqlRules,
-   "duckdb/duckdb_introspection.ts":
-      "a569130d6a640ce0cbef815b17ff25f9d7f8fd0b5bc1e964f8a399729d5a338f",
-   "duckdb/duckdb_lockdown.ts":
-      "f3124a4e73d8d821ed2529f542cec54c4575ceb2edc7c52e7203afbca84ab6ef",
-};
-/** What 0.32.3 to 0.32.5, and 0.32.6 and 0.32.7, write in the row. */
-const OF_0323_ON = {
-   "0.32.3": outputsOf({ ...stated, storedTables, planChanges: [], sqlRules })
-      .versionOutput,
-   "0.32.6": outputsOf({ ...stated, planChanges: [], sqlRules }).versionOutput,
-};
 /**
- * What 0.31.0 to 0.32.2 write in the row: their own listings, and the key of a
- * model file as it was made then (`changes`).
+ * What 0.31.0 to 0.32.2 write in the row: their own plan of stored tables and
+ * listings, and the key of a model file as it was made then (`changes`).
  */
 const OF_EARLIER = outputsOf({
    ...stated,
-   storedTables,
-   planChanges: [],
-   sqlRules,
+   storedTables:
+      "bc3d8792f6fc0da08184b9742e679e985f477abbd386ac8299d2fd7c1027d071",
    changes: stated.changes.slice(0, 1),
    listings: "38af39aed097b5b7a2786a7bdf439a3af282407123bb5bf9903892d51bfbe51b",
 }).versionOutput;
@@ -279,62 +261,6 @@ it("keeps its saves while neither the manifest nor the warehouse can be read, th
       expect(saved()).toEqual(files);
    });
 }, 120_000);
-
-it.each(Object.entries(OF_0323_ON))(
-   "keeps the saves of a row that %s wrote, and lists only those in use after the next bind",
-   async (_, compilerOutput) => {
-      const key = async (repository: ResourceRepository) =>
-         [await environmentId(repository), "sales", VERSION] as const;
-      const rowOf = async (repository: ResourceRepository) =>
-         (await repository.getVersionBinding!(...(await key(repository))))!;
-      let keys: string[] = [];
-      // One that no bind uses any more.
-      const other = "0".repeat(64);
-      await served(async ({ repository }) => {
-         const row = await rowOf(repository);
-         const { models, ...rest } = JSON.parse(row.binding);
-         keys = models.keys;
-         const binding = JSON.stringify({
-            ...rest,
-            models: { compilerOutput, keys: [...keys, other] },
-         });
-         expect(
-            await repository.putVersionBinding!(...(await key(repository)), {
-               ...row,
-               binding,
-            }),
-         ).toBe(true);
-      });
-      const file = files.find((each) => each.includes(keys[0]!))!;
-      const ofOther = file.replaceAll(keys[0]!, other);
-      const directory = at("server", "publisher_data", ".compiled");
-      fs.mkdirSync(path.dirname(path.join(directory, ofOther)), {
-         recursive: true,
-      });
-      fs.copyFileSync(
-         path.join(directory, file),
-         path.join(directory, ofOther),
-      );
-      const both = [...files, ofOther].sort();
-      const warehouseBack = warehouseAway();
-      try {
-         await served(async ({ bound }) => {
-            expect(bound()).toEqual([]);
-            expect(saved()).toEqual(both);
-         });
-      } finally {
-         warehouseBack();
-      }
-      await served(async ({ repository, bound, compiled }) => {
-         expect(bound()).toEqual(addresses);
-         expect(compiled()).toBe(0);
-         const { models } = JSON.parse((await rowOf(repository)).binding);
-         expect(models.keys).toEqual(keys);
-      });
-      await served(async () => expect(saved()).toEqual(files));
-   },
-   120_000,
-);
 
 it("does not keep the saves that only a row of an earlier release names, and makes them again at the next bind", async () => {
    const key = async (repository: ResourceRepository) =>

@@ -10,10 +10,11 @@
  */
 
 import type { components } from "../../api";
-import { databaseBusyMarker } from "../../errors";
+import { databaseBusyMarker, saysLoginRefused } from "../../errors";
 import { isAccessDenied } from "../../relation_errors";
 import { isTransientDatabaseMessage } from "../../transient_database_errors";
 import { findingWording } from "../../finding_wording";
+import { regexRefusalAdvice } from "../duckdb/duckdb_old_sql_forms";
 import { type FindingDraft, remappedWhy } from "./binding_check";
 import type { InputState } from "./checker";
 import type { ContractRelease, InputContract } from "./contract";
@@ -193,17 +194,21 @@ function unfinishedFinding(
       code: "load-check-incomplete",
       location: { sourceName },
       message: `The last check of an input of source ${sourceName}, at ${triedAt.toISOString()}, did not finish: ${plainly(why)}.`,
-      why: "The input keeps the state it had. The next check may finish. If the database gave an error, the server's log has it, by connection and time.",
+      why:
+         regexRefusalAdvice(why) === undefined
+            ? "The input keeps the state it had. The next check may finish. If the database gave an error, the server's log has it, by connection and time."
+            : "The input keeps the state it had. No check of it finishes until a new version without that match is published.",
       detail: operatorDetail(input),
    };
 }
 
-/** By its text, since a reading keeps no error code. It chooses words, nothing else. */
-const REFUSED_LOGIN =
-   /authentication failed|login failed|incorrect username or password|access denied for user(?!.* to database)|\b(credentials?|token|password)\b.{0,80}\b(expired|invalid)/i;
-
 function plainly(why: string): string {
-   if (REFUSED_LOGIN.test(why)) {
+   const write = regexRefusalAdvice(why);
+   if (write !== undefined) {
+      return `its connection refuses a regular expression match that the input's SQL uses, since its database does not accept the setting that makes it match the whole text, and no later check finishes while the SQL holds it. ${write}, and publish the package again as a new version`;
+   }
+   // By its text, since a reading keeps no error code. It chooses words, nothing else.
+   if (saysLoginRefused(why)) {
       return "the database refused the connection's login, or its credentials have expired";
    }
    if (isAccessDenied(new Error(why)) || /access denied for user/i.test(why)) {

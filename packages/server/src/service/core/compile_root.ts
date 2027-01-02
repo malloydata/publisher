@@ -128,6 +128,29 @@ export function packageFolderNamer(
    };
 }
 
+/**
+ * `text`, a string of `modelPath`'s definition, with a file it ends with spelled as
+ * Malloy names an import: decoded, unless it is the model's own. For a stored key
+ * made from a definition when imports were named so.
+ */
+export function spelledAsImported(text: string, modelPath: string): string {
+   const from = text.lastIndexOf(pathToFileURL(TOP).href);
+   const url = from < 0 ? "" : text.slice(from);
+   if (!url.includes("%") || url === compileURL(modelPath).href) return text;
+   let decoded: string;
+   try {
+      decoded = decodeURI(url);
+   } catch {
+      return text;
+   }
+   // A given's ID holds the length of its URL before it.
+   const length = `${url.length}:`;
+   const before = text.slice(0, from);
+   return before.endsWith(length)
+      ? `${before.slice(0, -length.length)}${decoded.length}:${decoded}`
+      : before + decoded;
+}
+
 /** `text` with every file of the compile folder named in `packagePath`. */
 export function inPackageFolder(text: string, packagePath: string): string {
    return packageFolderNamer(packagePath)(text);

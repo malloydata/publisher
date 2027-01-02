@@ -14,6 +14,7 @@ import { settings } from "../../settings";
 import { inputKey } from "../model/ir/column_reads";
 import { fieldsByName, isRealJoin } from "../model/ir/fields";
 import { PACKAGE_SANDBOX_CONNECTION } from "../connections/connection_config";
+import type { AskedTable } from "./asked_names";
 import {
    ACCESS_FILTER_ROUTE,
    AUTHORIZE_ROUTE,
@@ -27,12 +28,7 @@ import {
    inputCheckMode,
 } from "./binding_check";
 import { type AsRead, asReadIn, readsOf } from "./columns_read";
-import {
-   callerFinding,
-   changedSinceLoad,
-   notesOfGone,
-   readerNamed,
-} from "./explanation";
+import { callerFinding, notesOfGone, readerNamed } from "./explanation";
 import type { InputContract } from "./contract";
 import type { VersionKey } from "./held_inputs";
 import type { InputStanding } from "./input_state";
@@ -44,7 +40,7 @@ import {
    type ContractStanding,
 } from "./policy";
 import type { QueryWithGivens } from "./query_reads";
-import { changedDialect, type CompiledQuery, sourcesReached } from "./refusal";
+import { sourcesReached } from "../model/ir/reached_sources";
 
 type LoadFinding = components["schemas"]["LoadFinding"];
 type Refused = Extract<PermitAnswer, { refused: unknown }>["refused"];
@@ -54,42 +50,8 @@ export interface JudgedBy {
    hostOwned: boolean;
 }
 
-/**
- * Why `compiled`, of a package that has no permits, may not run: it reads a connection of
- * another dialect now than the one it was compiled in. Undefined when it may. It asks
- * nothing of a database, and passes over a connection whose dialect is not known.
- */
-export function refusedSinceLoad(
-   compiled: CompiledQuery,
-   {
-      sourceName,
-      dialectNow,
-      ...where
-   }: {
-      environment: string;
-      package: string;
-      /** Undefined where the caller may not see the source. */
-      sourceName: string | undefined;
-      dialectNow(connectionName: string): string | undefined;
-   },
-): LoadFinding | undefined {
-   const changed = changedDialect(compiled, dialectNow);
-   if (!changed) return undefined;
-   logger.warn("Refused to run SQL of another dialect than its connection's", {
-      ...where,
-      sourceName,
-      ...changed,
-   });
-   return finishFinding(
-      changedSinceLoad({ kind: "dialect_changed", ...changed }, sourceName),
-      where,
-      new Date(),
-      "query",
-   );
-}
-
 export interface VersionPermitsParts
-   extends Pick<ToPermit, "connectionOf" | "isStored"> {
+   extends Pick<ToPermit, "connectionOf" | "isStored" | "compiledFor"> {
    checks: Pick<
       LiveChecks,
       | "permit"
@@ -98,6 +60,7 @@ export interface VersionPermitsParts
       | "check"
       | "standing"
       | "findings"
+      | "askedFor"
    >;
    version: VersionKey;
    environmentName: string;
@@ -125,12 +88,14 @@ interface Asker {
     * Whether a relation is a table that the query or the run has itself, beside
     * those that the version serves now.
     */
-   isStored?(handle: string): boolean;
+   isStored?(connectionName: string, handle: string): boolean;
    modelPath?: string;
    /** Whether that model file itself has a source of that name. */
    declares?(name: string): boolean;
    /** Every column of a table that it reads counts, whichever it uses. */
    readsWhole?: boolean;
+   /** Where an extract writes. */
+   writesTo?: Parameters<LiveChecks["permitToBuild"]>[0]["writesTo"];
 }
 
 export class VersionPermits {
@@ -216,6 +181,12 @@ export class VersionPermits {
       );
    }
 
+   /** How a table stands that the version's extracts ask for. */
+   askedFor(table?: AskedTable): ReturnType<LiveChecks["askedFor"]> {
+      const { checks, version, compiledFor } = this.parts;
+      return checks.askedFor(version, compiledFor, table);
+   }
+
    get loadedAt(): Date {
       return this.parts.loadedAt();
    }
@@ -275,7 +246,7 @@ export class VersionPermits {
     */
    async refusalToBuild(
       forms: Parameters<LiveChecks["permitToBuild"]>[0]["forms"],
-      { sourceName, modelPath, isStored, readsWhole }: Asker,
+      { sourceName, modelPath, isStored, readsWhole, writesTo }: Asker,
    ): Promise<SourceRefusedError | InputCheckPendingError | undefined> {
       const answer = await this.parts.checks.permitToBuild({
          ...this.asked(modelPath, forms.written, isStored),
@@ -283,6 +254,7 @@ export class VersionPermits {
             ? undefined
             : this.asReadBy(forms.written, modelPath),
          forms,
+         writesTo,
       });
       if ("permit" in answer) return undefined;
       if ("waiting" in answer) {
@@ -306,11 +278,13 @@ export class VersionPermits {
       const { version, loadedAt, facts, connectionOf, isStored } = this.parts;
       return {
          version,
+         compiledFor: this.parts.compiledFor,
          loadedAt: loadedAt(),
          facts: facts(modelPath),
          connectionOf,
          isStored: (connectionName, handle) =>
-            isOwn?.(handle) === true || isStored(connectionName, handle),
+            isOwn?.(connectionName, handle) === true ||
+            isStored(connectionName, handle),
          // What an access rule decides by is never only reported.
          reportsBreaks: !this.refuses(hasAccessRule(compiled)),
       };

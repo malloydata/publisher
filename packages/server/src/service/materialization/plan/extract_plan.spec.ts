@@ -14,7 +14,7 @@ import {
    extractsInBuildOrder,
    type PlannedExtract,
 } from "../domain/extract_generation";
-import { withExtractPlan } from "./extract_plan";
+import { withExtractPlan, withExtractsUnplanned } from "./extract_plan";
 
 const planned = (
    name: string,
@@ -294,5 +294,16 @@ describe("a package's extracts in its build plan", () => {
          { target: "c.x", upstreams: ["c.x"] },
       ]);
       expect(order.map((p) => p.target)).toEqual(["c.a", "c.b", "c.c", "c.x"]);
+   });
+});
+
+describe("a build plan whose extracts could not be planned", () => {
+   it("is marked, and the plan it marks is left as it was", () => {
+      const plan = { graphs: [], sources: {} };
+      expect(withExtractsUnplanned(plan)).toEqual({
+         ...plan,
+         extractsUnplanned: true,
+      });
+      expect(plan).not.toHaveProperty("extractsUnplanned");
    });
 });

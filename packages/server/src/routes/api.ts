@@ -30,6 +30,7 @@ import type { AppServices } from "./app_services";
 import { accessIdentityOf } from "../service/governance/access_record";
 import {
    loadFindingsAnswer,
+   withInputTypeChanges,
    setPackagePatchDeprecationHeaders,
 } from "../controller/package.controller";
 import {
@@ -671,10 +672,15 @@ function registerPackageRoutes(
             // it captured (docs/inputs.md, §2).
             return {
                // A publish answers its author.
-               ...(await environment.describePackage(added, {
-                  forAuthor: true,
-               })),
+               ...(await withInputTypeChanges(
+                  environment,
+                  added,
+                  await environment.describePackage(added, {
+                     forAuthor: true,
+                  }),
+               )),
                ...added.inputsAnswer(),
+               ...added.missingInputs(),
                // What the load refused, so a host tells "some files refused"
                // from "nothing servable" (docs/inputs.md, §4, §5).
                ...loadFindingsAnswer(added),

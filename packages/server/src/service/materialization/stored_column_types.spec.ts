@@ -4,7 +4,9 @@
 import { queryTimezoneOf } from "../model/ir/compiled_model";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { NUMERIC_AS_BIGINT } from "../core/malloy_text";
 import {
+   bigIntegerReadOf,
    bigIntegerReads,
    ducklakeStoresAsDouble,
    exactInRecord,
@@ -387,12 +389,40 @@ describe("bigIntegerReads (known limitation 12)", () => {
       }
    });
 
+   // Both were left out until #3575: Malloy reads each as a float, and a cast
+   // to BIGINT fails past 2^63 (review of #1714). Neither read narrows: on
+   // Postgres `numeric + bigint` is `numeric`, and HUGEINT holds every
+   // DECIMAL(38,0).
+   it("reads a sum of BIGINTs exactly from the type each warehouse stores it as", () => {
+      expect(database("postgres", "numeric")).toEqual([
+         { column: "id", castTo: NUMERIC_AS_BIGINT },
+      ]);
+      expect(database("duckdb", "DECIMAL(38,0)")).toEqual([
+         { column: "id", castTo: "HUGEINT" },
+      ]);
+      expect(database("duckdb", "DECIMAL(38, 0)")).toEqual([
+         { column: "id", castTo: "HUGEINT" },
+      ]);
+   });
+
+   it("leaves a Postgres numeric out of an inlined join's record", () => {
+      const inRecord = (dialect: string, nativeType: string) =>
+         bigIntegerReadOf(
+            big,
+            { name: "id", type: "DOUBLE" },
+            { dialect, nativeTypeOf: () => nativeType, inRecord: true },
+         );
+      expect(inRecord("postgres", "numeric")).toEqual({ column: "id" });
+      expect(inRecord("duckdb", "DECIMAL(38,0)")).toEqual({
+         column: "id",
+         castTo: "HUGEINT",
+      });
+   });
+
    it("leaves a database column out when no cast is exact in live's representation", () => {
-      // Postgres stores a sum of BIGINTs as `numeric`, which can hold values
-      // past 2^63 (a cast back to BIGINT failed) and which Malloy reads as a
-      // float (a cast to it changes the representation): answered live.
-      expect(database("postgres", "numeric")).toEqual([{ column: "id" }]);
-      expect(database("duckdb", "DECIMAL(38,0)")).toEqual([{ column: "id" }]);
+      // A type with a scale is not the one a build gives a sum of BIGINTs.
+      expect(database("postgres", "numeric(38,2)")).toEqual([{ column: "id" }]);
+      expect(database("duckdb", "DECIMAL(38,2)")).toEqual([{ column: "id" }]);
       expect(database("standardsql", "BIGNUMERIC")).toEqual([{ column: "id" }]);
       // MySQL's CAST takes no integer type by name (only SIGNED or
       // UNSIGNED, which Malloy does not read as a number): a cast to the

@@ -142,6 +142,91 @@ describe("which model answers a whole query", () => {
       });
    });
 
+   describe("where a source that must not be live can have no table", () => {
+      const [, plain] = reach("good", "good");
+      const never: ReachedTable = {
+         sourceName: "never",
+         state: "absent",
+         refuses: true,
+         code: "load-table-unbuilt",
+         unplanned: "reads_given",
+         inForm: false,
+      };
+
+      it("refuses for good, with its reason, whatever a retry would repair beside it", () => {
+         for (const other of [
+            plain!,
+            reach("lost", "good")[0]!,
+            reach("expired", "good")[0]!,
+         ]) {
+            for (const hasForm of [true, false]) {
+               expect(chooseForQuery([other, never], hasForm)).toEqual({
+                  refused: {
+                     sourceName: "never",
+                     code: "load-table-unbuilt",
+                     unplanned: "reads_given",
+                  },
+               });
+            }
+         }
+      });
+
+      it("waits for a lost table before one that a later plan can address", () => {
+         const [lost] = reach("lost", "good");
+         const later: ReachedTable = { ...never, unplanned: "upstream_unread" };
+         expect(chooseForQuery([later, lost!], true)).toEqual({
+            unavailable: lost!,
+         });
+      });
+
+      /** One that refines a stored source, in the state of that source's table. */
+      const refined = (state: State): ReachedTable => ({
+         ...reach(state, "good")[0]!,
+         sourceName: "refined",
+         ownRefusal: "reads_given",
+      });
+
+      it("is answered by the good table of the stored source that it refines", () => {
+         expect(chooseForQuery([refined("good")], true)).toEqual({
+            model: "form",
+            because: [],
+         });
+      });
+
+      it("is refused, with its own reason, when the query would run live beside that good table", () => {
+         expect(chooseForQuery([refined("good")], true, false, true)).toEqual({
+            refused: {
+               sourceName: "refined",
+               code: "load-table-unbuilt",
+               unplanned: "reads_given",
+            },
+         });
+      });
+
+      it("is refused, to be tried again, when a plan left out what the query calls", () => {
+         const left: ReachedTable = { ...refined("good"), ownRefusal: null };
+         expect(chooseForQuery([left], true, false, true)).toEqual({
+            refused: { sourceName: "refined", code: "load-table-unbuilt" },
+         });
+      });
+
+      it("is in the state of that table where the table cannot answer", () => {
+         expect(chooseForQuery([refined("absent")], true, false, true)).toEqual(
+            {
+               refused: { sourceName: "refined", code: "load-table-unbuilt" },
+            },
+         );
+         expect(
+            chooseForQuery([refined("expired")], true, false, true),
+         ).toEqual({
+            refused: { sourceName: "refined", code: "load-table-expired" },
+         });
+         expect(chooseForQuery([refined("lost")], true, false, true)).toEqual({
+            unavailable: refined("lost"),
+         });
+      });
+   });
+
    it("is the base model where the query reaches none of the form's tables", () => {
       expect(chooseForQuery([], true)).toEqual({ model: "base", because: [] });
    });
@@ -285,11 +370,14 @@ describe("the stored tables that a query reaches", () => {
       const found = storedTablesReached(
          pinned,
          new Set(names.map((name) => `${name}@m`)),
-         new Map([
-            ["at_stale", "compile_failed"],
-            ["at_broken", "column_types"],
-            ["at_unbuilt", "compile_failed"],
-         ]),
+         {
+            leftOut: new Map([
+               ["at_stale", "compile_failed"],
+               ["at_broken", "column_types"],
+               ["at_unbuilt", "compile_failed"],
+            ]),
+            notFound: new Set(),
+         },
       );
       expect(
          Object.fromEntries(

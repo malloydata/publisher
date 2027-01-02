@@ -656,7 +656,7 @@ const ADMISSION_CALLER_DETAIL = {
    result_order_comparison:
       "the result orders or groups by a string a stored table does not compare as its source does",
    joined_number_inexact:
-      "the query reads a number of a join that a stored table does not read back exactly",
+      "the query reads a number of a join that a stored table does not read back exactly; a dimension of the source itself over it is stored on its own, and read back exactly",
    field_redeclared:
       "the stored table does not hold a field that the query reads, as it is declared where the query reads it",
    summed_by_join:

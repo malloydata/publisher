@@ -11,6 +11,7 @@ import {
    type ExtractDeclarationFinding,
    isOutOfSpace,
    PackageLoadTimeoutError,
+   PackageManifestError,
 } from "../../../errors";
 import { logger } from "../../../logger";
 import { runBounded } from "../../materialization/domain/bounded_pool";
@@ -18,11 +19,8 @@ import { PackageLoadWorkerExitedError } from "../../package/load/package_load_po
 import type { MissingInput } from "./model_keys";
 import { SaveStore } from "./save_store";
 import { type VersionFile, VersionFiles } from "./version_file";
-import type { VersionMaker, VersionToMake } from "./version_maker";
+import type { MadeVersion, VersionMaker, VersionToMake } from "./version_maker";
 import { ContractLacksInputError } from "./version_reads";
-import type { WholeSaves } from "./whole_saves";
-
-type AskedTable = WholeSaves["askedTables"][number];
 
 /** A version with a row in the store. */
 export interface KeptVersion {
@@ -31,11 +29,20 @@ export interface KeptVersion {
    versionId: string;
    /** Of its file, from its row. Absent: the row has no inputs hash, so it is made. */
    key?: string;
+   /** The file that was written of it just now. It is not read again when it is the one of `key`. */
+   written?: { key: string; file: VersionFile };
    /**
     * Reads what its making needs. Called once it is its turn, and not when it has a
-    * file. Throws a {@link NotMadeError} where it can name the cause.
+    * file. Throws a {@link NotMadeError} where it can name the cause. `file`: its own,
+    * for a job that is to make the keys in it again.
     */
-   toMake(): Promise<Omit<VersionToMake, "background">>;
+   toMake(file?: KeptFile): Promise<Omit<VersionToMake, "background">>;
+}
+
+/** A version's file, for a job that is to make the keys in it again. */
+export interface KeptFile {
+   key: string;
+   version: VersionFile;
 }
 
 /** Why a version is not loaded, in words for a caller. */
@@ -81,8 +88,9 @@ export class NotMadeError extends Error implements NotLoaded {
 type KeptOutcome =
    | {
         key: string;
+        file: VersionFile;
         /** Of one that was made: for its row, and the tables whose types its plan asks for and has not. */
-        made?: { inputsHash: string; untyped: readonly AskedTable[] };
+        made?: ReturnType<typeof madeOf>;
      }
    | NotKept;
 
@@ -130,10 +138,17 @@ export async function makeKeptVersions(
       settled(version, outcome);
    };
    const lacking = new Map<string, KeptVersion[]>();
+   /** Of those that lack a save: what their files record. */
+   const recorded = new Map<KeptVersion, KeptFile>();
    for (const version of versions) {
-      if (version.key !== undefined && (await isWhole(files, version.key))) {
-         settle(version, { key: version.key });
+      const { key } = version;
+      const found = key && (await fileAt(files, key, version.written));
+      if (key && found && found.gone.length === 0) {
+         settle(version, { key, file: found.version });
          continue;
+      }
+      if (found) {
+         recorded.set(version, { key: version.key!, version: found.version });
       }
       // Of any environment: packages of one name are often the same files.
       const { packageName } = version;
@@ -145,7 +160,7 @@ export async function makeKeptVersions(
       for (const version of kept) {
          if (diskFull) return;
          if (outcomes.has(version)) continue;
-         const outcome = await makeOne(version, maker);
+         const outcome = await makeOne(version, maker, recorded.get(version));
          if (outcome === "disk full") diskFull = true;
          else settle(version, outcome);
       }
@@ -177,28 +192,70 @@ export async function makeKeptVersions(
 const DISK_FULL =
    "The server's disk is full, so its models were not compiled. Free space, or raise the quota, then reload the package or restart the server.";
 
-async function isWhole(files: VersionFiles, key: string): Promise<boolean> {
+/** The file of `key`, and which of its saves are gone. */
+async function fileAt(
+   files: VersionFiles,
+   key: string,
+   written: KeptVersion["written"],
+) {
    try {
-      const read = await files.get(key);
-      return read.found && read.gone.length === 0;
+      const read = await files.get(
+         key,
+         written?.key === key ? written.file : undefined,
+      );
+      return read.found ? read : undefined;
    } catch (error) {
       // The disk does not say. Making it finds the saves that can be read.
       logger.warn("Could not look for a version's compiled models", { error });
-      return false;
+      return undefined;
    }
 }
+
+/**
+ * What `make` makes of a version whose saves are lost, given what `file`, its own,
+ * records. Where that gives another key than the file has, the record is of
+ * other inputs than the version has now, and where it gives none, the record may be
+ * at fault: it is then made as one that has no file.
+ */
+export async function madeAgain<Made extends { key?: string; why?: unknown }>(
+   file: KeptFile | undefined,
+   make: (file?: KeptFile) => Promise<Made>,
+): Promise<Made> {
+   const made = await make(file);
+   const isOfRecords = file?.version.refusedSql || file?.version.hasExtracts;
+   if (!isOfRecords || made.key === file.key) return made;
+   return made.key === undefined && isOfNoRecord(made.why) ? made : make();
+}
+
+/** Whether `why` a version was not made lies elsewhere than in what its file records. */
+const isOfNoRecord = (why: unknown): boolean =>
+   why instanceof NotMadeError ||
+   why instanceof PackageManifestError ||
+   why instanceof PackageLoadWorkerExitedError ||
+   why instanceof PackageLoadTimeoutError ||
+   isOutOfSpace(why);
+
+/** What the row of a version is told of one that was made. */
+export const madeOf = ({
+   inputsHash,
+   saves,
+}: Extract<MadeVersion, { key: string }>) => ({
+   inputsHash,
+   untyped: saves.askedTables.filter((table) => table.untyped),
+});
 
 async function makeOne(
    kept: KeptVersion,
    maker: Pick<VersionMaker, "make">,
+   file: KeptFile | undefined,
 ): Promise<KeptOutcome | "disk full"> {
    const { environmentName, packageName, versionId } = kept;
    const which = { environmentName, packageName, versionId };
-   const make = async () => {
+   const makeWith = async (recorded?: KeptFile) => {
       // The worker hands an error back without its class.
       let unread: unknown;
       try {
-         const { read, ...version } = await kept.toMake();
+         const { read, ...version } = await kept.toMake(recorded);
          const made = await maker.make({
             ...version,
             ...(read && {
@@ -213,23 +270,27 @@ async function makeOne(
             }),
             background: true,
          });
-         return made.key !== undefined ? made : { why: unread ?? made.why };
+         return made.key !== undefined
+            ? made
+            : { key: undefined, why: unread ?? made.why };
       } catch (error) {
-         return { why: error };
+         return { key: undefined, why: error };
       }
    };
+   const make = () => madeAgain(file, makeWith);
    let made = await make();
-   if ("why" in made && made.why instanceof PackageLoadWorkerExitedError) {
+   if (
+      made.key === undefined &&
+      made.why instanceof PackageLoadWorkerExitedError
+   ) {
       logger.warn("A worker exited while it compiled a version: trying again", {
          ...which,
          error: made.why,
       });
       made = await make();
    }
-   if (!("why" in made)) {
-      const { key, inputsHash, saves } = made;
-      const untyped = saves.askedTables.filter((table) => table.untyped);
-      return { key, made: { inputsHash, untyped } };
+   if (made.key !== undefined) {
+      return { key: made.key, file: made.file, made: madeOf(made) };
    }
    const { why } = made;
    if (isOutOfSpace(why)) return "disk full";
@@ -253,6 +314,10 @@ async function makeOne(
          ...(isRefused && { isRefused }),
          ...(extracts && { extracts }),
       };
+   }
+   // Trying again does not cure what publisher.json says; a file's error may pass.
+   if (why instanceof PackageManifestError && why.about === "text") {
+      return { key: undefined, reason: why.message, isRefused: true };
    }
    return {
       key: undefined,

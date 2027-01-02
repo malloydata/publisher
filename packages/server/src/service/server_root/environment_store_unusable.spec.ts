@@ -143,7 +143,14 @@ describe("a boot that cannot use publisher.db", () => {
          ).toBe(true);
          expect(
             fs.readFileSync(
-               path.join(dir, "publisher_data", "env1", "kept"),
+               path.join(
+                  root,
+                  "publisher_data",
+                  UNUSABLE_DIR,
+                  moved,
+                  "env1",
+                  "kept",
+               ),
                "utf8",
             ),
          ).toBe("x");
@@ -271,7 +278,14 @@ describe("a boot that cannot use publisher.db", () => {
       ).toBe(true);
       expect(
          fs.readFileSync(
-            path.join(dir, "publisher_data", "env1", "kept"),
+            path.join(
+               root,
+               "publisher_data",
+               UNUSABLE_DIR,
+               path.basename(dir),
+               "env1",
+               "kept",
+            ),
             "utf8",
          ),
       ).toBe("x");
@@ -286,6 +300,39 @@ describe("a boot that cannot use publisher.db", () => {
       expect(
          await harness.collectCounter(RECREATIONS, { reason: "unreadable" }),
       ).toBe(1);
+   });
+
+   it("does not move a store that was put back after a recreation stopped half way (#3551)", async () => {
+      // A healthy store, as an operator restores one.
+      await boot();
+      await closeStore();
+      const restored = fs.readFileSync(db);
+      const dir = path.join(root, UNUSABLE_DIR, "2026-12-08T10-00-00-000Z");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "publisher.db"), "the damaged copy");
+      fs.writeFileSync(
+         path.join(root, UNUSABLE_DIR, SET_ASIDE_JOURNAL),
+         JSON.stringify({
+            dir: path.basename(dir),
+            reason: "unreadable",
+            // The files that failed, which are not the ones here now.
+            store: "1:2:16384:1765188000000|absent",
+         }),
+      );
+
+      const booted = await boot();
+
+      expect(booted.isInitialized).toBe(false);
+      expect(booted.initError).toContain(
+         "names a publisher.db that is not the one there now",
+      );
+      expect(fs.readFileSync(db).equals(restored)).toBe(true);
+      expect(fs.readFileSync(path.join(dir, "publisher.db"), "utf8")).toBe(
+         "the damaged copy",
+      );
+      expect(
+         fs.existsSync(path.join(root, UNUSABLE_DIR, SET_ASIDE_JOURNAL)),
+      ).toBe(true);
    });
 
    it("fails startup on a too-new store by default, pointing at the release that migrated it", async () => {
@@ -332,6 +379,63 @@ describe("a boot that cannot use publisher.db", () => {
          }),
       ).toBe(0);
    });
+
+   // The Postgres store opens first, so this needs one that answers: a schema of its own.
+   it.skipIf(!process.env.PUBLISHER_TEST_POSTGRES_URL)(
+      "with a Postgres catalog, keeps the local publisher.db in that directory, and recreate moves nothing there",
+      async () => {
+         const directory = path.join(
+            root,
+            "..",
+            `${path.basename(root)}-store`,
+         );
+         const schema = `store_dir_spec_${process.pid}_${Date.now()}`;
+         const admin = new Client({
+            connectionString: process.env.PUBLISHER_TEST_POSTGRES_URL,
+         });
+         await admin.connect();
+         await admin.query(`CREATE SCHEMA "${schema}"`);
+         const url = new URL(process.env.PUBLISHER_TEST_POSTGRES_URL!);
+         url.searchParams.set("options", `-c search_path=${schema}`);
+         const env = {
+            PUBLISHER_STORE_BACKEND: "postgres",
+            PUBLISHER_STORE_POSTGRES_URL: url.toString(),
+            PUBLISHER_STORE_ON_UNUSABLE: "recreate",
+            PUBLISHER_STORE_DIRECTORY: directory,
+         };
+         try {
+            const first = await boot(undefined, env);
+            expect(first.initError).toBeNull();
+            expect(fs.existsSync(path.join(directory, "publisher.db"))).toBe(
+               true,
+            );
+            expect(fs.existsSync(path.join(root, "publisher.db"))).toBe(false);
+            await closeStore();
+
+            const damaged = Buffer.alloc(16_384, 0x5a);
+            fs.rmSync(path.join(directory, "publisher.db.wal"), {
+               force: true,
+            });
+            fs.writeFileSync(path.join(directory, "publisher.db"), damaged);
+            const second = await boot(undefined, env);
+            expect(second.isInitialized).toBe(false);
+            expect(second.initError).toContain("store.backend=postgres");
+            expect(
+               fs
+                  .readFileSync(path.join(directory, "publisher.db"))
+                  .equals(damaged),
+            ).toBe(true);
+            expect(fs.existsSync(path.join(directory, UNUSABLE_DIR))).toBe(
+               false,
+            );
+         } finally {
+            await closeStore();
+            fs.rmSync(directory, { recursive: true, force: true });
+            await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
+            await admin.end();
+         }
+      },
+   );
 
    it("with recreate, opens a healthy store as is", async () => {
       await boot();

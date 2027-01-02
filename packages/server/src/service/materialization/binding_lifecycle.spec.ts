@@ -29,7 +29,8 @@ import type {
 import { PlanLifecycle } from "./plan_lifecycle";
 import type { BuildPlan } from "./domain/types";
 import { pin } from "./domain/binding";
-import { unaddressedHandle } from "./domain/binding";
+import { storedHandle, unaddressedHandle } from "./domain/binding";
+import { storedTablesReached } from "./serve/whole_query";
 import type { SimulatedBuild } from "./simulated_build";
 
 const ADDRESS = "build-orders";
@@ -55,6 +56,7 @@ function recordingSource(answer: () => ObservedColumns) {
 async function lifecycle(
    columns: ObservedColumnsSource,
    planned: BuildPlan = makeBuildPlan(),
+   more: Partial<Parameters<typeof makePlanOutcome>[0]> = {},
 ) {
    const held: { binding?: BindingLifecycle } = {};
    const plan = new PlanLifecycle(
@@ -66,7 +68,7 @@ async function lifecycle(
       },
       () => held.binding?.publish(),
    );
-   await plan.load(okWorkerPlan(makePlanOutcome({ plan: planned })));
+   await plan.load(okWorkerPlan(makePlanOutcome({ plan: planned, ...more })));
    const binding = new BindingLifecycle({
       owner: {
          packageName: () => "pkg",
@@ -134,6 +136,139 @@ describe("a run's own read of the tables it would carry", () => {
    });
 });
 
+describe("a package that is not a saved version, whose plan left a source out", () => {
+   it("holds it where it declares refuse, until a plan has it", async () => {
+      const sourceID = "held@m.malloy";
+      const omitted = makeBuildPlan({
+         omittedSources: [{ sourceID, reason: "upstream_check_incomplete" }],
+      });
+      const heldBy = async (
+         more: Partial<Parameters<typeof makePlanOutcome>[0]>,
+      ) => {
+         const { source } = recordingSource(() => READ);
+         const b = await lifecycle(source, omitted, more);
+         return pin(b.snapshot(), new Date()).store.refused.filter((t) =>
+            t.sourceIDs.includes(sourceID),
+         );
+      };
+      expect(
+         await heldBy({
+            unplanned: {
+               files: ["m.malloy"],
+               readAgain: ["m.malloy"],
+               refusing: [{ sourceID, name: "held" }],
+            },
+         }),
+      ).toMatchObject([
+         {
+            address: unaddressedHandle(sourceID),
+            sourceName: "held",
+            built: false,
+            code: "load-table-unbuilt",
+         },
+      ]);
+      expect(await heldBy({})).toEqual([]);
+   });
+
+   it("holds a stored source for its view under that source's own table", async () => {
+      const planned = makeBuildPlan();
+      const [{ sourceID, sourceEntityId }] = Object.values(planned.sources!);
+      const { source } = recordingSource(() => READ);
+      const b = await lifecycle(source, planned, {
+         unplanned: {
+            files: ["m.malloy"],
+            refusing: [{ sourceID, name: "orders" }],
+         },
+      });
+      const pinned = pin(b.snapshot(), new Date());
+      expect(
+         storedTablesReached(pinned, new Set([sourceID]), {
+            leftOut: new Map(),
+            notFound: new Set(),
+         }),
+      ).toMatchObject([
+         { sourceName: "orders", state: "absent", ownRefusal: null },
+      ]);
+      expect(pinned.store.refused).toMatchObject([{ over: sourceEntityId }]);
+   });
+
+   it("counts that table as built, bound or withdrawn", () => {
+      const planned = makeBuildPlan();
+      const [{ sourceID }] = Object.values(planned.sources!);
+      const { snapshot } = boundOverPlan(
+         makePlanOutcome({
+            plan: planned,
+            unplanned: {
+               files: ["m.malloy"],
+               refusing: [{ sourceID, name: "orders", heldFor: ["v"] }],
+            },
+         }),
+         { tables: { [ADDRESS]: { tableName: "orders_t" } } },
+      );
+      const handle = snapshot.handles.get(
+         storedHandle(unaddressedHandle(sourceID)),
+      );
+      // Named by the manifest, and not read here, so the bind left it out.
+      expect(handle).toMatchObject({
+         refusing: {
+            over: ADDRESS,
+            built: true,
+            withdrawn: true,
+            heldFor: ["v"],
+         },
+      });
+      expect(pin(snapshot, new Date()).store.refused).toMatchObject([
+         { code: "load-table-withdrawn", heldFor: ["v"] },
+      ]);
+   });
+
+   it("holds a stored source that refuses itself once, as that", async () => {
+      const planned = makeBuildPlan();
+      const [orders] = Object.values(planned.sources!);
+      orders.freshness = { fallback: "refuse" } as never;
+      const { source } = recordingSource(() => READ);
+      const b = await lifecycle(source, planned, {
+         unplanned: {
+            files: ["m.malloy"],
+            refusing: [
+               { sourceID: orders.sourceID, name: "orders", heldFor: ["v"] },
+            ],
+         },
+      });
+      const { refused } = pin(b.snapshot(), new Date()).store;
+      expect(refused.map(({ address }) => address)).toEqual([ADDRESS]);
+      expect(refused[0]).not.toHaveProperty("heldFor");
+   });
+
+   it("keeps the reason of one that is refused itself", async () => {
+      const { source } = recordingSource(() => READ);
+      const b = await lifecycle(
+         source,
+         makeBuildPlan({
+            refusedSources: {
+               "gated@m.malloy": {
+                  name: "gated",
+                  sourceID: "gated@m.malloy",
+                  tier: "database",
+                  reason: "access_filter",
+                  message: "a row filter stands on it",
+                  freshness: { fallback: "refuse" },
+               },
+            } as never,
+         }),
+         {
+            unplanned: {
+               files: ["m.malloy"],
+               refusing: [{ sourceID: "gated@m.malloy", name: "gated" }],
+            },
+         },
+      );
+      expect(pin(b.snapshot(), new Date()).store.refused).toMatchObject([
+         { sourceName: "gated", unplanned: "access_filter" },
+      ]);
+   });
+});
+
 describe("a refused source declared refuse, with no address", () => {
    const refused = (fallback: "refuse" | "live", tier = "database") => ({
       name: "unkeyed",
@@ -167,7 +302,7 @@ describe("a refused source declared refuse, with no address", () => {
       });
    });
 
-   it("is left live when its fallback is live, when its refusal is terminal, and to the extract binder when it is an extract", () => {
+   it("is held when its refusal is terminal too, and is left live when its fallback is live, and to the extract binder when it is an extract", () => {
       const { snapshot } = boundOverPlan(
          makePlanOutcome({
             plan: makeBuildPlan({
@@ -187,6 +322,14 @@ describe("a refused source declared refuse, with no address", () => {
          }),
          {},
       );
-      expect(pin(snapshot, new Date()).store.refused).toEqual([]);
+      expect(pin(snapshot, new Date()).store.refused).toMatchObject([
+         {
+            address: unaddressedHandle("gated@m.malloy"),
+            sourceIDs: ["gated@m.malloy"],
+            built: false,
+            code: "load-table-unbuilt",
+            unplanned: "access_filter",
+         },
+      ]);
    });
 });

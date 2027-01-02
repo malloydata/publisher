@@ -18,6 +18,7 @@ import {
 import { mkSourceID, parseSourceID } from "../../core/source_identity";
 import { storesOwnOutput } from "../domain/identity_build";
 import { errorCodeOf } from "../../../error_code";
+import { redactSecrets } from "../../../redaction";
 import type { RefusedReason } from "../domain/types";
 import {
    hiddenAccess,
@@ -107,7 +108,7 @@ import {
 } from "../text/persist_blanking";
 import { stepsOutside } from "../../../path_safety";
 import { SourceMap, reachableSourceIDs } from "../text/source_map";
-import { overlayKey } from "../../core/overlay_key";
+import { fileKey, overlayKey } from "../../core/overlay_key";
 import { leftOutWindowTerms } from "./rolling_window";
 import { storedColumnsOfOutput } from "../stored_column_types";
 import {
@@ -1810,13 +1811,14 @@ function problemsOf(
       []) as CompileProblem[];
 }
 
-/** The problems Malloy names a file for, in order. */
+/** The problems Malloy names a file for, in order, each with its URL as `fileKey` has it. */
 function locatedProblems(
    problems: CompileProblem[],
 ): (CompileProblem & { at: { url: string } })[] {
-   return problems.filter(
-      (p): p is CompileProblem & { at: { url: string } } =>
-         typeof p?.at?.url === "string",
+   return problems.flatMap((p) =>
+      typeof p?.at?.url === "string"
+         ? [{ ...p, at: { ...p.at, url: fileKey(p.at.url) } }]
+         : [],
    );
 }
 
@@ -1881,13 +1883,13 @@ function copyOmissions(
       ([, id]) => id === plan.sourceID,
    )?.[0];
    if (url === undefined) return [];
-   const problems = problemsOf(failure);
+   const problems = locatedProblems(problemsOf(failure));
    const key = (d: TermUse) =>
       `${d.url}:${d.range.start.line}:${d.range.start.character}`;
    const seen = new Set((plan.buildsOver?.omit ?? []).map(key));
    const out: { sourceID: string; declaration: TermUse }[] = [];
    for (const problem of problems) {
-      if (problem?.at?.url !== url) continue;
+      if (problem.at.url !== url) continue;
       const start = problem.at.range?.start as
          | { line?: unknown; character?: unknown }
          | undefined;
@@ -1922,9 +1924,12 @@ export function compileProblemOf(
 } {
    const problems = problemsOf(failure);
    const problem = locatedProblems(problems)[0] ?? problems[0];
-   const message = (
-      typeof problem?.message === "string" ? problem.message : failure.message
-   ).split("\n")[0];
+   const message = redactSecrets(
+      (typeof problem?.message === "string"
+         ? problem.message
+         : failure.message
+      ).split("\n")[0],
+   );
    const url = problem?.at?.url;
    const line = problem?.at?.range?.start?.line;
    return {
@@ -3174,7 +3179,7 @@ function joinClosureCopies(
    const importOf = (fromFile: string) => (written: string) => {
       let href: string;
       try {
-         href = new URL(written, pathToFileURL(fromFile)).href;
+         href = overlayKey(new URL(written, pathToFileURL(fromFile)));
       } catch {
          return undefined;
       }
@@ -3293,7 +3298,7 @@ function crossFileCopy(
    const importOf = (fromFile: string) => (written: string) => {
       let href: string;
       try {
-         href = new URL(written, pathToFileURL(fromFile)).href;
+         href = overlayKey(new URL(written, pathToFileURL(fromFile)));
       } catch {
          return undefined;
       }

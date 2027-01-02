@@ -30,6 +30,7 @@ import {
    setSystemTime,
    spyOn,
 } from "bun:test";
+import * as extractName from "../address/extract_name";
 import { savedTargetPath } from "../core/saved_target";
 import { authorSqlRefusals } from "../duckdb/duckdb_lockdown";
 import { withPinnedExtracts } from "./extract_pin";
@@ -223,6 +224,18 @@ function binderFor(name: string, dir: string): ExtractBinder {
       },
    );
 }
+
+/** `origin` with every table away, as Postgres words it, and no address asked; restore it. */
+const originWithoutTables = () =>
+   spyOn(origin, "fetchSchemaForTables").mockImplementation(async (tables) => ({
+      schemas: {},
+      errors: Object.fromEntries(
+         Object.entries(tables).map(([key, path]) => [
+            key,
+            `Error fetching schema for ${path}: it is not there`,
+         ]),
+      ),
+   }));
 
 /** A binder whose predictor maps every column (a nested one as JSON): the addresses its package's extracts have. */
 function mappingBinderFor(name: string, dir: string): ExtractBinder {
@@ -3313,17 +3326,24 @@ query: q_extract is pg.table('${url}') -> { select: * }
                .addresses,
          ][0];
       };
-      const bare = await addressFor("bare", "https://h.test/o.parquet");
-      expect(bare).toMatch(/^q__x[0-9a-f]{16}$/);
-      expect(await addressFor("one", "https://u:one@h.test/o.parquet")).toBe(
-         bare,
-      );
-      expect(await addressFor("two", "https://u:two@H.TEST/o.parquet")).toBe(
-         bare,
-      );
-      expect(await addressFor("other", "https://h.test/p.parquet")).not.toBe(
-         bare,
-      );
+      // DuckDB would look up h.test on the network.
+      const away = originWithoutTables();
+      try {
+         const bare = await addressFor("bare", "https://h.test/o.parquet");
+         expect(bare).toMatch(/^q__x[0-9a-f]{16}$/);
+         expect(await addressFor("one", "https://u:one@h.test/o.parquet")).toBe(
+            bare,
+         );
+         expect(await addressFor("two", "https://u:two@H.TEST/o.parquet")).toBe(
+            bare,
+         );
+         expect(await addressFor("other", "https://h.test/p.parquet")).not.toBe(
+            bare,
+         );
+         expect(away).toHaveBeenCalled();
+      } finally {
+         away.mockRestore();
+      }
    });
 
    it("refuses a package path that matches no file as an origin that cannot describe it", async () => {
@@ -5262,18 +5282,7 @@ describe("what an extract keeps when compared with its live query", () => {
    });
 
    it("names the table that could not be read, but no storage address", async () => {
-      // As Postgres words it.
-      const away = spyOn(origin, "fetchSchemaForTables").mockImplementation(
-         async (tables) => ({
-            schemas: {},
-            errors: Object.fromEntries(
-               Object.entries(tables).map(([key, path]) => [
-                  key,
-                  `Error fetching schema for ${path}: it is not there`,
-               ]),
-            ),
-         }),
-      );
+      const away = originWithoutTables();
       try {
          const detailOf = async (table: string) => {
             const { refusals } = await loadOf({
@@ -5297,25 +5306,64 @@ describe("what an extract keeps when compared with its live query", () => {
       let waited = 0;
       let declared = 0;
       let timers: { mockRestore(): void };
+      const TICK_MS = 10;
+      /** The statements and schema reads in flight that end: a stuck one reaches no database. */
+      let answering = 0;
+      let counted: { mockRestore(): void }[] = [];
       beforeEach(() => {
          // Each limit passes twenty times as fast, and counts in full: to the
-         // second, since a limit is the time left at a clock that runs. A
-         // timer of more than a minute is another's in this process, such as
-         // the idle close of a package that an earlier spec left open.
+         // second, since a limit is the time left at a clock that runs. The
+         // clock stands still while a connection that answers does so, however
+         // long a busy machine takes: only a read that never ends runs into a
+         // limit. A timer of more than a minute is another's in this process,
+         // such as the idle close of a package that an earlier spec left open.
+         counted = [origin, second, managed].flatMap((connection) =>
+            (
+               [
+                  "fetchSchemaForTables",
+                  "fetchSchemaForSQLStruct",
+                  "runSQL",
+               ] as const
+            ).map((call) => {
+               const real = connection[call].bind(connection) as (
+                  ...args: unknown[]
+               ) => Promise<unknown>;
+               return spyOn(connection, call).mockImplementation((async (
+                  ...args: unknown[]
+               ) => {
+                  answering++;
+                  try {
+                     return await real(...args);
+                  } finally {
+                     answering--;
+                  }
+               }) as never);
+            }),
+         );
          const setReal = globalThis.setTimeout;
          waited = 0;
+         const setLimit = (fn: () => void, ms: number) => {
+            let left = ms;
+            const timer = setInterval(() => {
+               if (answering > 0) return;
+               left -= TICK_MS * 20;
+               if (left > 0) return;
+               clearInterval(timer);
+               waited += Math.round(ms / 1_000) * 1_000;
+               fn();
+            }, TICK_MS);
+            return timer;
+         };
          timers = spyOn(globalThis, "setTimeout").mockImplementation(((
             fn: () => void,
             ms = 0,
          ) =>
             ms < 1_000 || ms > 60_000
                ? setReal(fn, ms)
-               : setReal(() => {
-                    waited += Math.round(ms / 1_000) * 1_000;
-                    fn();
-                 }, ms / 20)) as never);
+               : setLimit(fn, ms)) as never);
       });
       afterEach(() => {
+         for (const one of counted) one.mockRestore();
          timers.mockRestore();
       });
 
@@ -5728,7 +5776,9 @@ query: x is copy -> { extend: { join_one: far on id = far.id } group_by: id, k i
          const manifest = manifestOf(binder);
          let planned: ReturnType<typeof withStoredUpstreams> = [];
          // As the package tells its binder.
-         binder.setUpstreamRefusals((target) => withheldFrom(planned, target));
+         binder.setUpstreamRefusals(
+            () => (target) => withheldFrom(planned, target),
+         );
          const bound = (await binder.lookup(
             "credible",
          )) as ExtractBoundConnection;
@@ -6007,8 +6057,8 @@ describe("an extract compared with its live query", () => {
                ...(undecided ? { undecided } : {}),
             },
          };
-         binder.setUpstreamRefusals((target) =>
-            withheldFrom([refused], target),
+         binder.setUpstreamRefusals(
+            () => (target) => withheldFrom([refused], target),
          );
          const failure = await failureOf(read());
          expect((failure as Error).message).toContain("the reason");
@@ -6788,7 +6838,9 @@ ${Object.entries(OWN)
             },
          },
       });
-      binder.setUpstreamRefusals((target) => withheldFrom(planned, target));
+      binder.setUpstreamRefusals(
+         () => (target) => withheldFrom(planned, target),
+      );
       return { binder, manifest, planned };
    }
    const extracts = (compile: boolean) =>
@@ -6893,7 +6945,7 @@ ${Object.entries(OWN)
          detail: "for the author",
          fixedBy: "author" as const,
       };
-      binder.setUpstreamRefusals(() => refusal);
+      binder.setUpstreamRefusals(() => () => refusal);
       expect(await findingOf()).toMatchObject({
          code: EXTRACT_UPSTREAM_REFUSED,
          fixedBy: "author",
@@ -6933,5 +6985,253 @@ source: over(who::string is 'Other') is s extend {}
          expect(planned.refusal).toBeUndefined();
          expect(planned.sql).toContain(value);
       }
+   });
+});
+
+describe("the address of an extract that reads another extract", () => {
+   const postgres = (name: string, databaseName?: string) => ({
+      name,
+      type: "postgres",
+      postgresConnection: {
+         host: "origin.test",
+         port: 5432,
+         ...(databaseName !== undefined && { databaseName }),
+         userName: "a",
+         password: "p",
+      },
+   });
+   const INTO = (target: string, body: string) =>
+      `#(extract) into="credible.${target}"\nquery: ${target} is ${body}\n`;
+   const UP = (select = "id, name") =>
+      INTO("up", `pg.table('main.src_orders') -> { select: ${select} }`);
+   const MID = INTO("mid", "up -> { select: id, name }");
+   const LAST = INTO("last", "credible.table('mid') -> { select: id }");
+   /** Each extract's address, its refusal and the plan's upstreams, by target. */
+   let loads = 0;
+   /** One package name throughout: an address hashes it. */
+   const planOf = async (
+      text: string,
+      database = "one",
+      /** `pg2`'s database once the package is scanned; "none": it names none then. */
+      later = "one",
+   ) => {
+      let other: string | undefined = "one";
+      const binder = new ExtractBinder(
+         {
+            packageName: "chained",
+            packagePath: writePackage(`chained_${++loads}`, {
+               "m.malloy": text,
+            }),
+         },
+         {
+            ...env,
+            connections: () =>
+               [postgres("pg", database), postgres("pg2", other)] as never,
+         },
+         async (n) => {
+            if (n === "credible") return managed;
+            if (n === "pg" || n === "pg2") return origin;
+            throw new UnconfiguredConnectionError(n ?? "");
+         },
+      );
+      const scan = await binder.scan();
+      other = later === "none" ? undefined : later;
+      // Another object: what the scan's own check bound is not read again.
+      binder.adopt({ ...scan });
+      const planned = await binder.planExtracts();
+      return {
+         scan,
+         planned,
+         address: Object.fromEntries(planned.map((p) => [p.table, p.address])),
+      };
+   };
+   const moved = (
+      before: Record<string, string>,
+      after: Record<string, string>,
+   ) =>
+      Object.keys(before)
+         .filter((table) => before[table] !== after[table])
+         .sort();
+
+   it("is the same for the same texts and connections", async () => {
+      const text = UP() + MID + LAST;
+      const { address } = await planOf(text);
+      expect((await planOf(text)).address).toEqual(address);
+      expect(address).toEqual({
+         up: expect.stringMatching(/^up__x[0-9a-f]{16}$/),
+         mid: expect.stringMatching(/^mid__x[0-9a-f]{16}$/),
+         last: expect.stringMatching(/^last__x[0-9a-f]{16}$/),
+      });
+   });
+
+   it("moves with a connection under it that leads to another database, at any depth", async () => {
+      const text = UP() + MID + LAST;
+      const one = await planOf(text, "one");
+      const two = await planOf(text, "two");
+      expect(moved(one.address, two.address)).toEqual(["last", "mid", "up"]);
+   });
+
+   it("moves with the query of an extract under it, at any depth", async () => {
+      const before = await planOf(UP() + MID + LAST);
+      const after = await planOf(UP("id, name, note is 'x'") + MID + LAST);
+      expect(moved(before.address, after.address)).toEqual([
+         "last",
+         "mid",
+         "up",
+      ]);
+   });
+
+   it("moves with either of two extracts it reads, and leaves the other of them", async () => {
+      const text = (second: string) =>
+         UP() +
+         INTO(
+            "other",
+            `pg.table('main.src_orders') -> { select: id, ${second} }`,
+         ) +
+         INTO(
+            "both",
+            "credible.table('up') extend { join_one: o is credible.table('other') on id = o.id } -> { select: id, o.name }",
+         );
+      const before = await planOf(text("name"));
+      const after = await planOf(text("name is upper(name)"));
+      expect(before.planned.map((p) => p.refusal)).toEqual([
+         undefined,
+         undefined,
+         undefined,
+      ]);
+      expect(moved(before.address, after.address)).toEqual(["both", "other"]);
+   });
+
+   it("moves with a stored source under the extract it reads", async () => {
+      const text = (where: string) =>
+         `#(materialize)\nsource: kept is pg.table('main.src_orders') -> { select: id, name; where: ${where} }\n` +
+         INTO("over", "kept -> { select: id, name }") +
+         INTO("above", "over -> { select: id }");
+      const before = await planOf(text("id > 0"));
+      const after = await planOf(text("id > 1"));
+      expect(moved(before.address, after.address)).toEqual(["above", "over"]);
+   });
+
+   it("leaves an extract that reads no other extract where it was", async () => {
+      const alone = await planOf(UP());
+      const chained = await planOf(UP() + MID + LAST);
+      expect(chained.address.up).toBe(alone.address.up);
+   });
+
+   it("is made for a cycle of copies, which stays refused", async () => {
+      const text =
+         INTO("a", "credible.table('b') -> { select: id }") +
+         INTO("b", "credible.table('a') -> { select: id }");
+      const first = await planOf(text);
+      expect(first.planned.every((p) => p.refusal !== undefined)).toBe(true);
+      expect((await planOf(text)).address).toEqual(first.address);
+   });
+
+   it("moves once an extract under it that was refused has an address", async () => {
+      const text =
+         INTO("up", "pg2.table('main.src_orders') -> { select: id, name }") +
+         LAST.replace("'mid'", "'up'");
+      // Its connection no longer says which database it reaches.
+      const refused = await planOf(text, "one", "none");
+      expect(refused.address.up).toBe("up__xrefused");
+      const sound = await planOf(text);
+      expect(sound.address.up).not.toBe("up__xrefused");
+      expect(sound.address.last).not.toBe(refused.address.last);
+   });
+
+   it("is made once for each extract, however long the chain and however often one is read", async () => {
+      const LINKS = 60;
+      const chain = (read: (below: string) => string) =>
+         UP() +
+         Array.from({ length: LINKS }, (_, i) =>
+            INTO(`e${i + 1}`, read(i === 0 ? "up" : `e${i}`)),
+         ).join("");
+      const made = spyOn(extractName, "extractPhysicalName");
+      try {
+         for (const text of [
+            // By name: the scan lists every extract under one.
+            chain((below) => `${below} -> { select: id, name }`),
+            chain(
+               (below) =>
+                  `credible.table('${below}') extend { join_one: again is credible.table('${below}') on id = again.id } -> { select: id, name }`,
+            ),
+         ]) {
+            const { binder, scan } = await loadOf({ "m.malloy": text });
+            made.mockClear();
+            // Another object: what the scan's own check bound is not read again.
+            await binder.lookup("credible", { ...scan });
+            expect(made).toHaveBeenCalledTimes(LINKS + 1);
+         }
+      } finally {
+         made.mockRestore();
+      }
+   }, 180_000);
+
+   it("takes in only the extracts directly under it, also where the scan lists every one under a read by name", async () => {
+      const text =
+         UP() +
+         MID +
+         INTO("last", "mid -> { select: id }") +
+         // It reads both: the lower one's address is in the upper one's.
+         INTO(
+            "both",
+            "credible.table('up') extend { join_one: m is credible.table('mid') on id = m.id } -> { select: id, m.name }",
+         );
+      const made = spyOn(extractName, "extractPhysicalName");
+      try {
+         const { binder, scan } = await loadOf({ "m.malloy": text });
+         expect(
+            scan.declarations.find((d) => d.target === "last")?.copies,
+         ).toHaveLength(2);
+         made.mockClear();
+         const bound = (await binder.lookup("credible", {
+            ...scan,
+         })) as ExtractBoundConnection;
+         const taken = Object.fromEntries(
+            made.mock.calls.map(([input]) => [
+               input.declaration.target,
+               (input.upstreams ?? []).map((u) => u.target),
+            ]),
+         );
+         expect(taken).toEqual({
+            up: [],
+            mid: ["credible.up"],
+            last: ["credible.mid"],
+            both: ["credible.mid"],
+         });
+         expect([...bound.addresses].sort()).toEqual(
+            made.mock.results.map((r) => r.value as string).sort(),
+         );
+      } finally {
+         made.mockRestore();
+      }
+   });
+
+   it("takes in the extracts that the scan found it to copy, which are the plan's upstreams, where it reads each by its table and none over another", async () => {
+      const { scan, planned } = await planOf(
+         UP() +
+            MID +
+            LAST +
+            INTO("other", "pg.table('main.src_orders') -> { select: id }") +
+            INTO(
+               "both",
+               "credible.table('up') extend { join_one: o is credible.table('other') on id = o.id } -> { select: id, o.id }",
+            ),
+      );
+      const copied = Object.fromEntries(
+         scan.declarations.map((d) => [d.target, [...(d.copies ?? [])].sort()]),
+      );
+      expect(copied).toEqual({
+         up: [],
+         mid: ["credible.up"],
+         last: ["credible.mid"],
+         other: [],
+         both: ["credible.other", "credible.up"],
+      });
+      expect(
+         Object.fromEntries(
+            planned.map((p) => [p.table, [...p.upstreams].sort()]),
+         ),
+      ).toEqual(copied);
    });
 });

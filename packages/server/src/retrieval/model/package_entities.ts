@@ -3,6 +3,13 @@
 
 import { parseSourceID } from "../../service/core/source_identity";
 import { isUnconditionalDenyAuthorize } from "../../service/governance/access_gates";
+import {
+   copiedFromHidden,
+   hiddenJoinOn,
+   joinsReach,
+   joinTreesOf,
+   type JoinTree,
+} from "../../service/model/hidden_joins";
 import { isGeneratedExtractName } from "../../service/extracts/extract_scan";
 import {
    isOnRoute,
@@ -34,11 +41,17 @@ import {
 import { logger } from "../../logger";
 import { entityRowKey, KEY_SEPARATOR } from "../index/embedding_index";
 import { compareText } from "../../compare_text";
+import {
+   joinTargetsOf,
+   type JoinTarget,
+   type ListedSource,
+} from "./join_targets";
 import type {
    Entity,
    JoinReach,
    JoinTopology,
    PackageIndex,
+   ResultEntity,
    SourceContextAuthorize,
    SourceContextEntry,
    SourceContextFilter,
@@ -643,6 +656,30 @@ function joinTargetSource(
    return parseSourceID(join.sourceID ?? join.referenceID);
 }
 
+/** What {@link joinTargetsOf} reads of one listed source. */
+function listedSourceOf(
+   modelDef: ModelDef,
+   key: string,
+   name: string,
+   modelPath: string,
+): ListedSource {
+   const compiled = findSourceDef(modelDef, name) as CompiledJoin | undefined;
+   const joins = new Map<string, string>();
+   for (const field of (compiled?.fields ?? []) as CompiledJoin[]) {
+      const id = field.join === undefined ? undefined : field.sourceID;
+      const alias = activeName(field as { name?: string; as?: string });
+      if (id && alias) joins.set(alias, id);
+   }
+   return {
+      key,
+      name,
+      modelPath,
+      modelUrl: modelDef.modelID,
+      id: compiled?.sourceID,
+      joins,
+   };
+}
+
 /**
  * The package-relative path of the model file a URL names: the longest model
  * path the URL ends with, at a directory boundary. Undefined when the URL is
@@ -862,16 +899,124 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
    // decides the order of equally-ranked cards and which within-file
    // duplicate wins.
    const modelPaths = paths.sort(compareText);
-   return withModelsAlone(pkg, modelPaths, (models) =>
-      collectFrom(
-         modelPaths.flatMap((modelPath, i) => {
-            const model = models[i];
-            return model ? [{ modelPath, model }] : [];
-         }),
+   return withModelsAlone(pkg, modelPaths, async (read) => {
+      const models = modelPaths.flatMap((modelPath, i) => {
+         const model = read[i];
+         return model ? [{ modelPath, model }] : [];
+      });
+      const compiled = compiledSourcesOf(models);
+      return collectFrom(
+         models,
          modelPaths,
          makeSourceTextReader(pkg),
-      ),
-   );
+         compiled,
+         await deniedSources(pkg, models, compiled),
+      );
+   });
+}
+
+/**
+ * What a join or field may be described by, when what it says now is a hidden
+ * source's. Undefined when none of it is.
+ */
+export function docsLeft(
+   entity: Pick<
+      ResultEntity,
+      "kind" | "name" | "joinPath" | "doc" | "docInheritedFrom"
+   >,
+   joins: JoinTree | undefined,
+   hidden: (id: string) => boolean,
+): Pick<Entity, "doc" | "embedDoc" | "docInheritedFrom"> | undefined {
+   const { kind, name, joinPath, docInheritedFrom } = entity;
+   if (kind === "source" || kind === "query") return undefined;
+   const at =
+      kind === "join"
+         ? hiddenJoinOn(joins, name, hidden)
+         : joinPath && hiddenJoinOn(joins, joinPath, hidden);
+   const docsOf = (lines: readonly string[]) => {
+      const { doc, embedDoc } = entityDocs([...lines]);
+      return { doc, embedDoc };
+   };
+   if (at) return docsOf(kind === "join" && at.last ? at.join.notes : []);
+   const cut = copiedFromHidden(joins, name, hidden);
+   if (!cut) return undefined;
+   const own = docsOf(cut.lines);
+   // One it took from the field it is defined as; a cut adds none.
+   return own.doc || !entity.doc
+      ? own
+      : { ...docsOf(cut.lent), ...(docInheritedFrom && { docInheritedFrom }) };
+}
+
+/** What the compiler says of one listed source, as plain strings. */
+interface CompiledSource {
+   id: string | undefined;
+   joins: JoinTree;
+}
+
+/** Every listed source that has a compiled model, by its sourceContextKey. */
+function compiledSourcesOf(
+   models: readonly { modelPath: string; model: Model }[],
+): Map<string, CompiledSource> {
+   const compiled = new Map<string, CompiledSource>();
+   for (const { modelPath, model } of models) {
+      const modelDef = model.getModelDef?.();
+      const joinsOf = joinTreesOf(modelDef?.contents);
+      for (const { name } of model.getSourceInfos() ?? []) {
+         const def = findSourceDef(modelDef, name);
+         if (!def) continue;
+         compiled.set(sourceContextKey(modelPath, name), {
+            id: (def as CompiledJoin).sourceID,
+            joins: joinsOf(def),
+         });
+      }
+   }
+   return compiled;
+}
+
+/**
+ * The deny-all sources of the package that a listed one joins or is, by
+ * compiled identity. A source is judged in the file that declares it, which
+ * the package may not list.
+ */
+async function deniedSources(
+   pkg: Package,
+   models: readonly { modelPath: string; model: Model }[],
+   compiled: ReadonlyMap<string, CompiledSource>,
+): Promise<Set<string>> {
+   const joined = new Set<string>();
+   for (const { joins } of compiled.values()) {
+      joinsReach(joins, (id) => {
+         joined.add(id);
+         return false;
+      });
+   }
+   if (joined.size === 0) return joined;
+   const everyPath = (
+      await pkg.listModels({ includeHiddenFilesAndSources: true })
+   ).flatMap(({ path }) => (path ? [path] : []));
+   const declaredIn = Map.groupBy(joined, (id) => {
+      const url = parseSourceID(id)?.url;
+      return url === undefined ? undefined : modelPathOfUrl(url, everyPath);
+   });
+   const denied = new Set<string>();
+   const judge = (ids: readonly string[], model: Model | undefined) => {
+      const denies = new Set(
+         (model?.getSources?.(true) ?? [])
+            .filter(isUnconditionalDenyAuthorize)
+            .map(({ name }) => name),
+      );
+      for (const id of ids) {
+         if (denies.has(parseSourceID(id)?.name)) denied.add(id);
+      }
+   };
+   const listed = new Map(models.map((m) => [m.modelPath, m.model]));
+   for (const [path, ids] of declaredIn) {
+      if (path === undefined) continue;
+      const model = listed.get(path);
+      if (model) judge(ids, model);
+      else await withModelsAlone(pkg, [path], ([m]) => judge(ids, m));
+   }
+   return denied;
 }
 
 /** The walk of {@link collectEntities}, over the models it read, in its order. */
@@ -880,6 +1025,9 @@ function collectFrom(
    modelPaths: readonly string[],
    // One reader for the whole walk: several sources share a model file.
    sourceTextFor: ReturnType<typeof makeSourceTextReader>,
+   compiled: Map<string, CompiledSource>,
+   /** The deny-all sources among those joined, by compiled identity. */
+   denied: ReadonlySet<string>,
 ): CollectedModel {
    const entities: Entity[] = [];
    const governance = new Map<string, SourceGovernance>();
@@ -890,8 +1038,7 @@ function collectFrom(
    // Which sources each source reaches by joins; see buildJoinReaches.
    const topology = new Map<string, JoinReach[]>();
    let givensUnknown = false;
-   const sourceLines = new Map<string, string[]>();
-   const joinLines = new Map<Entity, string[]>();
+   const listedSources: ListedSource[] = [];
    let n = 0;
    // Each listed source's top-level field names, package-wide, and every
    // deny-all source, both before the walk: a join can name a source from a
@@ -934,9 +1081,13 @@ function collectFrom(
          // untrusted here and evaluating a real rule would be forgeable (see
          // execute_query_tool.ts).
          const governanceKey = sourceContextKey(modelPath, sourceName);
-         sourceLines.set(governanceKey, linesOf(sourceInfo.annotations));
          if (droppedSources.has(governanceKey)) {
             continue;
+         }
+         if (modelDef) {
+            listedSources.push(
+               listedSourceOf(modelDef, governanceKey, sourceName, modelPath),
+            );
          }
          const declared = declaredTexts.get(sourceName)?.[0];
          const provenance = readFieldProvenance(modelDef, sourceName, declared);
@@ -1059,7 +1210,6 @@ function collectFrom(
                   ...joinTargetOf(topology.get(governanceKey), field.name),
                };
                entities.push(join);
-               joinLines.set(join, linesOf(field.annotations));
                // The join entity says a relationship exists; the fields below
                // say what it reaches and under what path.
                collectJoinedFields({
@@ -1191,31 +1341,17 @@ function collectFrom(
       return true;
    });
    // Nothing a deny-all source documents reaches a prompt through a join to
-   // it. A join that documents nothing carries its target's notes, so the join
-   // keeps only lines its target does not have (none, when the target's are
-   // unknown), and every field reached through it loses its doc. After the
-   // full walk, since a join can name a source from a later file.
+   // it: the join keeps the lines written on it, and a field reached through
+   // it, or one that returns or is such a field, loses its doc.
    for (const e of deduped) {
-      const path =
-         e.kind === "join" ? [e.name] : (e.joinPath?.split(".") ?? []);
-      if (path.length === 0) continue;
-      const locked = lockedReach(
-         topology.get(sourceContextKey(e.modelPath, e.source ?? "")),
-         path,
-         droppedSources,
+      const key = sourceContextKey(e.modelPath, e.source ?? "");
+      const docs = docsLeft(e, compiled.get(key)?.joins, (id) =>
+         denied.has(id),
       );
-      if (!locked) continue;
-      const targetLines = sourceLines.get(
-         sourceContextKey(locked.targetModelPath, locked.targetSource),
-      );
-      const ownLines =
-         e.kind === "join" && locked.path.length === path.length && targetLines
-            ? (joinLines.get(e) ?? []).filter(
-                 (line) => !targetLines.includes(line),
-              )
-            : [];
+      if (!docs) continue;
       delete e.docSource;
-      Object.assign(e, entityDocs(ownLines, []));
+      delete e.docInheritedFrom;
+      Object.assign(e, docs);
    }
    // A join whose target is not indexed (deny-all, or not exported) keeps
    // its alias but drops the target's real name, which would otherwise reach
@@ -1259,6 +1395,8 @@ function collectFrom(
       droppedSources,
       givensUnknown,
       topology,
+      compiled,
+      joinTargets: joinTargetsOf(listedSources),
       aliasedAway: new Set(
          deduped
             .filter((e) => !kept.has(e))
@@ -1269,24 +1407,6 @@ function collectFrom(
             ),
       ),
    };
-}
-
-/** The first deny-all source on a join path, as the reach that leads to it. */
-function lockedReach(
-   reaches: readonly JoinReach[] | undefined,
-   path: readonly string[],
-   droppedSources: ReadonlySet<string>,
-): JoinReach | undefined {
-   return reaches
-      ?.filter(
-         (reach) =>
-            reach.path.length <= path.length &&
-            reach.path.every((alias, i) => path[i] === alias) &&
-            droppedSources.has(
-               sourceContextKey(reach.targetModelPath, reach.targetSource),
-            ),
-      )
-      .sort((a, b) => a.path.length - b.path.length)[0];
 }
 
 /** `{ joinTarget }` for the join `alias` declared by a source, or nothing when its target is unknown. */
@@ -1321,6 +1441,13 @@ interface CollectedModel {
    droppedSources: Set<string>;
    /** Joins each source reaches, keyed by sourceContextKey. */
    topology: Map<string, JoinReach[]>;
+   /** What the compiler says of each listed source, keyed by sourceContextKey. */
+   compiled: Map<string, CompiledSource>;
+   /**
+    * The listed source each join points at (join_targets.ts). For the response
+    * only: an entity's `joinTarget` is what the stored index is made from.
+    */
+   joinTargets: Map<string, Map<string, JoinTarget>>;
    /**
     * Fields folded into another spelling of the same column (see
     * collapseAliases), as modelPath, source, kind and name joined on
@@ -1557,6 +1684,11 @@ export function oneLineSummary(doc: string): string | undefined {
       : summary;
 }
 
+/** A join's doc as a card shows it. */
+export function joinDoc(doc: string): string {
+   return truncateDoc(doc, JOIN_DOC_MAX_CHARS);
+}
+
 /**
  * Per-source context: the source's own doc, every join declared on it, and
  * the givens and gates that govern querying it. Built once per package, so a
@@ -1565,13 +1697,16 @@ export function oneLineSummary(doc: string): string | undefined {
 function buildSourceContext(
    collected: CollectedModel,
 ): Map<string, SourceContextEntry> {
-   const { entities, governance } = collected;
+   const { entities, governance, joinTargets, compiled } = collected;
    const context = new Map<string, SourceContextEntry>();
    for (const e of entities) {
       if (e.kind !== "source") continue;
       const gates = governance.get(sourceContextKey(e.modelPath, e.name));
       const summary = oneLineSummary(e.doc);
+      const read = compiled.get(sourceContextKey(e.modelPath, e.name));
       context.set(sourceContextKey(e.modelPath, e.name), {
+         ...(read?.id ? { id: read.id } : {}),
+         ...(read ? { joinTree: read.joins } : {}),
          name: e.name,
          modelPath: e.modelPath,
          doc: truncateDoc(e.doc, SOURCE_DOC_MAX_CHARS),
@@ -1589,14 +1724,20 @@ function buildSourceContext(
    for (const e of entities) {
       if (e.kind !== "join" || !e.relationship) continue;
       // Defensive: every join reaches us through its source.
-      const parent = e.source
-         ? context.get(sourceContextKey(e.modelPath, e.source))
-         : undefined;
+      const key = sourceContextKey(e.modelPath, e.source ?? "");
+      const parent = e.source ? context.get(key) : undefined;
       if (!parent) continue;
+      const target = joinTargets.get(key)?.get(e.name);
       parent.joins.push({
          name: e.name,
          relationship: e.relationship,
-         ...(e.doc ? { doc: truncateDoc(e.doc, JOIN_DOC_MAX_CHARS) } : {}),
+         ...(target
+            ? {
+                 target_source: target.source,
+                 target_model_path: target.modelPath,
+              }
+            : {}),
+         ...(e.doc ? { doc: joinDoc(e.doc) } : {}),
       });
    }
    return context;

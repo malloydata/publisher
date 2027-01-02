@@ -69,6 +69,7 @@
   },
   "packageLoad": {
     "workers": 1,
+    "jobsAfterReady": 2,
     "jobTimeoutMs": null,
     "timeoutMs": null,
     "rebuildCompiledModels": false,
@@ -111,6 +112,7 @@
   },
   "store": {
     "onUnusable": "refuse",
+    "directory": null,
     "backend": "duckdb",
     "secretsKey": null,
     "secretsKeyPrevious": null,

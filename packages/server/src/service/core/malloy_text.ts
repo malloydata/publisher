@@ -345,3 +345,22 @@ export function functionName(name: string): string {
    }
    return name;
 }
+
+/**
+ * The native read of a Postgres `numeric` column, which is not a type: the
+ * column plus a `bigint` zero ({@link bigIntegerReadText}). Malloy types that
+ * as a `bigint` number, and in SQL it stays `numeric`, live's own type for a
+ * sum of BIGINTs, so a value past 2^63 is read and no digit is lost.
+ */
+export const NUMERIC_AS_BIGINT = "numeric + 0::bigint";
+
+/**
+ * A stored big-integer column read as live types it: through a cast to the
+ * native type `castTo`, or as {@link NUMERIC_AS_BIGINT} says. `stored` is the
+ * column as Malloy text, already quoted ({@link identifier}).
+ */
+export function bigIntegerReadText(stored: string, castTo: string): string {
+   return castTo === NUMERIC_AS_BIGINT
+      ? `(${stored} + 0::"bigint")`
+      : `${stored}::${doubleQuotedString(castTo)}`;
+}

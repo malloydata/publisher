@@ -12,7 +12,11 @@ import { BaseConnection } from "@malloydata/malloy/connection";
 import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { BuildPlanRefreshingError, SourceRefusedError } from "../../errors";
+import {
+   BuildPlanRefreshingError,
+   InputCheckPendingError,
+   SourceRefusedError,
+} from "../../errors";
 import type { ResourceRepository } from "../../storage/DatabaseInterface";
 import { answerTo } from "../../test_helpers/every_query";
 import { type FileLake, fileLake } from "../../test_helpers/extract_lake";
@@ -21,6 +25,8 @@ import { writePackageFiles } from "../../test_helpers/temp_package";
 import { unloadVersion } from "../../test_helpers/unload_version";
 import { sha256Hex } from "../address/digest";
 import type { WholeSaves } from "../compile/saves/whole_saves";
+import { parsePackageName } from "../core/identity";
+import { managedSchemas } from "../connections/connection_type";
 import { DUCKLAKE } from "../connections/types/ducklake";
 import type { VersionContract } from "../inputs/contract";
 import { nextRefreshTimestamp } from "../inputs/schema_reader";
@@ -139,7 +145,14 @@ beforeEach(async () => {
          };
       },
       undefined,
-      [{ ...lake.destination, managed: true } as never],
+      [
+         { ...lake.destination, managed: true } as never,
+         {
+            name: "other",
+            type: "duckdb",
+            duckdbConnection: { setupSQL: "SELECT 1" },
+         } as never,
+      ],
    );
    await environment().update({
       storageDestinations: [
@@ -496,9 +509,9 @@ it("stay planned after a publish of another version is refused while the table i
    expect({ status, built }).toEqual({ status: "FAILED", built: [] });
    const store = stand.server.store as unknown as ResourceRepository;
    const [run] = await store.listMaterializations("env-1", "pkg");
-   // The origin first, and no word of a copy that was never built.
+   // The file, and the table that its extract reads. No word of a copy that was never built.
    expect(run!.error).toMatch(
-      /m\.malloy reads could not be read \(2 errors\): Table "main\.raw" .* The columns of extract target "orders_x" on connection lake are not known\./s,
+      /m\.malloy: The columns of extract target "orders_x" on connection lake are not known\. .*Table with name raw does not exist/s,
    );
    expect(run!.error).not.toContain('Table "orders_x"');
 }, 90_000);
@@ -545,6 +558,77 @@ it("refuse the build where what the query reads could not be read", async () => 
    expect(await pkg.extractBuildRefusal(planned)).toMatchObject({
       finding: { code: UNCHECKED },
    });
+}, 60_000);
+
+it("refuse the build in a package with no version, once the connection of one of them changed", async () => {
+   const folder = path.join(fs.realpathSync(stand.directory), "source");
+   writePackageFiles(
+      folder,
+      {
+         "m.malloy": `${IN_PLACE}
+source: elsewhere is other.sql("SELECT 1 AS id")
+`,
+      },
+      { manifest: { name: "dev" } },
+   );
+   await environment().setLiveRoot("dev", folder);
+   await environment().addPackage("dev");
+   const pkg = await environment().getPackage(parsePackageName("dev"));
+   expect(await refusals(pkg)).toEqual([undefined]);
+   const [{ inputs, ...planned }] = pkg.getExtractPlan();
+   expect(inputs).toHaveLength(1);
+   // While every connection is as it was, what it reads need not be told.
+   expect(await pkg.extractBuildRefusal(planned)).toBeUndefined();
+
+   const own = environment().checkedConnections.bind(environment());
+   let edits = 1_000;
+   /** The settings of one connection, as an edit leaves them. */
+   let edited: { name: string; type: string; destination?: string };
+   const settings = spyOn(
+      environment(),
+      "checkedConnections",
+   ).mockImplementation(() => ({
+      ...own(),
+      edits: () => edits,
+      settings: (name) => {
+         const now = own().settings(name);
+         if (!now || name !== edited.name) return now;
+         const { type, destination } = edited;
+         return {
+            config: { ...now.config, type } as typeof now.config,
+            editedAt: now.editedAt,
+            ...(destination && {
+               movesTo: () => ({
+                  connection: name,
+                  destination,
+                  schemas: managedSchemas(["main"]),
+               }),
+            }),
+         };
+      },
+   }));
+   restores.push(() => settings.mockRestore());
+   const after = (edit: typeof edited) => {
+      edited = edit;
+      edits++;
+      return refusals(pkg);
+   };
+
+   expect(
+      await after({ name: "warehouse", type: "ducklake", destination: "q" }),
+   ).toEqual(["load-table-resolves-elsewhere"]);
+   // What it reads could not be told.
+   expect(await pkg.extractBuildRefusal(planned)).toBeInstanceOf(
+      InputCheckPendingError,
+   );
+   expect(await after({ name: "warehouse", type: "mysql" })).toEqual([
+      "load-table-unreadable",
+   ]);
+   expect(await after({ name: "other", type: "mysql" })).toEqual([undefined]);
+   expect(pkg.changedConnections()).toEqual(["other"]);
+   expect(await after({ name: "warehouse", type: "duckdb" })).toEqual([
+      undefined,
+   ]);
 }, 60_000);
 
 it("leave the package's metadata to answer while its extracts are still planned", async () => {

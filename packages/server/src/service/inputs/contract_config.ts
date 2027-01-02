@@ -27,7 +27,11 @@ import {
    extractAddressesOf,
 } from "../extracts/extract_binding";
 import type { VersionContract } from "./contract";
-import { ContractSchemas, type ConnectionReads } from "./contract_schemas";
+import {
+   ContractSchemas,
+   type ConnectionReads,
+   type ReadAt,
+} from "./contract_schemas";
 import { withSchemaReads } from "./schema_reader";
 import { type HeldSchemas, type OnMiss, schemaAnswers } from "./schema_source";
 
@@ -60,6 +64,27 @@ export function contractAnswers(
       );
 }
 
+/** The dialect of each connection that `contract` has columns of. */
+export function dialectsIn(contract: VersionContract): Map<string, string> {
+   const dialects = new Map<string, string>();
+   for (const { connectionName, schema } of contract.inputs) {
+      const { dialect } = (schema ?? {}) as { dialect?: unknown };
+      if (typeof dialect === "string") dialects.set(connectionName, dialect);
+   }
+   return dialects;
+}
+
+/** For a connection that is not looked up: a compile over held schemas asks no more of it. */
+export const asNamed = (name: string, dialectName: string): InfoConnection => ({
+   name,
+   dialectName,
+   getDigest: () => name,
+   fetchSchemaForTables: unasked,
+   fetchSchemaForSQLStruct: unasked,
+});
+
+const unasked = () => Promise.reject(new Error("no database is read here"));
+
 interface HeldByContract extends HeldSchemas {
    /** The answer for a text that the contract holds in just these words. */
    text(selectStr: string): ReturnType<ContractSchemas["answerSql"]>;
@@ -73,10 +98,10 @@ interface HeldByContract extends HeldSchemas {
  */
 export function heldByContract(
    contract: VersionContract,
-   /** As {@link ContractSchemas} takes it. */
-   from?: { isOwn?: boolean },
+   /** As for {@link ContractSchemas}. */
+   readAt?: readonly ReadAt[],
 ): (connection: InfoConnection, bigQueryProject?: string) => HeldByContract {
-   const schemas = new ContractSchemas(contract, from);
+   const schemas = new ContractSchemas(contract, readAt);
    return (connection, bigQueryProject) => {
       const project =
          bigQueryProject ??
@@ -94,6 +119,9 @@ export function heldByContract(
          text,
          table: (path) => {
             const at = schemas.heldTable(on, path);
+            if (at && "refused" in at) {
+               return { refused: at.refused, unfinished: true };
+            }
             return (
                at &&
                schemas.answerTable(

@@ -106,6 +106,7 @@ const environment = async (): Promise<StartingEnvironment> => {
    );
    return {
       environmentName: "env",
+      tableMoves: () => "refuse",
       versions: async () => [
          {
             environmentId: "env-1",
@@ -236,6 +237,8 @@ it("goes on refusing what 0.30.0 refused while the warehouse cannot be read", as
             catalogId: () => "env-1",
             checkedConnections: () => ({
                names: () => ["bq", "duckdb"],
+               edits: () => 0,
+               openedDialect: () => undefined,
                settings: (name) => ({
                   config: name === "bq" ? BIGQUERY : { name, type: "duckdb" },
                   editedAt: new Date(0),

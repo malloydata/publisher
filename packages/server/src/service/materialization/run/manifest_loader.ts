@@ -668,6 +668,9 @@ export function splitManifestEntries(
          ...(entry.addressScheme !== undefined
             ? { addressScheme: entry.addressScheme }
             : {}),
+         ...(entry.builtTargetTag !== undefined
+            ? { builtTargetTag: entry.builtTargetTag }
+            : {}),
       };
    }
    return {

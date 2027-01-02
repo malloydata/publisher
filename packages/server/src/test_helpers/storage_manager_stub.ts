@@ -9,10 +9,22 @@
 
 import type { StorageManager } from "../storage/StorageManager";
 
+/** A derived store with nothing in it, which keeps nothing. */
+const EMPTY_DERIVED_STORE = {
+   rows: async () => [],
+   save: async () => {},
+   deleteUnwanted: async () => 0,
+   deleteOwned: async () => {},
+   deleteUnnamed: async () => {},
+   close: async () => {},
+};
+
 interface StorageManagerStub {
    initialize?: (reInit?: boolean) => Promise<void>;
    getRepository?: () => Record<string, unknown>;
    getDuckDbConnection?: () => unknown;
+   /** Defaults to one that keeps nothing. */
+   getDerivedStore?: () => unknown;
    /** Defaults to true: the catalog in publisher.db. */
    catalogIsEmbedded?: () => boolean;
 }
@@ -21,6 +33,7 @@ export function stubStorageManager(stub: StorageManagerStub): StorageManager {
    return {
       initialize: async () => {},
       catalogIsEmbedded: () => true,
+      getDerivedStore: () => EMPTY_DERIVED_STORE,
       usesRemoteCatalog: () => false,
       ...stub,
    } as unknown as StorageManager;

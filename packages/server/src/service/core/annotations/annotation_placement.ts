@@ -35,6 +35,7 @@ import {
    GIVEN_CONTROL_UNKNOWN_KEY_CODE,
    marksAgentHidden,
    nearestKey,
+   NEW_PUBLISH_REFUSED,
    newPublishRefused,
    ownedTagsAt,
    ownedTagUnknownKeyCode,
@@ -321,7 +322,9 @@ export function deprecatedRouteFinding(
          ? { codes: [deprecatedRouteCode(route), AGENT_HIDDEN_DEPRECATED_CODE] }
          : {}),
       message: !warns
-         ? `\`${shownLine}\` is no longer read: \`${spellingOf(note, route)}\` is retired`
+         ? spec?.neverReadCode !== undefined
+            ? `\`${shownLine}\` is not read: Publisher has no \`${spellingOf(note, route)}\` annotation`
+            : `\`${shownLine}\` is no longer read: \`${spellingOf(note, route)}\` is retired`
          : spec?.failsIn !== undefined
            ? `\`${shownLine}\` is deprecated and has no effect: \`${spellingOf(note, route)}\` is ignored${laterRelease(spec)}`
            : spec?.ignored
@@ -488,7 +491,7 @@ export function misplacedRouteFindings(
             `${PLACEMENT_WORDS[note.placement]}, where nothing reads it, and ` +
             `it attaches to ${listed(attaches.placements)}` +
             (warns
-               ? `; ${newPublishRefused("0.33.0")}`
+               ? `; ${NEW_PUBLISH_REFUSED}`
                : laterRelease(PUBLISHER_ROUTES[route])),
          rewrite:
             respelled !== undefined

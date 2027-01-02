@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import type { EntityField } from "../../client";
+import { joinAccess } from "./joinAccess";
 import { modelFieldEntities } from "./packageEntities";
 
 const field = (over: Partial<EntityField> & Pick<EntityField, "name">) =>
@@ -93,5 +94,32 @@ describe("modelFieldEntities", () => {
       const failed = [{ modelPath: "index.malloy", error: "boom", fields: [] }];
       expect(modelFieldEntities(failed, "index.malloy")).toBeUndefined();
       expect(modelFieldEntities([], "index.malloy")).toBeUndefined();
+   });
+
+   it("reads a join whose target the server does not tell, without a link or a guess", () => {
+      const [join, reached] = modelFieldEntities(
+         [
+            {
+               modelPath: "index.malloy",
+               fields: [
+                  field({
+                     name: "buyer",
+                     kind: "join",
+                     join: { nested: false, relationship: "one" },
+                  }),
+                  field({ name: "buyer.region", dataType: "string" }),
+               ],
+            },
+         ],
+         "index.malloy",
+      );
+      expect(join.code).toBeUndefined();
+      expect(join.joinTarget).toBeUndefined();
+      expect(joinAccess(join.joinTarget, new Map())).toEqual({
+         kind: "unknown",
+      });
+      expect(reached).toMatchObject({ name: "buyer.region", source: "orders" });
+      expect(reached.code).toBeUndefined();
+      expect(reached.table).toBeUndefined();
    });
 });

@@ -56,6 +56,7 @@ import {
 import { parseFrameAncestors } from "../routes/frame_ancestors";
 import { mcpConfigEnabled } from "../boot/mcp_config";
 import {
+   getPackageLoadJobsAfterReady,
    getPackageLoadSchemaCacheBytes,
    getPackageLoadWorkerCount,
 } from "../service/package/load/package_load_pool";
@@ -196,6 +197,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       getMemoryGovernorConfig()?.stuckReadinessAfterMs,
    "memory.stuckExitAfterMs": () => getMemoryGovernorConfig()?.stuckExitAfterMs,
    "packageLoad.workers": () => getPackageLoadWorkerCount(),
+   "packageLoad.jobsAfterReady": () => getPackageLoadJobsAfterReady(),
    "packageLoad.jobTimeoutMs": () => settings.get("packageLoad.jobTimeoutMs"),
    "packageLoad.timeoutMs": () => settings.get("packageLoad.timeoutMs"),
    "packageLoad.rebuildCompiledModels": () =>
@@ -226,6 +228,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       return getDuckDBBulkDeallocationFlushThreshold();
    },
    "store.onUnusable": () => settings.get("store.onUnusable"),
+   // As the store's places read it: blank keeps the store in the server root.
+   "store.directory": () => settings.get("store.directory") || undefined,
    "store.backend": () => settings.get("store.backend"),
    // As EnvironmentStore reads it: blank keeps the catalog in publisher.db.
    "store.postgresUrl": () => settings.get("store.postgresUrl") || undefined,

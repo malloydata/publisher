@@ -5,10 +5,11 @@ import type {
    BuildManifestResult,
    MaterializationStatus,
 } from "../service/materialization/domain/types";
+import type { ServingReader } from "../service/materialization/domain/serving_line";
 import type { CatalogQueries } from "./catalog_driver";
 import type { RevisionedWrite } from "./revision";
 import type { ConnectionRecord } from "./records/connection";
-import type { EnvironmentRecord } from "./records/environment";
+import type { EnvironmentRecord, TableMoves } from "./records/environment";
 import type {
    LastCompile,
    PackageListRecord,
@@ -26,7 +27,7 @@ import type {
 // The stored records live in storage/records/; re-exported for the store's
 // callers.
 export type { ConnectionRecord } from "./records/connection";
-export type { EnvironmentRecord } from "./records/environment";
+export type { EnvironmentRecord, TableMoves } from "./records/environment";
 export type {
    LastCompile,
    PackageListRecord,
@@ -57,7 +58,10 @@ export type {
  */
 export interface StoredVersionContract {
    contentHash: string | null;
-   /** The machine form, JSON. */
+   /**
+    * The machine form, JSON. Null where the version's host named the file that
+    * is kept, or keeps one while the version's own is whole.
+    */
    contract: string | null;
    contractLocation: string | null;
 }
@@ -161,14 +165,6 @@ export interface VersionContractStore {
          contract: string;
       },
    ): Promise<void>;
-   setVersionContractLocation(
-      environmentId: string,
-      packageName: string,
-      versionId: string,
-      location: string | null,
-      /** The version's content hash the location is for; null for any. */
-      contentHash: string | null,
-   ): Promise<void>;
    deleteVersionContract(
       environmentId: string,
       packageName: string,
@@ -180,6 +176,15 @@ export interface VersionContractStore {
       packageName: string,
       versionId: string,
    ): Promise<KeptVersionContract | null>;
+   /**
+    * The id of the version with the highest `seq` below that of `versionId`, archived
+    * or not; null for a first version.
+    */
+   getVersionBefore?(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<string | null>;
    /**
     * Which contract the version has, whole or not, and where. The same text as
     * long as that stays, also where a capture's requests change.
@@ -235,9 +240,8 @@ export interface VersionContractStore {
    ): Promise<boolean>;
    /**
     * Record the file that the version's host named, in place of any contract
-    * it had, with its location. The old column stays as it is: it is what a
-    * 0.30.x server captured or was given. False, and nothing written, when
-    * the version is gone or no longer has `contentHash`.
+    * it had, with its location. False, and nothing written, when the version
+    * is gone or no longer has `contentHash`.
     */
    nameVersionContract?(
       environmentId: string,
@@ -330,8 +334,8 @@ export interface ResourceRepository
    createEnvironment(
       environment: Omit<
          EnvironmentRecord,
-         "id" | "createdAt" | "updatedAt" | "revision"
-      > & { id?: string },
+         "id" | "createdAt" | "updatedAt" | "revision" | "tableMoves"
+      > & { id?: string; tableMoves?: TableMoves },
    ): Promise<EnvironmentRecord>;
    /** With `expectedRevision`, REVISION_CONFLICT unless the row is at it, writing nothing. */
    updateEnvironment(
@@ -694,6 +698,21 @@ export interface ResourceRepository
          "version" | "includeUnversioned"
       >,
    ): Promise<Materialization[]>;
+   /**
+    * The one run whose manifest says what `reader` serves (`readsRun`, the
+    * newest to commit), and whether a run of the slot, or of the version that
+    * `reader` owns, is active: one statement, which reads one manifest however
+    * long the history is. Null when there is no such run. Undefined when the
+    * history is to be read instead: it is in memory already, or the run's
+    * manifest has no entries, so that an older run decides.
+    */
+   newestServingRun?(
+      environmentId: string,
+      packageName: string,
+      reader: ServingReader,
+   ): Promise<
+      { run: Materialization; isAnyActive: boolean } | null | undefined
+   >;
    /** Every run of an environment, across its packages, newest first. */
    listEnvironmentMaterializations(
       environmentId: string,
@@ -821,6 +840,7 @@ export interface NamedSettings {
 /** What one environment request changed; an absent field was not carried. */
 export interface EnvironmentChange {
    description?: string;
+   tableMoves?: TableMoves;
    connections?: readonly NamedSettings[];
    storageDestinations?: readonly NamedSettings[];
    /** The syncs `updateSyncs` takes: the environment's whole list, decided from what the transaction reads. */
@@ -861,8 +881,8 @@ export interface Materialization {
    /**
     * What started the run (`materializations.trigger`): `on_demand`,
     * `scheduler`, and so on. The run's control fields are read from their
-    * columns; `metadata` still carries a copy for the release before, which
-    * reads it there (#2852). Null on a run that recorded none.
+    * columns, by the API too; `metadata` still carries a copy for 0.32.x,
+    * whose API answers from it (#2852). Null on a run that recorded none.
     */
    trigger: string | null;
    /** `auto` (its own tables) or `orchestrated` (a host's instructions). */

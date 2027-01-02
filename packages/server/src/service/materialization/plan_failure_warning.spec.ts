@@ -105,7 +105,7 @@ function failPlans(error: string): void {
             ...(answer.storedTables && {
                storedTables: {
                   ...answer.storedTables,
-                  facts: { failed: error, refusing: [] },
+                  facts: { failed: error, refusing: [], sourceBases: {} },
                },
             }),
          };
@@ -313,6 +313,53 @@ describe("a package whose build plan leaves a model file out", () => {
             temp.cleanup();
          }
       });
+   }
+});
+
+it("a file whose stored tables could not be planned is named, when the package publishes it", async () => {
+   // `by_role` reads a given that the file's generated build model does not have,
+   // which `joins` needs to compile.
+   const files = {
+      "good.malloy": STORED,
+      "bad.malloy": `##! experimental.givens
+given: role :: string
+source: raw is lake.table('t') extend { primary_key: k }
+#(materialize) freshness.window=1h freshness.fallback=refuse
+source: s is raw extend { measure: total is k.sum() }
+#(materialize)
+source: by_role is raw -> { where: $role = 'a'; group_by: k }
+#(materialize)
+source: joins is raw extend { join_one: s on k = s.k } -> { group_by: k; aggregate: m is s.total }
+`,
+   };
+   for (const curated of [false, true]) {
+      const temp = writeTempPackage(
+         curated
+            ? {
+                 ...files,
+                 "index.malloy": `import "good.malloy"\nexport { good }\n`,
+              }
+            : files,
+         { name: "shop", manifest: { name: "shop" } },
+      );
+      try {
+         const pkg = await load(temp.dir);
+         expect(
+            Object.values(pkg.getBuildPlan().sources).map((s) => s.name),
+         ).toEqual(["good"]);
+         const [warning, ...rest] = planWarnings(pkg);
+         expect(rest).toEqual([]);
+         expect(warning).toMatchObject({
+            code: "build-plan-incomplete",
+            severity: "warn",
+         });
+         expect(warning.message).toContain("409 SOURCE_REFUSED");
+         expect(warning.message).toContain("reload the package");
+         expect(warning.model).toBe(curated ? undefined : "bad.malloy");
+         expect(warning.message.includes("bad.malloy")).toBe(!curated);
+      } finally {
+         temp.cleanup();
+      }
    }
 });
 

@@ -335,6 +335,7 @@ describe("what an extract build reports", () => {
                   queryName,
                   {
                      code: "load-type-field-mismatch",
+                     message: "Its type changed.",
                      why: "Publish it again.",
                   } as LoadFinding,
                   undefined,
@@ -381,6 +382,46 @@ describe("what an extract build reports", () => {
       );
       expect(again.failure).toBeUndefined();
       expect(again.entry.generation).toBe(2);
+   });
+
+   it("keeps no credential of its connections in a failure's reason", async () => {
+      const managed = {
+         name: "pg",
+         type: "ducklake",
+         managed: true,
+         password: "fakeorigin1",
+         ducklakeConnection: (
+            lake.destination as never as {
+               ducklakeConnection: object;
+            }
+         ).ducklakeConnection,
+      };
+      const failed = await build(
+         planned(),
+         1,
+         context(() => ROWS, {
+            environment: {
+               getApiConnection: () => managed as never,
+               getStorageDestination: () =>
+                  ({
+                     ...lake.destination,
+                     password: "fakedestination2",
+                  }) as never,
+               listStorageDestinations: () => [
+                  { ...lake.destination, password: "fakesibling3" } as never,
+               ],
+               getEnvironmentPath: () => lake.environmentPath,
+            },
+            refusedInput: async () => {
+               throw new Error(
+                  "no login with fakeorigin1, fakedestination2 or fakesibling3 at db.example.com",
+               );
+            },
+         }),
+      );
+      expect(failed.failure!.reason).toEndWith(
+         "no login with ***, *** or *** at db.example.com",
+      );
    });
 
    it("refuses an origin no extract build reads", async () => {

@@ -8,7 +8,7 @@
  * an open connection tells.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as net from "net";
 import * as path from "path";
@@ -16,10 +16,12 @@ import type { components } from "../../api";
 import { answerTo } from "../../test_helpers/every_query";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
 import { installSettings } from "../../test_helpers/settings_env";
+import { pollUntil } from "../../test_helpers/poll";
 import { writePackageFiles } from "../../test_helpers/temp_package";
 import { buildEnvironmentMalloyConfig } from "../connections/connection";
 import { parsePackageName } from "../core/identity";
 import { withModel } from "../package/load_package";
+import { packageLoadProblems } from "../server_root/environment_store";
 
 type Connection = components["schemas"]["Connection"];
 
@@ -46,11 +48,19 @@ const ANSWERS = { rows: ['{"n":1}'] };
 const REFUSED = {
    refused: {
       name: "SourceRefusedError",
-      message: expect.stringContaining(
-         "Set the connection back to the kind of database that the package was loaded on, or reload the package.",
+      message: expect.stringMatching(
+         /a connection that .* reads? through is now another kind of database\. Set the connection back to the kind of database that the package was loaded on, and the package answers again with no reload\./,
       ),
    },
 };
+/** What `/status` says of the package while something of it is refused. */
+const CHANGED = {
+   package: PKG,
+   stale: true,
+   message:
+      'Connection "far" changed since the package was loaded, so sources that read through it are refused. Set the connection back, and they answer again with no reload. Or change the package\'s files where they do not fit, and reload the package.',
+};
+const told = () => packageLoadProblems("e", environment());
 
 const SETTINGS = {
    PUBLISHER_ALLOW_PROXY_CONNECTIONS: "true",
@@ -69,11 +79,20 @@ let remote: ReturnType<typeof Bun.serve>;
 let remoteDialect: string;
 /** How often it was asked to run SQL. */
 let ranRemotely: number;
+/** How often a load read a table of it. */
+let readRemotely: number;
+/** What it waits for before it says of its connection what it is. */
+let mayAnswer: Promise<void>;
+/** How often it was asked that: one opening can reach it as two requests. */
+let askedKind: number;
 
 beforeEach(async () => {
    connected = 0;
    ranRemotely = 0;
+   readRemotely = 0;
    remoteDialect = "postgres";
+   mayAnswer = Promise.resolve();
+   askedKind = 0;
    nobody = net.createServer((socket) => {
       connected++;
       socket.destroy();
@@ -99,13 +118,16 @@ async function answer(request: Request): Promise<Response> {
       fields: [{ name: "id", type: "number", numberType: "integer" }],
    };
    if (pathname.endsWith("/connections/far")) {
+      const dialectName = remoteDialect;
+      askedKind++;
+      await mayAnswer;
       const attributes = {
-         dialectName: remoteDialect,
+         dialectName,
          isPool: false,
          canPersist: false,
          canStream: false,
       };
-      return Response.json({ name: "far", type: remoteDialect, attributes });
+      return Response.json({ name: "far", type: dialectName, attributes });
    }
    if (pathname.endsWith("/sqlSource")) {
       const { sqlStatement } = (await request.json()) as {
@@ -120,6 +142,7 @@ async function answer(request: Request): Promise<Response> {
       return Response.json({ source: JSON.stringify(source) });
    }
    if (pathname.includes("/tables/")) {
+      readRemotely++;
       const source = {
          ...table,
          type: "table",
@@ -227,7 +250,9 @@ describe.each([
       connect(duckdb());
       await open(isWatched);
       await expectAnswers();
+      expect(told()).toEqual([]);
       connect(mysql());
+      expect(told()).toMatchObject([CHANGED]);
       await expectRefused();
       expect(connected).toBe(0);
       expect(await shownSql()).toBeUndefined();
@@ -236,6 +261,9 @@ describe.each([
       await expectRefused();
       expect(connected).toBe(0);
       connect(duckdb());
+      expect(told()).toMatchObject([
+         { message: expect.not.stringContaining("changed since") },
+      ]);
       await expectAnswers();
    }, 90_000);
 });
@@ -272,6 +300,7 @@ it("answers on the new kind once a reload of it succeeds", async () => {
    connect(duckdb());
    await expectRefused();
    expect(await reload()).toBe("loaded");
+   expect(told()).toEqual([]);
    await expectAnswers();
 }, 90_000);
 
@@ -279,16 +308,48 @@ it("refuses for a proxy by the kind of its remote", async () => {
    connect(duckdb());
    await open();
    connect(proxy());
-   expect(await count("orders")).not.toMatchObject(REFUSED);
-   expect(ranRemotely).toBe(1);
+   const opens = spyOn(environment(), "getMalloyConnection");
+   const first = [count("orders"), count("orders"), tile()];
+   for (const answer of await Promise.all(first)) {
+      expect(answer).toMatchObject(REFUSED);
+   }
+   expect(opens.mock.calls).toEqual([["far"]]);
    await expectRefused();
-   expect(ranRemotely).toBe(1);
+   expect(told()).toMatchObject([CHANGED]);
+   expect(ranRemotely).toBe(0);
 
    // Its remote is the same kind.
    remoteDialect = "duckdb";
    connect(proxy());
-   await count("orders");
    expect(await count("orders")).toMatchObject(ANSWERS);
+   expect(told()).toEqual([]);
+}, 90_000);
+
+it("is not loaded again for a run over a proxy of another kind, which opens to tell", async () => {
+   connect(duckdb());
+   await open();
+   const loaded = await environment().getPackage(parsePackageName(PKG));
+   connect(proxy());
+   await expect(loaded.loadAgainForRun!()).rejects.toThrow(
+      "A connection changed since it was loaded",
+   );
+   expect(readRemotely).toBe(0);
+   expect(await environment().getPackage(parsePackageName(PKG))).toBe(loaded);
+}, 90_000);
+
+it("is judged by the settings of now, where an edit comes while a proxy opens", async () => {
+   connect(duckdb());
+   await open();
+   const gate = Promise.withResolvers<void>();
+   mayAnswer = gate.promise;
+   remoteDialect = "duckdb";
+   connect(proxy());
+   const inFlight = count("orders");
+   expect(await pollUntil(async () => askedKind > 0, 10_000)).toBe(true);
+   connect(mysql());
+   gate.resolve();
+   expect(await inFlight).toMatchObject(REFUSED);
+   expect(ranRemotely + connected).toBe(0);
 }, 90_000);
 
 it("builds no table of a version on a connection of another kind, where breaks are only reported", async () => {
@@ -308,3 +369,54 @@ it("builds no table of a version on a connection of another kind, where breaks a
       restore();
    }
 }, 90_000);
+
+describe("a version", () => {
+   const ask = async () =>
+      withModel(await stand.server.loaded(), "shop.malloy", (model) =>
+         answerTo(model!, "run: orders -> { aggregate: n }"),
+      );
+   const REFUSED = {
+      refused: {
+         name: "SourceRefusedError",
+         message: expect.stringContaining(
+            "a connection that it reads through is now another kind of database. Set the connection back to the kind of database that the version was published on",
+         ),
+      },
+   };
+
+   beforeEach(async () => {
+      connect(duckdb());
+      await stand.server.publish({ "shop.malloy": MODEL });
+      expect(await ask()).toMatchObject(ANSWERS);
+   }, 60_000);
+
+   it("is refused on a proxy of another kind, and answers once it is set back", async () => {
+      connect(proxy());
+      const opens = spyOn(environment(), "getMalloyConnection");
+      for (const answer of await Promise.all([ask(), ask(), ask()])) {
+         expect(answer).toMatchObject(REFUSED);
+      }
+      expect(opens.mock.calls).toEqual([["far"]]);
+      connect(duckdb());
+      expect(await ask()).toMatchObject(ANSWERS);
+      connect(proxy());
+      expect(await ask()).toMatchObject(REFUSED);
+      expect(ranRemotely).toBe(0);
+   }, 90_000);
+
+   it("answers no query by what a proxy was before an edit", async () => {
+      const gate = Promise.withResolvers<void>();
+      mayAnswer = gate.promise;
+      remoteDialect = "duckdb";
+      connect(proxy());
+      const inFlight = ask();
+      expect(await pollUntil(async () => askedKind > 0, 10_000)).toBe(true);
+      mayAnswer = Promise.resolve();
+      remoteDialect = "postgres";
+      connect(proxy());
+      gate.resolve();
+      expect(await inFlight).not.toMatchObject(ANSWERS);
+      expect(await ask()).toMatchObject(REFUSED);
+      expect(ranRemotely).toBe(0);
+   }, 90_000);
+});

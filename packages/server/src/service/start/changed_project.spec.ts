@@ -2,294 +2,388 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The files of a version are made again, as at an upgrade, after its BigQuery connection
- * was configured for another project: it goes on reading the project that it was
- * captured in, as it does while its files are kept. Nothing is built then,
- * and what was stored before is not used.
+ * A started server whose BigQuery connection is configured for another project: a table
+ * written as a dataset and a table would be read there, so what reads it is refused
+ * until the project is set back.
+ *
+ * No BigQuery is asked: a DuckDB stands in for it, and answers its SQL.
  */
 
-import { MalloyConfig } from "@malloydata/malloy";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
-import * as fs from "fs";
-import * as path from "path";
 import { answerTo } from "../../test_helpers/every_query";
 import { type HeldServer, heldServer } from "../../test_helpers/held_server";
-import { recordConnectionType } from "../connections/connection_type";
+import { writePackageFiles } from "../../test_helpers/temp_package";
+import { SaveStore } from "../compile/saves/save_store";
+import { VersionFiles } from "../compile/saves/version_file";
+import type { VersionRecord } from "../compile/saves/version_record";
+import { managedSchemas } from "../connections/connection_type";
+import { parsePackageName } from "../core/identity";
 import type { StartingEnvironment } from "../environment/environment";
-import type { ResourceRepository } from "../../storage/DatabaseInterface";
 import { withModel } from "../package/load_package";
+import { packageLoadProblems } from "../server_root/environment_store";
+import * as fs from "fs";
+import * as path from "path";
 
-const FILES = {
-   "users.malloy": `source: users is warehouse.table('d.users') extend {
-   measure: n is count()
-   #(rollup) grain=["id"]
-   measure: total is id.sum()
-}
-#(materialize) name="stored_users"
-source: stored is users -> { group_by: id }
-`,
-   "more.malloy": "source: more is warehouse.table('d.more')",
-};
-const KEY = ["env-1", "pkg", "1.0.0"] as const;
-/** What each place has: `d` is what a read of the database itself finds. */
-const ROWS = { p: 2, q: 1, d: 5 };
+const STORED = ["env-1", "pkg", "1.0.0"] as const;
 
 let stand: HeldServer;
 /** The project that the connection is configured for. */
 let project: string;
-const settings = () => ({
-   name: "warehouse",
-   type: "bigquery",
-   bigqueryConnection: { defaultProjectId: project },
-});
-/** What a capture asks for its tables: the DuckDB, as a connection of those settings. */
-const asked = new MalloyConfig({ connections: {} });
-asked.wrapConnections(() => ({
-   lookupConnection: async () =>
-      recordConnectionType(stand.server.warehouse, "bigquery", {
-         config: settings(),
-      }),
-}));
+let quoted: { mockRestore(): void };
+/** Runs once, as a load reads the table. */
+let onRead: (() => void) | undefined;
 beforeEach(async () => {
    project = "p";
-   stand = await heldServer(undefined, () => ({
-      connections: () =>
-         [settings()] as ReturnType<StartingEnvironment["connections"]>,
-      malloyConfig: () => asked,
-   }));
-   const { warehouse } = stand.server;
-   const tables = (at: string, rows: number) =>
-      ["users", "more"].map(
-         (name) =>
-            `CREATE TABLE ${at}.${name} AS SELECT * FROM range(${rows}) t(id)`,
+   onRead = undefined;
+   // The class that defines it.
+   const common = Object.getPrototypeOf(
+      DuckDBConnection.prototype,
+   ) as DuckDBConnection;
+   const run = common.runSQL;
+   quoted = spyOn(common, "runSQL").mockImplementation(function (
+      this: DuckDBConnection,
+      sql,
+      ...of
+   ) {
+      const own = sql.replace(/`([^`]+)`/g, (_, name: string) =>
+         name
+            .split(".")
+            .map((part) => `"${part}"`)
+            .join("."),
       );
+      return run.call(this, own, ...of);
+   });
+   stand = await heldServer(undefined, () => ({ connections }));
+});
+/** The connections as their settings have them. */
+const connections = () =>
+   [
+      {
+         name: "warehouse",
+         type: "bigquery",
+         bigqueryConnection: { defaultProjectId: project },
+      },
+   ] as ReturnType<StartingEnvironment["connections"]>;
+afterEach(async () => {
+   quoted.mockRestore();
+   await stand.close();
+});
+
+/** Publishes a version whose contract holds its table as BigQuery has it, in `p`. */
+async function publish() {
+   const { server } = stand;
    for (const sql of [
       "CREATE SCHEMA d",
-      ...tables("d", ROWS.d),
-      ...(["p", "q"] as const).flatMap((name) => [
-         `ATTACH ':memory:' AS ${name}`,
-         `CREATE SCHEMA ${name}.d`,
-         ...tables(`${name}.d`, ROWS[name]),
-      ]),
+      "CREATE TABLE d.users AS SELECT * FROM range(2) t(id)",
+      "ATTACH ':memory:' AS p",
+      "CREATE SCHEMA p.d",
+      "CREATE TABLE p.d.users AS SELECT * FROM range(2) t(id)",
    ]) {
-      await warehouse.runSQL(sql);
+      await server.warehouse.runSQL(sql);
    }
-   await stand.server.publish(FILES);
-});
-afterEach(() => stand.close());
-
-const rowNow = async () =>
-   (await stand.server.environment.atStart().versions())[0]!;
-
-/** Keeps the contract as a capture in `p` writes it, with the tables `held`. */
-async function capturedInP(
-   held: string[],
-   { byHost = false, alsoInQ = [] as string[], at = "p" } = {},
-) {
-   const { server } = stand;
-   const contract = await server.contract();
-   const inProject = (at: string, tables: string[]) =>
-      contract.inputs
-         .filter(({ handle }) => tables.includes(handle))
-         .map((input) => {
-            const handle = `${at}.${input.handle}`;
-            const schema = { ...(input.schema as object), tablePath: handle };
-            return { ...input, handle, schema };
-         });
-   const inputs = [...inProject(at, held), ...inProject("q", alsoInQ)];
-   expect(inputs).toHaveLength(held.length + alsoInQ.length);
-   const inP = { ...contract, inputs };
-   const row = await rowNow();
-   await server.store.deleteVersionContract(...KEY);
-   if (!byHost) {
-      await server.store.putCapturedVersionContract(...KEY, {
-         contentHash: row.contentHash,
-         contract: JSON.stringify(inP),
-      });
-      return;
-   }
-   const folder = await server.environment.atStart().folderOf(row);
-   const file = path.join(folder, "..", "contract.json");
-   fs.writeFileSync(file, JSON.stringify({ schema: inP }));
-   await server.store.setVersionContractLocation(...KEY, file, row.contentHash);
+   await server.publish({
+      "users.malloy": "source: users is warehouse.table('d.users')",
+   });
+   const { connections: _, ...contract } = await server.contract();
+   const [version] = await server.environment.atStart().versions();
+   await server.store.deleteVersionContract(...STORED);
+   await server.store.putCapturedVersionContract(...STORED, {
+      contentHash: version!.contentHash,
+      contract: JSON.stringify({
+         ...contract,
+         inputs: contract.inputs.map((input) => ({
+            ...input,
+            handle: "p.d.users",
+            schema: {
+               ...(input.schema as object),
+               dialect: "standardsql",
+               tablePath: "p.d.users",
+            },
+         })),
+      }),
+   });
 }
 
-/** Starts with none of the files that the last start made, as after an upgrade. */
-async function upgrade() {
-   fs.rmSync(stand.directory, { recursive: true, force: true });
-   fs.mkdirSync(stand.directory);
-   return stand.restart();
-}
+const REFUSED = {
+   refused: {
+      name: "SourceRefusedError",
+      message: expect.stringContaining("leads to another table now"),
+   },
+};
 
-/** Where the last answer of {@link rowsOf} is from. */
-let servedFrom: string | null;
-async function rowsOf(source: string, file = "users.malloy") {
+const ask = async () => {
    const { loaded } = (await stand.server.environment
       .getVersionService()!
       .getLoaded("pkg", "1.0.0"))!;
-   return withModel(loaded, file, async (model) => {
-      const run = `run: ${source} -> { aggregate: c is count() }`;
-      const answer = (await answerTo(model!, run, {})) as {
-         rows: string[];
-         servedFrom: string | null;
-      };
-      servedFrom = answer.servedFrom;
-      return JSON.parse(answer.rows[0]!).c as number;
-   });
-}
-const handles = async () =>
-   (await stand.server.environment
-      .getVersionService()!
-      .getLoaded("pkg", "1.0.0"))!.loaded
-      .getInputContract()!
-      .inputs.map(({ handle }) => handle)
-      .sort();
+   return withModel(loaded, "users.malloy", (model) =>
+      answerTo(model!, "run: users -> { aggregate: n is count() }", {}),
+   );
+};
 
-it("is made again over the project that it was captured in", async () => {
-   await capturedInP(["d.users", "d.more"]);
-   const reads = spyOn(stand.server.warehouse, "fetchSchemaForTables");
+it("refuses what reads the table until the project is set back", async () => {
+   await publish();
    await stand.restart();
-   expect(await rowsOf("users")).toBe(ROWS.p);
+   expect(await ask()).toMatchObject({ rows: ['{"n":2}'] });
 
    project = "q";
-   await stand.restart();
-   expect(await rowsOf("users")).toBe(ROWS.p);
-   // Each is from the contract, and the next start finds what this one made.
-   expect(await upgrade()).toBe(1);
-   expect(await rowsOf("users")).toBe(ROWS.p);
-   expect(await handles()).toEqual(["p.d.more", "p.d.users"]);
-   expect(await stand.restart()).toBe(0);
+   expect(await ask()).toMatchObject({
+      refused: {
+         name: "SourceRefusedError",
+         message: expect.stringContaining("leads to another table now"),
+      },
+   });
 
    project = "p";
-   expect(await stand.restart()).toBe(0);
-   expect(await upgrade()).toBe(1);
-   expect(await rowsOf("users")).toBe(ROWS.p);
-   expect(reads).not.toHaveBeenCalled();
+   expect(await ask()).toMatchObject({ rows: ['{"n":2}'] });
 }, 60_000);
 
-/** Starts with a contract of `p` that lacks `d.more`, which was not there. */
-async function startedWithout() {
-   const { server } = stand;
-   await capturedInP(["d.users"]);
-   await server.warehouse.runSQL("ALTER TABLE d.more RENAME TO gone");
+it("makes a lost save again at the place in the contract, under its key, and captures nothing", async () => {
+   await publish();
    await stand.restart();
-   await server.warehouse.runSQL("ALTER TABLE d.gone RENAME TO more");
-   server.forgetSchemas();
-}
+   const contract = () =>
+      stand.server.store.getWholeVersionContract!(...STORED);
+   const before = { contract: await contract(), key: keyHeld() };
+   const save = (key: string) => new SaveStore(stand.directory).get(key);
 
-/** As queries of a refused file do. The first may meet a capture of the restart. */
-async function tryAgain() {
-   const [environmentName, packageName, versionId] = ["e1", "pkg", "1.0.0"];
-   for (let i = 0; i < 2; i++) {
-      await stand.held.tryNow({ environmentName, packageName, versionId });
-   }
-}
-
-it("refuses a table that its contract lacks until the project is set back", async () => {
-   await startedWithout();
    project = "q";
-   for (const start of [() => stand.restart(), upgrade]) {
-      await start();
-      await tryAgain();
-      expect(await rowsOf("users")).toBe(ROWS.p);
-      expect(await rowsOf("stored")).toBe(ROWS.p);
-      await expect(rowsOf("more", "more.malloy")).rejects.toThrow();
-      expect(stand.held.all()[0]).toMatchObject({
-         missing: [{ asked: "d.more", reason: "table_unreadable" }],
+   for (const loseMore of [false, true]) {
+      const { files } = versionHeld();
+      await new SaveStore(stand.directory).delete(files[0]!.key!);
+      // As in an environment that never held the version: it has the contract alone.
+      if (loseMore) {
+         await new VersionFiles(stand.directory).store.delete(keyHeld());
+      }
+      expect(await stand.restart()).toBe(1);
+      expect(await ask()).toMatchObject(REFUSED);
+      expect(keyHeld()).toBe(before.key);
+      expect((await save(files[0]!.key!)).found).toBe(true);
+      expect(await contract()).toEqual(before.contract);
+   }
+
+   project = "p";
+   expect(await ask()).toMatchObject({ rows: ['{"n":2}'] });
+}, 60_000);
+
+const versionHeld = () => {
+   const [version] = stand.held.all();
+   if (version?.state !== "loaded") throw new Error(JSON.stringify(version));
+   return (version.record as VersionRecord).current.compiled!.version;
+};
+const keyHeld = () => {
+   const [version] = stand.held.all();
+   if (version?.state !== "loaded") throw new Error(JSON.stringify(version));
+   return (version.record as VersionRecord).current.compiled!.key;
+};
+
+/**
+ * Serves `files` as a package with no version, over `d.users` of 2 rows in `p`, and of 5
+ * in `q`. As a managed database, `project` is its storage destination, and a run can build.
+ */
+async function servedWithNoVersion(
+   files: Record<string, string>,
+   type: "bigquery" | "ducklake" = "bigquery",
+) {
+   const { environment, warehouse } = stand.server;
+   for (const [at, rows] of [
+      ["p", 2],
+      ["q", 5],
+   ] as const) {
+      await warehouse.runSQL(`ATTACH ':memory:' AS ${at}`);
+      await warehouse.runSQL(`CREATE SCHEMA ${at}.d`);
+      await warehouse.runSQL(
+         `CREATE TABLE ${at}.d.users AS SELECT * FROM range(${rows}) t(id)`,
+      );
+   }
+   // As BigQuery's client does, it reads a name of two parts in its project, and says so.
+   const read = warehouse.fetchSchemaForTables.bind(warehouse);
+   const asked = spyOn(warehouse, "fetchSchemaForTables").mockImplementation(
+      async (tables, ...rest) => {
+         const at = Object.fromEntries(
+            Object.keys(tables).map((key) => [key, `${project}.d.users`]),
+         );
+         const { schemas, errors } = await read(at, ...rest);
+         onRead?.();
+         onRead = undefined;
+         return {
+            errors,
+            schemas: Object.fromEntries(
+               Object.entries(schemas).map(([key, schema]) => [
+                  key,
+                  type === "bigquery"
+                     ? { ...schema, dialect: "standardsql" }
+                     : schema,
+               ]),
+            ),
+         };
+      },
+   );
+   const own = environment.checkedConnections.bind(environment);
+   const settings = spyOn(environment, "checkedConnections").mockImplementation(
+      () => ({
+         ...own(),
+         edits: () => project.charCodeAt(0),
+         settings: (name) => {
+            const config = connections().find((each) => each.name === name);
+            if (!config) return undefined;
+            const editedAt = new Date(0);
+            if (type === "bigquery") return { config, editedAt };
+            return {
+               config: { ...config, type },
+               editedAt,
+               movesTo: () => ({
+                  connection: name,
+                  destination: project,
+                  schemas: managedSchemas(["d"]),
+               }),
+            };
+         },
+      }),
+   );
+   const folder = path.join(fs.realpathSync(stand.directory), "source");
+   writePackageFiles(folder, files, { manifest: { name: "dev" } });
+   await environment.setLiveRoot("dev", folder);
+   await environment.addPackage("dev");
+   const name = parsePackageName("dev");
+   return {
+      pkg: () => environment.getPackage(name),
+      reload: () =>
+         environment.getPackage(name, true, { refreshSchemas: true }),
+      ask: async (source: string) =>
+         withModel(
+            await environment.getPackage(name),
+            "users.malloy",
+            (model) =>
+               answerTo(
+                  model!,
+                  `run: ${source} -> { aggregate: n is count() }`,
+                  {},
+               ),
+         ),
+      told: () =>
+         packageLoadProblems("e", environment).map(({ message }) => message),
+      restore() {
+         asked.mockRestore();
+         settings.mockRestore();
+      },
+   };
+}
+
+it("refuses it in a package with no version, until the project is set back or the package is reloaded", async () => {
+   const { ask, told, reload, restore } = await servedWithNoVersion({
+      "users.malloy":
+         "source: users is warehouse.table('d.users')\nsource: one is warehouse.sql('SELECT 1 AS id')",
+   });
+   try {
+      expect(await ask("users")).toMatchObject({ rows: ['{"n":2}'] });
+      expect(told()).toEqual([]);
+
+      project = "q";
+      expect(await ask("users")).toMatchObject({
+         refused: {
+            name: "SourceRefusedError",
+            message:
+               "Source users is refused: a table name that it uses leads to another table now. The settings of its connection send the name elsewhere than when the package was loaded. Set them back, and the package answers again with no reload. Or reload the package, which then reads the table that the name leads to now.",
+         },
       });
-      expect(await handles()).toEqual(["p.d.users"]);
+      expect(await ask("one")).toMatchObject({ rows: ['{"n":1}'] });
+      expect(told()).toEqual([
+         expect.stringContaining('Connection "warehouse" changed since'),
+      ]);
+
+      project = "p";
+      expect(await ask("users")).toMatchObject({ rows: ['{"n":2}'] });
+      expect(told()).toEqual([]);
+
+      project = "q";
+      await reload();
+      expect(await ask("users")).toMatchObject({ rows: ['{"n":5}'] });
+      expect(told()).toEqual([]);
+   } finally {
+      restore();
    }
-
-   project = "p";
-   await stand.restart();
-   await tryAgain();
-   expect(await rowsOf("more", "more.malloy")).toBe(ROWS.d);
-   expect(stand.held.all()[0]).toMatchObject({ missing: [] });
-   expect(await handles()).toEqual(["d.more", "p.d.users"]);
 }, 60_000);
 
-it("reads a table that its contract lacks where the project was never edited", async () => {
-   await startedWithout();
-   await stand.restart();
-   await tryAgain();
-   expect(await rowsOf("more", "more.malloy")).toBe(ROWS.d);
-   expect(await rowsOf("users")).toBe(ROWS.p);
-}, 60_000);
+it("builds nothing of it in a package with no version, and shows no SQL over it, until either is done", async () => {
+   const { environment, build } = stand.server;
+   const { pkg, ask, reload, restore } = await servedWithNoVersion(
+      {
+         "users.malloy": `##! experimental.persistence
+source: users is warehouse.table('d.users')
+#(materialize) name="stored"
+source: stored is users -> { group_by: id }
+source: text is warehouse.sql("""SELECT * FROM (%{ stored -> { select: id } }) AS x""")
+source: live_text is warehouse.sql("""SELECT * FROM (%{ users -> { select: id } }) AS x""")
+source: one is warehouse.sql('SELECT 1 AS id')`,
+      },
+      "ducklake",
+   );
+   const shown = async (source: string) =>
+      (
+         await environment.compileSource(
+            "dev",
+            "users.malloy",
+            `run: ${source} -> { select: id }`,
+            true,
+         )
+      ).sql;
+   const addresses = async () =>
+      Object.values((await pkg()).getBuildPlan()?.sources ?? {}).map(
+         ({ sourceEntityId }) => sourceEntityId,
+      );
+   const TWO = { rows: ['{"n":2}'] };
+   try {
+      expect(await build("dev")).toMatchObject({
+         built: [expect.stringMatching(/^stored /)],
+         failures: [],
+      });
+      expect(await ask("stored")).toMatchObject(TWO);
+      expect(await ask("text")).toMatchObject(TWO);
+      expect(await shown("users")).toContain("users");
+      const loaded = await pkg();
+      const planned = await addresses();
+      expect(planned).toHaveLength(1);
 
-it("stays in the new project where an earlier release moved it, and never reads two", async () => {
-   await capturedInP(["d.users"], { alsoInQ: ["d.users", "d.more"] });
-   project = "q";
-   await upgrade();
-   expect(await rowsOf("users")).toBe(ROWS.q);
-   expect(await rowsOf("more", "more.malloy")).toBe(ROWS.q);
+      project = "q";
+      expect(await build("dev")).toMatchObject({
+         built: [],
+         failures: [expect.stringContaining("leads to another table now")],
+      });
+      expect(await ask("stored")).toMatchObject(TWO);
+      // Its text reads the stored table, which is the one built before.
+      expect(await ask("text")).toMatchObject(TWO);
+      expect(await ask("live_text")).toMatchObject(REFUSED);
+      expect(await shown("users")).toBeUndefined();
+      expect(await shown("one")).toContain("SELECT 1");
+      // A run that finds other addresses than the plan's loads nothing again.
+      expect(
+         await loaded
+            .replanWhereDefinitionChanged(planned as string[])
+            .catch(() => false),
+      ).toBe(false);
+      expect(await pkg()).toBe(loaded);
+      expect(await ask("users")).toMatchObject(REFUSED);
 
-   // Without `d.more` in `p` it does not load, rather than read it in `q`.
-   project = "p";
-   await upgrade();
-   await expect(rowsOf("users")).rejects.toThrow("is not loaded");
-}, 60_000);
+      project = "p";
+      expect(await ask("stored")).toMatchObject(TWO);
+      expect(await addresses()).toEqual(planned);
 
-it("does not take the project from a contract that its host named", async () => {
-   await capturedInP(["d.users", "d.more"], { byHost: true });
-   await stand.restart();
-   expect(await rowsOf("users")).toBe(ROWS.p);
+      // An edit comes while a run loads it again.
+      onRead = () => (project = "q");
+      await expect(loaded.loadAgainForRun!()).rejects.toThrow(
+         "A connection changed since it was loaded",
+      );
+      expect(onRead).toBeUndefined();
+      expect(await pkg()).toBe(loaded);
+      expect(await ask("users")).toMatchObject(REFUSED);
+      project = "p";
+      expect(await ask("users")).toMatchObject(TWO);
 
-   project = "q";
-   await upgrade();
-   expect(await rowsOf("users").catch(() => "refused")).not.toBe(ROWS.p);
-}, 60_000);
-
-/** The last run, and how it ended. */
-async function build() {
-   const { built } = await stand.server.build();
-   const { environmentId, packageName } = await rowNow();
-   const [run] = await (
-      stand.server.store as unknown as ResourceRepository
-   ).listMaterializations(environmentId, packageName);
-   return { built, error: run!.error ?? null };
-}
-const REFUSED =
-   'The BigQuery project of a connection was changed after this version was published, and the version reads "d.users" on connection "warehouse" in the project from before. Set the connection\'s project back, or publish a new version. Nothing was built, and the tables built before stay as they are.';
-
-it("does not use a table stored before, and builds none until the project is set back", async () => {
-   await capturedInP(["d.users", "d.more"]);
-   await stand.restart();
-   expect((await build()).built).toHaveLength(2);
-   await stand.restart();
-   expect(await rowsOf("stored")).toBe(ROWS.p);
-   expect(servedFrom).toBe("database");
-
-   project = "q";
-   for (const start of [() => stand.restart(), upgrade]) {
-      await start();
-      expect(await rowsOf("stored")).toBe(ROWS.p);
-      expect(servedFrom).toBeNull();
-      const { built, error } = await build();
-      expect(built).toEqual([]);
-      expect(error).toContain("Set the connection's project back");
+      project = "q";
+      await reload();
+      expect(await build("dev")).toMatchObject({ failures: [] });
+      expect(await ask("stored")).toMatchObject({ rows: ['{"n":5}'] });
+   } finally {
+      restore();
    }
-
-   project = "p";
-   await stand.restart();
-   expect(await rowsOf("stored")).toBe(ROWS.p);
-   expect(servedFrom).toBe("database");
-   expect(await build()).toMatchObject({ error: null });
-}, 120_000);
-
-it("builds none either where its contract lacks another table", async () => {
-   await startedWithout();
-   project = "q";
-   expect(await build()).toEqual({ built: [], error: REFUSED });
-}, 60_000);
-
-it("only says to publish again where the connection named no project then", async () => {
-   await capturedInP(["d.users"], { at: "`{{projectId}}`" });
-   await stand.restart();
-   expect(await build()).toEqual({
-      built: [],
-      error: REFUSED.replace(
-         "Set the connection's project back, or publish",
-         "Publish",
-      ),
-   });
-}, 60_000);
+}, 90_000);

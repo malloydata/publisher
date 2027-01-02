@@ -267,6 +267,18 @@ describe("DuckDB conformance", () => {
       expect(CAN.castsToIntegerType).toBe(true);
    });
 
+   it("bigIntegerSumType: a sum of BIGINTs fits DECIMAL(38,0), and casts back to HUGEINT with every digit", async () => {
+      const [row] = await rows(
+         `SELECT typeof(sum(v)) AS t, sum(v)::${CAN.bigIntegerSumType}::${CAN.bigIntegerSumCast}::VARCHAR AS s FROM (VALUES (9223372036854775807::BIGINT), (9223372036854775807::BIGINT)) AS x(v)`,
+      );
+      expect(row).toEqual({ t: "HUGEINT", s: "18446744073709551614" });
+      const widest = "9".repeat(38);
+      const [wide] = await rows(
+         `SELECT '${widest}'::${CAN.bigIntegerSumType}::${CAN.bigIntegerSumCast}::VARCHAR AS s`,
+      );
+      expect(wide?.["s"]).toBe(widest);
+   });
+
    it("foldsTableNameCase: a quoted name resolves case-insensitively", async () => {
       await duck.runSQL(`CREATE TABLE "Folded" AS SELECT 1 AS v`);
       const found = await attempt(`SELECT v FROM "FOLDED"`);

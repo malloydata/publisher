@@ -79,8 +79,8 @@ describe.each([
    const isVersion = PKG === VERSIONED;
    const REFUSED = refusedWith(
       isVersion
-         ? "Set the connection back to the kind of database the version was published on, or publish a new version"
-         : "Set the connection back to the kind of database that the package was loaded on, or reload the package",
+         ? "Set the connection back to the kind of database that the version was published on, and the version answers again with no reload. Or publish a new version"
+         : "Set the connection back to the kind of database that the package was loaded on, and the package answers again with no reload. Or change its files to fit the new database, and reload the package",
    );
    const root = tempDir("changed-dialect-");
    const source = writeSourcePackage(VERSIONED, FILES);
@@ -205,9 +205,11 @@ describe.each([
             expect.arrayContaining(["by_sql", "orders"]),
          );
       }
+      // A package with no version is listed under `loadErrors`, as one that is stale.
       expect(await ask("/health/readiness?strict=true")).toMatchObject({
-         status: 200,
+         status: isVersion ? 200 : 503,
       });
+      expect(await ask("/health/readiness")).toMatchObject({ status: 200 });
    };
 
    beforeAll(async () => {

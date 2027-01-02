@@ -16,11 +16,12 @@ import type { JudgePick } from "./judge";
 import { unjudged, type RankedSource } from "./rerank";
 import {
    format,
-   joinedDescription,
+   populationNote,
    limitPicks,
    PERIOD_FIELD_REASON,
    type FormatArgs,
 } from "./format";
+import { describedWith } from "./response";
 import { joinedKey } from "./fields";
 import { PERIOD_TARGET } from "./group";
 import { ValueIndex } from "../index/values_index";
@@ -633,18 +634,20 @@ describe("format: joined fields and period fields", () => {
    });
 
    it("writes a joined field's description with no article that depends on the source's name, and ends its own doc as a sentence", () => {
-      expect(joinedDescription(undefined, "order_items", "products")).toBe(
+      const described = (doc: string | undefined, home: string, path: string) =>
+         describedWith(doc, populationNote(home, path));
+      expect(described(undefined, "order_items", "products")).toBe(
          "Reached from order_items through products, a left join: a row of order_items with no match keeps a null here, so grouping or counting by it follows order_items's rows.",
       );
       expect(
-         joinedDescription("Distinct customers", "overview", "customers"),
+         described("Distinct customers", "overview", "customers"),
       ).toStartWith(
          "Distinct customers. Reached from overview through customers, a left join: a row of overview",
       );
       expect(
-         joinedDescription("Name of the airport.", "flights", "origin"),
+         described("Name of the airport.", "flights", "origin"),
       ).toStartWith("Name of the airport. Reached from flights");
-      expect(joinedDescription("  ", "flights", "origin")).toStartWith(
+      expect(described("  ", "flights", "origin")).toStartWith(
          "Reached from flights",
       );
    });

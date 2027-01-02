@@ -22,6 +22,7 @@ import {
    recordBuildPlanComputeFailed,
 } from "../../materialization_metrics";
 import type { LoadPackageOutcome } from "../package/load/package_load_pool";
+import { redactSecrets } from "../../redaction";
 import { errMessage } from "../../utils";
 import { withheldFatalMessage } from "../../duckdb_fatal";
 import type { BuildPlanPackage } from "./domain/plan_input";
@@ -135,6 +136,12 @@ interface PlanRecord {
     * (`withheldKeysOf`): no manifest handed to Malloy holds one.
     */
    withheldKeys: ReadonlySet<string>;
+   /** See PackagePlan.sourceBases. */
+   sourceBases: PackagePlan["sourceBases"];
+   /** See PackagePlan.heldRollups. */
+   heldRollups: PackagePlan["heldRollups"];
+   /** See PackagePlan.unplanned. */
+   unplanned?: PackagePlan["unplanned"];
    /** See PackagePlan.freshnessFacts. */
    freshnessFacts: FreshnessFacts;
    /**
@@ -167,6 +174,8 @@ const EMPTY_RECORD: PlanRecord = {
    connectionDigests: {},
    rollupBases: {},
    withheldKeys: new Set(),
+   sourceBases: {},
+   heldRollups: {},
    freshnessFacts: noFreshnessFacts(),
    unboundAddresses: new Set(),
 };
@@ -204,6 +213,20 @@ interface PlanState {
    serving: PlanRecord | null;
    /** The last derivation failed. */
    failed: boolean;
+}
+
+/** `plan` with why each source is refused redacted: a plan that was saved holds it as the compile gave it. */
+function withRefusalsRedacted<P extends BuildPlan | null>(plan: P): P {
+   if (!plan?.refusedSources) return plan;
+   return {
+      ...plan,
+      refusedSources: Object.fromEntries(
+         Object.entries(plan.refusedSources).map(([id, refused]) => [
+            id,
+            { ...refused, message: redactSecrets(refused.message) },
+         ]),
+      ),
+   };
 }
 
 export class PlanLifecycle {
@@ -421,6 +444,21 @@ export class PlanLifecycle {
    get rollupsKeepingGates(): ReadonlySet<string> {
       return this.serving().rollupsKeepingGates;
    }
+   /** See PackagePlan.sourceBases. */
+   get sourceBases(): PackagePlan["sourceBases"] {
+      return this.serving().sourceBases;
+   }
+
+   /** See PackagePlan.heldRollups. */
+   get heldRollups(): PackagePlan["heldRollups"] {
+      return this.serving().heldRollups;
+   }
+
+   /** See PackagePlan.unplanned. */
+   get unplanned(): PackagePlan["unplanned"] {
+      return this.serving().unplanned;
+   }
+
    /** The base and grain of each refused rollup, by its sourceID. */
    get refusedRollups(): Record<string, RefusedRollup> {
       return this.serving().refusedRollups;
@@ -626,7 +664,7 @@ export class PlanLifecycle {
       outcome: PackagePlan<PackageAnnotationFinding>,
    ): PlanRecord {
       return {
-         plan: outcome.plan,
+         plan: withRefusalsRedacted(outcome.plan),
          materializePlans: outcome.materializePlans,
          rollupsKeepingGates: new Set(outcome.rollupsKeepingGates),
          refusedRollups: outcome.refusedRollups,
@@ -654,6 +692,9 @@ export class PlanLifecycle {
          connectionDigests: outcome.connectionDigests,
          rollupBases: rollupBasesOf(outcome.tables),
          withheldKeys: withheldKeysOf(outcome.addresses),
+         sourceBases: outcome.sourceBases,
+         heldRollups: outcome.heldRollups,
+         unplanned: outcome.unplanned,
          freshnessFacts: outcome.freshnessFacts ?? noFreshnessFacts(),
          unboundAddresses: new Set(),
       };
