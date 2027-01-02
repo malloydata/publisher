@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { databaseTableUnreadWarnings } from "./package_warnings";
-import type { BuildPlan } from "./domain/types";
+import type { BuildPlan, UnreadReason } from "./domain/types";
 import { testSourceID } from "../../test_helpers/test_file_url";
 
 /**
@@ -84,6 +84,35 @@ describe("databaseTableUnreadWarnings", () => {
          "It is read again at the next bind or manifest poll.",
       );
       expect(databaseTableUnreadWarnings([], plan, true)).toEqual([]);
+   });
+
+   it("says that a table a restart lost from the package's own in-memory DuckDB needs a new build, and says it of no other", () => {
+      const message = (connectionName: string, reason: UnreadReason) =>
+         databaseTableUnreadWarnings(
+            [{ sourceEntityId: "addr1", reason, tableName: "orders_t" }],
+            {
+               graphs: [],
+               sources: {
+                  [testSourceID("orders", "m.malloy")]: {
+                     name: "orders",
+                     sourceEntityId: "addr1",
+                     modelPath: "m.malloy",
+                     connectionName,
+                  },
+               },
+            } as unknown as BuildPlan,
+            false,
+         )[0].message;
+      const lost =
+         "It is read again at the next bind or manifest poll. The package's own DuckDB is in memory: if the server restarted since the build, the table is gone and needs a new build.";
+      // DuckDB answers the read of a table that is gone with an error.
+      expect(message("duckdb", "catalog_query_failed")).toEndWith(lost);
+      expect(message("duckdb", "not_found")).toEndWith(lost);
+      expect(message("duckdb", "timed_out")).not.toContain("new build");
+      expect(message("warehouse", "not_found")).not.toContain("new build");
+      expect(message("warehouse", "catalog_query_failed")).not.toContain(
+         "new build",
+      );
    });
 
    it("quotes the read's own error, its first line only and bounded", () => {
