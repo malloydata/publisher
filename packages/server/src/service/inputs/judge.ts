@@ -6,8 +6,8 @@
  *
  * The contract, the last observation and the connection's settings of the
  * moment go in; bound, waiting or broken comes out. It reads nothing, compiles
- * nothing and keeps nothing: a state is worked out each time and never stored,
- * so an edit of a connection, or a new reader, needs no event to be seen.
+ * nothing and keeps nothing, so an edit of a connection, or a new reader, needs
+ * no event to be seen. kept_verdicts.ts spares the same question twice.
  *
  * Only the contract's columns are compared, by the rule that a load's check
  * has (checkInferred), over the schema as Malloy reads it and the database's
