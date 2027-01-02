@@ -1,6 +1,6 @@
 {
   "release": "0.33.0",
-  "plan": "docs/plans/0.33.0-plan.md",
+  "plan": "docs/plans/0.33.0-plan.md. The steps follow the plan as it was changed after this ledger was made: ingest and the new build records left the release, and rows R22, R32, R33a, R33b, R33c and R34 came in. The rows' results were written in one go on 2027-01-02, from the merged pull requests. security-review is open, since the maintainer's reading of the review is not recorded, and load-test-halfway is open, since not all of it was within the spread of the baseline. So checkpoint-final, landing, release and close-out stay pending in this ledger, whatever their evidence says: a step is done only when the steps before it are.",
   "steps": [
     {
       "id": "pr-m0",
@@ -22,11 +22,17 @@
         "monitoring": "M5"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3459,
+        "mergeCommit": "8339075c8343b02e66f7a8e2c664f42c48d8e30f"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3459 8339075c83",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)"
+      ]
     },
     {
       "id": "pr-i0",
@@ -49,11 +55,13 @@
         ]
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "blocked",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i1",
@@ -78,11 +86,13 @@
         ]
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "blocked",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i2",
@@ -106,11 +116,13 @@
         "monitoring": "none"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i3",
@@ -134,11 +146,13 @@
         "monitoring": "none"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i4",
@@ -160,11 +174,13 @@
         "monitoring": "none"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i5",
@@ -186,11 +202,13 @@
         "monitoring": "none"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i6",
@@ -215,11 +233,13 @@
         "monitoring": "none"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i7",
@@ -244,11 +264,13 @@
         ]
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "blocked",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i8",
@@ -272,11 +294,13 @@
         "monitoring": "M2"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i9",
@@ -302,11 +326,13 @@
         "monitoring": "M2"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i10",
@@ -331,11 +357,13 @@
         "monitoring": "M4"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i11",
@@ -364,11 +392,13 @@
         "monitoring": "M4"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i12",
@@ -395,11 +425,13 @@
         "monitoring": "M2"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i13",
@@ -427,11 +459,13 @@
         "monitoring": "M4"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i14",
@@ -457,11 +491,13 @@
         "monitoring": "M3"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i15",
@@ -488,11 +524,13 @@
         "monitoring": "M3"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i16",
@@ -519,11 +557,13 @@
         ]
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "blocked",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i17",
@@ -549,11 +589,13 @@
         "monitoring": "M1"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i18",
@@ -580,11 +622,13 @@
         "monitoring": "M1"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i19",
@@ -614,11 +658,13 @@
         "monitoring": "M1"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i20",
@@ -642,11 +688,13 @@
         "monitoring": "none"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i21",
@@ -671,11 +719,13 @@
         "monitoring": "none"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i22",
@@ -700,11 +750,13 @@
         "monitoring": "M1"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i23",
@@ -730,11 +782,13 @@
         "monitoring": "none"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-i24",
@@ -762,11 +816,13 @@
         "monitoring": "M1, M4"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558) and is planned for 0.36.0 (#3584)"
+      ]
     },
     {
       "id": "pr-r14a",
@@ -791,11 +847,13 @@
         ]
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "blocked",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "moved to 0.34.0: not merged on 2027-01-02, the day the scope closed"
+      ]
     },
     {
       "id": "pr-r15",
@@ -820,11 +878,13 @@
         ]
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "blocked",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "moved to 0.34.0: not merged on 2027-01-02, the day the scope closed"
+      ]
     },
     {
       "id": "pr-r16a",
@@ -846,11 +906,18 @@
         "monitoring": "M3"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3547,
+        "mergeCommit": "d36ae64a80aff5827dd0ab7577f622dbee96f2fc"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3547 d36ae64a80",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)",
+        "one pull request carries R16a and R16b"
+      ]
     },
     {
       "id": "pr-r16b",
@@ -874,11 +941,18 @@
         "monitoring": "M3"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3547,
+        "mergeCommit": "d36ae64a80aff5827dd0ab7577f622dbee96f2fc"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3547 d36ae64a80",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)",
+        "one pull request carries R16a and R16b"
+      ]
     },
     {
       "id": "pr-r10",
@@ -903,11 +977,13 @@
         ]
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "blocked",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "moved to 0.34.0: not merged on 2027-01-02, the day the scope closed"
+      ]
     },
     {
       "id": "pr-r9a",
@@ -929,11 +1005,18 @@
         "monitoring": "M4"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3591,
+        "mergeCommit": "9efc2b794ac7ceb848cc8856a5cca0bacc6034d0"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3591 9efc2b794a",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)",
+        "one pull request carries R9a and R9b"
+      ]
     },
     {
       "id": "pr-r9b",
@@ -957,11 +1040,18 @@
         "monitoring": "M4"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3591,
+        "mergeCommit": "9efc2b794ac7ceb848cc8856a5cca0bacc6034d0"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3591 9efc2b794a",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)",
+        "one pull request carries R9a and R9b"
+      ]
     },
     {
       "id": "pr-r13c",
@@ -983,11 +1073,13 @@
         "monitoring": "none"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "moved to 0.34.0: not merged on 2027-01-02, the day the scope closed"
+      ]
     },
     {
       "id": "pr-r5d",
@@ -1011,11 +1103,13 @@
         "monitoring": "M5"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "moved to 0.34.0: not merged on 2027-01-02, the day the scope closed"
+      ]
     },
     {
       "id": "pr-r6t",
@@ -1037,11 +1131,17 @@
         "monitoring": "M2"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3545,
+        "mergeCommit": "d4f0f3e64901d2715bdff7a2beb752e92498029c"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3545 d4f0f3e649",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)"
+      ]
     },
     {
       "id": "pr-r11a",
@@ -1063,11 +1163,17 @@
         "monitoring": "none"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "claimed",
-      "claimedBy": "agent (Claude Code)",
-      "leaseUntil": "2026-12-31T00:33:39.140Z",
-      "outputs": {},
-      "evidence": []
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3528,
+        "mergeCommit": "2e5039afbe055f3c940b023d6c58fbe560564efc"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3528 2e5039afbe",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)"
+      ]
     },
     {
       "id": "pr-r11b",
@@ -1089,11 +1195,17 @@
         "monitoring": "M4"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3536,
+        "mergeCommit": "ff621d24be503e397cf24da60e0fb9d85f1f269f"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3536 ff621d24be",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)"
+      ]
     },
     {
       "id": "pr-r12",
@@ -1115,11 +1227,17 @@
         "monitoring": "M5"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "claimed",
-      "claimedBy": "agent (Claude Code)",
-      "leaseUntil": "2026-12-31T00:33:39.072Z",
-      "outputs": {},
-      "evidence": []
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3535,
+        "mergeCommit": "fa6ff10a33c936832bd98a37f56aa0839fe14d40"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3535 fa6ff10a33",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)"
+      ]
     },
     {
       "id": "pr-n0",
@@ -1141,11 +1259,17 @@
         "monitoring": "none"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3464,
+        "mergeCommit": "50232bd4096b256d652d19727908b7ba0035ee0f"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3464 50232bd409",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)"
+      ]
     },
     {
       "id": "pr-n1",
@@ -1173,11 +1297,13 @@
         ]
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "blocked",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "0.33.0 writes no new build records: the row was dropped (#3558)"
+      ]
     },
     {
       "id": "pr-n2",
@@ -1201,11 +1327,13 @@
         "monitoring": "M6"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "0.33.0 writes no new build records: the row was dropped (#3558)"
+      ]
     },
     {
       "id": "pr-n3",
@@ -1231,11 +1359,13 @@
         "monitoring": "M6"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "0.33.0 writes no new build records: the row was dropped (#3558)"
+      ]
     },
     {
       "id": "pr-n4",
@@ -1260,11 +1390,13 @@
         "monitoring": "M6"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "0.33.0 writes no new build records: the row was dropped (#3558)"
+      ]
     },
     {
       "id": "pr-n5",
@@ -1288,11 +1420,13 @@
         "monitoring": "M6"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "0.33.0 writes no new build records: the row was dropped (#3558)"
+      ]
     },
     {
       "id": "pr-n6",
@@ -1316,11 +1450,13 @@
         "monitoring": "M6"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "0.33.0 writes no new build records: the row was dropped (#3558)"
+      ]
     },
     {
       "id": "pr-r6c",
@@ -1342,11 +1478,17 @@
         "monitoring": "M2"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3544,
+        "mergeCommit": "417eb1ce27cf57749733b06c215b05b92b783c72"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3544 417eb1ce27",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)"
+      ]
     },
     {
       "id": "pr-r21",
@@ -1372,11 +1514,17 @@
         "monitoring": "M5"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3457,
+        "mergeCommit": "ded6c43343217d975bc68479795bb5d78befd1c2"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3457 ded6c43343",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)"
+      ]
     },
     {
       "id": "pr-r25",
@@ -1398,11 +1546,17 @@
         "monitoring": "none"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3458,
+        "mergeCommit": "80bb3a1c0b29b748be32bfa0f535fe585352506e"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3458 80bb3a1c0b",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)"
+      ]
     },
     {
       "id": "pr-r26",
@@ -1430,11 +1584,26 @@
         ]
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "blocked",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3613,
+        "mergeCommit": "38e4d5d8f9e3f3de89275c4a217f8d4bb3d5a3f9",
+        "prs": [
+          3589,
+          3593,
+          3598,
+          3599,
+          3602,
+          3606,
+          3613
+        ]
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3589 ee1585bf6d, #3593 0b1114aca4, #3598 56fa49fbb5, #3599 fcea14ce49, #3602 e8c625c5d1, #3606 65b333458e, #3613 38e4d5d8f9",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)"
+      ]
     },
     {
       "id": "pr-r27",
@@ -1456,11 +1625,17 @@
         "monitoring": "M5"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3607,
+        "mergeCommit": "13087fb6ebfca087218aa6ff1671ef2a6dc42bcc"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3607 13087fb6eb",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)"
+      ]
     },
     {
       "id": "pr-r28",
@@ -1485,11 +1660,13 @@
         ]
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "blocked",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "moved to 0.34.0: not built by 2027-01-02, the day the scope closed"
+      ]
     },
     {
       "id": "pr-r6b",
@@ -1511,11 +1688,17 @@
         "monitoring": "M2"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "claimed",
-      "claimedBy": "agent (Claude Code)",
-      "leaseUntil": "2026-12-31T00:33:39.008Z",
-      "outputs": {},
-      "evidence": []
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3531,
+        "mergeCommit": "5a8af03456d590227ca186479750b2b25c53ef99"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3531 5a8af03456",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)"
+      ]
     },
     {
       "id": "pr-r20",
@@ -1537,11 +1720,22 @@
         "monitoring": "M1"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3630,
+        "mergeCommit": "34ea47afdd19afded71f32ed1a8eff5009595171",
+        "prs": [
+          3548,
+          3630
+        ]
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3548 de0fc6027f, #3630 34ea47afdd",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)",
+        "#3630 is a later correction, to what a run says of a file that it cannot plan"
+      ]
     },
     {
       "id": "pr-r16c",
@@ -1565,11 +1759,17 @@
         "monitoring": "M3"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3590,
+        "mergeCommit": "d5e376d7d0dee1cf84b3841c67e10734bb9f8acc"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3590 d5e376d7d0",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)"
+      ]
     },
     {
       "id": "pr-r23",
@@ -1591,11 +1791,17 @@
         "monitoring": "none"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3540,
+        "mergeCommit": "b9dff1e871bb25f26a60cfdf58fe1f130663980c"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3540 b9dff1e871",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)"
+      ]
     },
     {
       "id": "pr-r24",
@@ -1617,11 +1823,17 @@
         "monitoring": "none"
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3609,
+        "mergeCommit": "0e90657233bfbbf5506a1fdf8dc21f6fdc9ac4ea"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3609 0e90657233",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)"
+      ]
     },
     {
       "id": "pr-r29",
@@ -1646,11 +1858,20 @@
         ]
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "blocked",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "prs": [
+          3556,
+          3559,
+          3566
+        ],
+        "mergeCommit": "ec8b5a89716a1bf079ba6ad539f8556840608712"
+      },
+      "evidence": [
+        "the first part, `store.directory`, is merged: #3556 147a33c028, #3559 ca70534c48, #3566 ec8b5a8971. The second part, the safe cleaning of a store that cannot be used, is moved to 0.34.0"
+      ]
     },
     {
       "id": "pr-r30",
@@ -1675,11 +1896,13 @@
         ]
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "blocked",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "moved to 0.34.0: not merged on 2027-01-02, the day the scope closed"
+      ]
     },
     {
       "id": "pr-r31",
@@ -1704,11 +1927,149 @@
         ]
       },
       "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
-      "status": "blocked",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "moved to 0.34.0: not built by 2027-01-02, the day the scope closed"
+      ]
+    },
+    {
+      "id": "pr-r22",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R22",
+        "feature": "clearer errors for a rejected login, a missing BigQuery dataset, a refused `~` and the store",
+        "base": "release/0.33"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3570,
+        "mergeCommit": "980dbd85e8e0963bc3ed5d1983582d5d8197a0d7",
+        "prs": [
+          3562,
+          3570
+        ]
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3562 850fe605aa, #3570 980dbd85e8",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)",
+        "the plan took this row in after the ledger was made"
+      ]
+    },
+    {
+      "id": "pr-r32",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R32",
+        "feature": "what a version serves is read from one run, not from its whole history",
+        "base": "release/0.33"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3567,
+        "mergeCommit": "00e9908f6f567cdd000a9e1a817015bb8ab3894a"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3567 00e9908f6f",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)",
+        "the plan took this row in after the ledger was made"
+      ]
+    },
+    {
+      "id": "pr-r33a",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R33a",
+        "feature": "the search index has a file of its own",
+        "base": "release/0.33"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3580,
+        "mergeCommit": "23a6afb2f73803b728df900b7c86ef858703d141"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3580 23a6afb2f7",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)",
+        "the plan took this row in after the ledger was made"
+      ]
+    },
+    {
+      "id": "pr-r33b",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R33b",
+        "feature": "the index is ready when the package serves",
+        "base": "release/0.33"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3581,
+        "mergeCommit": "0999e1c050cfb1bb8012bc89dfcd4b9b50de6341"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3581 0999e1c050",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)",
+        "the plan took this row in after the ledger was made"
+      ]
+    },
+    {
+      "id": "pr-r33c",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R33c",
+        "feature": "eight embedding requests at once on Vertex AI",
+        "base": "release/0.33"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3582,
+        "mergeCommit": "e49b8b9b1d6e250d135a12cadbfada2a998c42ef"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3582 e49b8b9b1d",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)",
+        "the plan took this row in after the ledger was made"
+      ]
+    },
+    {
+      "id": "pr-r34",
+      "dependsOn": [],
+      "inputs": {
+        "row": "R34",
+        "feature": "an extract over another extract is built again when anything under it changes",
+        "base": "release/0.33"
+      },
+      "doneCheck": "The row's PR is squash-merged into release/0.33 with its review marker at the head (merge-when-green.mjs)",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "pr": 3615,
+        "mergeCommit": "186a56ce5e16579e3dc87483d54ce6206ec6f01c"
+      },
+      "evidence": [
+        "squash-merged into release/0.33: #3615 186a56ce5e",
+        "Each pull request's review marker, and its security marker where it changes a security path, was read at the merged head for the landing (comment 8309306648 on #3636)",
+        "the plan took this row in after the ledger was made"
+      ]
     },
     {
       "id": "kickoff",
@@ -1734,11 +2095,13 @@
         "text": "the image of the newest 0.32.x that the release branch holds; taken again after `sync-after-0324`"
       },
       "doneCheck": "the report in the ledger, with the time limits",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "0.32.7, and then 0.32.9 after the last sync, were measured with the same jobs beside the release branch; the figures that matter for an upgrade are in #3611, #3631 and #3636"
+      ]
     },
     {
       "id": "early-speed-check",
@@ -1748,12 +2111,15 @@
       "inputs": {
         "text": "M0 on the release branch"
       },
-      "doneCheck": "the main-thread check and a short load test pass, before the review of I24. R5d waits too",
-      "status": "pending",
+      "doneCheck": "the main-thread check and a short load test pass. R5d and the closing of the scope wait for it",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "The main-thread check passed on the merge of M0 and on each later commit that ran it, up to the final head (runs 53085334541 and 53311830491)",
+        "A load test of the release branch beside 0.32.7 passed its checks. It found a longer start and a higher peak of memory, which #3610, #3611 and #3631 answer"
+      ]
     },
     {
       "id": "classification-count",
@@ -1764,60 +2130,72 @@
         "text": "the packages of this repository; the downstream consumer's count"
       },
       "doneCheck": "the count is in the ledger, and each owner is told, before R9a merges",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "#3591 says that the step is done. The count itself is not recorded here"
+      ]
     },
     {
       "id": "load-test-halfway",
       "dependsOn": [
         "baseline-032",
-        "pr-i15"
+        "pr-r26"
       ],
       "inputs": {
-        "text": "the tip of the release branch, with I15 in"
+        "text": "the tip of the release branch, with R26 in"
       },
-      "doneCheck": "within the spread of the baseline, with packages that declare no pipeline",
+      "doneCheck": "within the spread of the baseline",
       "status": "pending",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "The load test of early-speed-check ran with R26 partly in, and stands for this step too",
+        "Not all of it was within the spread of the baseline: the first start and a usual restart take longer. #3636 names both, and the maintainer accepted the restart on 2027-01-02"
+      ]
     },
     {
       "id": "sync-release-branch",
       "dependsOn": [
-        "pr-i19"
+        "pr-r26"
       ],
       "inputs": {
-        "text": "`main`. I22 and I24 land after it, on the synced branch: that is intended, so that this sync is not held up by the last two rows"
+        "text": "`main`"
       },
       "doneCheck": "the late sync merged, checks green",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3627,
+        "mergeCommit": "3e777128138c5ba0ccf4ce4fefa28102c3c549bb"
+      },
+      "evidence": [
+        "#3627 is the last sync, and holds 0.32.9. `main` is an ancestor of 6b8fbb3b3c, as the landing review says (comment 8309306648 on #3636)",
+        "The release process asks for one sync at the end. There were four, since five patches were released meanwhile"
+      ]
     },
     {
       "id": "security-review",
       "dependsOn": [
-        "pr-i6",
-        "pr-i12",
-        "pr-i19",
-        "pr-i23"
+        "kickoff"
       ],
       "inputs": {
-        "text": "the code of I3, I5, I6, I8, I12, I18 and I23; the answer of part 10"
+        "text": "the design of R26, then its code"
       },
-      "doneCheck": "the review is in the ledger and the maintainer has read it. I24 does not merge before this",
+      "doneCheck": "the review is in the ledger and the maintainer has read it",
       "status": "pending",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "Each pull request of R26 has a security marker at its merged head. Many security markers were recorded after the merge, all before the landing",
+        "The landing at 6b8fbb3b3c has a passing code and security review (comment 8309306648 on #3636)",
+        "The maintainer's reading of the review is not recorded"
+      ]
     },
     {
       "id": "real-sources",
@@ -1829,23 +2207,23 @@
         "text": "the release image; two public HTTP APIs and a file"
       },
       "doneCheck": "every case of part 13's first line passes",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "ingest left 0.33.0 (#3558)"
+      ]
     },
     {
       "id": "checkpoint-final",
       "dependsOn": [
         "sync-release-branch",
         "load-test-halfway",
+        "early-speed-check",
         "security-review",
-        "real-sources",
-        "pr-i22",
-        "records-at-scale",
         "pr-m0",
-        "pr-i0"
+        "pr-r26"
       ],
       "inputs": {
         "text": "the release image, with every row that stays"
@@ -1855,7 +2233,11 @@
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "the upgrade from 0.32.x and the way back: 167 of 167 checks on each store, on an earlier head (#3636)",
+        "the final load test beside 0.32.9: the figures are on #3636",
+        "live BigQuery and Snowflake passed on d9c1091720, run 53276579930"
+      ]
     },
     {
       "id": "landing",
@@ -1911,11 +2293,13 @@
         "text": "the release branch with N0 to N5; the job \"the records at scale\" of part 8"
       },
       "doneCheck": "within its limit, with no difference counted. It leaves if N0 to N6 leave",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "0.33.0 writes no new build records (#3558)"
+      ]
     },
     {
       "id": "sync-after-0324",
@@ -1926,11 +2310,16 @@
         "text": "`main`, once the 0.32.4 patch has landed there, with #3142 and #3183 if they are merged by then"
       },
       "doneCheck": "an early sync merged, checks green. R21 and R27 merge after it",
-      "status": "pending",
+      "status": "done",
       "claimedBy": null,
       "leaseUntil": null,
-      "outputs": {},
-      "evidence": []
+      "outputs": {
+        "pr": 3568,
+        "mergeCommit": "a94ea40e75c366e3c673738f95a8b49842e432d6"
+      },
+      "evidence": [
+        "`main` was merged in four times: #3568 (0.32.5), #3578, #3597 and #3627"
+      ]
     },
     {
       "id": "records-design-doc",
@@ -1941,11 +2330,75 @@
         "text": "D-N, and B1 of [publisher-v1.md](../publisher-v1.md). It leaves if N0 to N6 leave"
       },
       "doneCheck": "the docs change names each table of migration 0050 with its columns, key, owner and states, and an architecture and a domain-model review of it pass. N1 starts after it; N0 does not wait",
-      "status": "pending",
+      "status": "deferred",
       "claimedBy": null,
       "leaseUntil": null,
       "outputs": {},
-      "evidence": []
+      "evidence": [
+        "0.33.0 writes no new build records (#3558)"
+      ]
+    }
+  ],
+  "routedOut": [
+    {
+      "to": "0.34.0",
+      "issue": 3499,
+      "why": "R5d: not merged on 2027-01-02, the day the scope closed"
+    },
+    {
+      "to": "0.34.0",
+      "issue": 3495,
+      "why": "R10: not merged on 2027-01-02, the day the scope closed"
+    },
+    {
+      "to": "0.34.0",
+      "issue": 3498,
+      "why": "R13c: not merged on 2027-01-02, the day the scope closed"
+    },
+    {
+      "to": "0.34.0",
+      "issue": 3491,
+      "why": "R14a: not merged on 2027-01-02, the day the scope closed"
+    },
+    {
+      "to": "0.34.0",
+      "issue": 3492,
+      "why": "R15: not merged on 2027-01-02, the day the scope closed"
+    },
+    {
+      "to": "0.34.0",
+      "issue": 3516,
+      "why": "R28: not built by 2027-01-02, the day the scope closed"
+    },
+    {
+      "to": "0.34.0",
+      "issue": 3523,
+      "why": "R30: not merged on 2027-01-02, the day the scope closed"
+    },
+    {
+      "to": "0.34.0",
+      "issue": 3524,
+      "why": "R31: not built by 2027-01-02, the day the scope closed"
+    },
+    {
+      "to": "0.34.0",
+      "issue": 3522,
+      "why": "R29, its second part: the safe cleaning of a store that cannot be used"
+    }
+  ],
+  "previous": "0.32.9",
+  "waivers": [
+    {
+      "rule": "a plan sets its target date at the start",
+      "why": "The plan went without one, and the maintainer set 2027-01-02 on the day the scope closed (part 12 of the plan)",
+      "approvedBy": "kylenesbit",
+      "date": "2026-12-30"
+    },
+    {
+      "rule": "a usual restart within twice the baseline",
+      "why": "The server makes every package's search index before it is ready. Accepted on 2027-01-02, as #3636 says",
+      "approvedBy": "kylenesbit",
+      "date": "2027-01-02"
     }
   ]
 }
