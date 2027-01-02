@@ -50,7 +50,7 @@ import { logger } from "../../logger";
 import { type QueryCapSource } from "./query_cap_metrics";
 import { bigIntReplacer } from "./json_utils";
 import { wrapWithCorrectDrillMetadata } from "./drill_metadata";
-import { fillDeclaredRecordKeys } from "./result_records";
+import { fitRowsToSchema } from "./result_records";
 import { resultTimezones, type ColumnTimezones } from "./result_timezones";
 import {
    assertWithinModelByteLimit,
@@ -307,9 +307,12 @@ export function serializeWithinCaps(
    timezones?: ColumnTimezones;
 } {
    assertWithinModelRowLimit(result.totalRows, caps.maxRows, caps.source);
-   fillDeclaredRecordKeys(result);
+   asResultShape(result, () => fitRowsToSchema(result));
    const timezones = caps.timezones && resultTimezones(result, caps.timezones);
-   const wrapped = { ...wrapResultShape(result), sql: caps.sql };
+   const wrapped = {
+      ...asResultShape(result, () => wrapWithCorrectDrillMetadata(result)),
+      sql: caps.sql,
+   };
    const serialized = stringifyQueryResponse(
       caps.compact ? result.data.value : wrapped,
       result.totalRows,
@@ -322,15 +325,15 @@ export function serializeWithinCaps(
 }
 
 /**
- * Wrap the result, reading a value Malloy cannot convert as a row the
- * database returned that does not fit the result's schema
+ * Run a step of wrapping `result`, reading a value that cannot be converted
+ * as a row the database returned that does not fit the result's schema
  * ({@link ResultShapeError}, a 502), not as a server crash or the caller's
  * bad query. Any other throw (a bug in Publisher's own drill-metadata code,
  * say) is rethrown unchanged.
  */
-function wrapResultShape(result: Result): Malloy.Result {
+function asResultShape<T>(result: Result, step: () => T): T {
    try {
-      return wrapWithCorrectDrillMetadata(result);
+      return step();
    } catch (err) {
       if (!isValueConversionFailure(err)) throw err;
       logger.error("Query result does not fit its schema", {
@@ -343,8 +346,8 @@ function wrapResultShape(result: Result): Malloy.Result {
 
 /**
  * The messages Malloy's result wrapper (`API.util.wrapResult`, its
- * `mapValue` and `rowDataToNumber`) throws on a value its field's type
- * cannot hold.
+ * `mapValue` and `rowDataToNumber`) and `fitRowsToSchema` throw on a value
+ * its field's type cannot hold.
  */
 const VALUE_CONVERSION_MESSAGE =
    /^(?:Invalid (?:boolean|string|array) |Invalid record in result |Cannot convert \w+ to number: )/;

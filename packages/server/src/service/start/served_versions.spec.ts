@@ -356,6 +356,19 @@ it("answers from the table that a query began with, though a bind drops it meanw
    expect(await answer(before)).toMatchObject({ rows: LIVE });
 });
 
+it("answers no number of a stored table whose column became text", async () => {
+   const pkg = await server.publish(FILES);
+   await versions().setManifest(...KEY, await manifestFor(pkg));
+   for (const text of ["x0", ""]) {
+      await server.warehouse.runSQL(
+         `CREATE OR REPLACE TABLE kept_built AS SELECT 'east' AS region, '${text}' AS n`,
+      );
+      expect(await answer(await now())).toMatchObject({
+         refused: { name: "ResultShapeError" },
+      });
+   }
+}, 60_000);
+
 it("warns of a bound table that is not there, until a bind reads it", async () => {
    const pkg = await server.publish(FILES);
    const manifest = await manifestFor(pkg);
