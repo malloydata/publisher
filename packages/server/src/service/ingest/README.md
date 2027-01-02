@@ -1,0 +1,93 @@
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+
+# ingest
+
+## Purpose
+
+The host's side of the dlt child, the process that pulls a `#(pipeline)`
+source and stages its rows as Parquet. This directory holds the directories a
+run uses under `dlt.workDir`: it makes them, moves what the child staged to
+where the child cannot reach it, and removes them.
+
+Nothing calls it yet: Publisher starts no dlt child.
+
+The contract with the child is
+[`docs/dlt-child-protocol.yaml`](../../../../../docs/dlt-child-protocol.yaml).
+The design is [`docs/ingest-design.md`](../../../../../docs/ingest-design.md).
+
+It does not start or stop a child, decide when a run starts, or read a staged
+file's rows.
+
+## Interface
+
+**Public files:** `work_dir.ts`.
+
+- [`work_dir.ts`](./work_dir.ts):
+   - `prepareWorkDir`: the startup check and sweep, once this server holds its
+     store. The work directory starts closed: until this has succeeded,
+     `reopenWorkDir` throws.
+   - `reopenWorkDir`: tries each failed cleanup again, and throws
+     `WorkDirUnsafeError` while one still fails.
+   - `createRunDirs`, `emptyStaging`, `removeRunDirs`: a run's `RunDirs`, made,
+     emptied between two children, and removed.
+   - `claimStagedObjects`: takes the files of one completed range, once the run
+     is within its bound. `claimStagedObject` takes one, and `directoryBytes`
+     is what a directory occupies.
+   - `chmodDirectory`, and the errors `WorkDirUnsafeError`,
+     `StagedObjectError` and `StagingTreeTooLargeError`.
+
+## Domain model
+
+**`RunDirs`**: one run's two directories, both named
+`<run>-0-<pid>-<random>`. `staging` is the child's to write, with `out` inside
+it for the files it stages. `host` is Publisher's alone. The name is random, so
+a child cannot make a later run's directory first, and the pid says whose it is
+to a later sweep.
+
+**A claim** moves a staged file from `staging` to `host` before anything reads
+it, by rename, or by copy when another user owns the file, since that user may
+keep a descriptor it can write to. A copy stops at the size measured. A link,
+anything else that is not a regular file, a file with other links, a path
+outside `out` and a file that changed meanwhile are refused.
+`StagedObjectError` carries the build-failure code, and its message never holds
+the path, which is the child's text.
+
+**A failed cleanup closes the work directory.** What an earlier child left could
+be read by the next one, so no run may start while any of it remains: the
+failure is kept and `reopenWorkDir` tries it again. To recover, fix what the
+logged code says or remove the directory by hand: the warning's `entry` is its
+name under `staging/` or `host/`. The next run opens the work directory again,
+with no restart. A warning with no `entry` is about something the child named,
+or about the whole subtree.
+
+**The startup sweep** removes all of `staging`, and in `host` only names a run
+makes. It leaves the directories of a process that is still running. It runs
+only when this server holds its store, so a server waiting to take over leaves
+the running one's files alone.
+
+## Architecture
+
+| File                           | Holds                                                    |
+| ------------------------------ | -------------------------------------------------------- |
+| [`work_dir.ts`](./work_dir.ts) | The run directories, the claims, the sweep and the retry |
+
+**No symbolic link is followed at any level.** A directory is opened with
+`O_NOFOLLOW`, and on Linux it is read through its descriptor, so a path the
+child swaps afterwards is not followed.
+
+**Persistence and concurrency.** Nothing is stored. The `dltWorkDir` lock
+(`service/locks/`) lets one removal run at a time, a retry's or a run's own, so
+two never work on one tree at once.
+
+**Dependencies in:** `error_code`, `logger`, `settings`, `service/core/`
+(`bounded_file_copy.ts`, `pid_owner.ts`) and `service/locks/`.
+
+**Dependencies out:** none yet.
+
+## Where to start reading
+
+1. [`work_dir.ts`](./work_dir.ts): `createRunDirs`, then `claimStagedObject`.
+2. [`work_dir.ts`](./work_dir.ts): `prepareWorkDir` and `WorkDirClosure`.

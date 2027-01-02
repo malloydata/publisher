@@ -131,6 +131,7 @@ export const SECURITY_PATHS = [
   "/packages/server/src/boot/admin_server.ts", // admin listener
   "/packages/server/src/listener_auth.ts", // bearer tokens on every listener
   "/packages/server/src/service/server_root/health.ts", // what the health routes answer
+  "/packages/server/src/service/ingest/", // starts the dlt child, checks what it says and stages
   // Factory gate: the scripts, rules and briefs that decide what merges.
   "/scripts/release/review-tier.mjs", // sets the review depth and the checks
   "/scripts/release/golden-specs.mjs", // sets the checks a golden needs
@@ -161,11 +162,16 @@ export const SECURITY_PATHS = [
 ];
 
 /**
- * Factory gate paths whose files land in a PR not yet merged. They count as
- * security paths now; the drift spec does not require them to exist. Move
- * each one to SECURITY_PATHS when its file lands. Empty while none is pending.
+ * Paths whose files land in a PR not yet merged. They count as security paths
+ * now; the drift spec does not require them to exist. Move each one to
+ * SECURITY_PATHS when its files have landed. Empty while none is pending.
  */
-export const PENDING_SECURITY_PATHS = [];
+export const PENDING_SECURITY_PATHS = [
+  "/packages/server/dlt/", // the dlt child: reads secrets, calls the source
+  "/docker/dlt/", // the image that isolates the dlt child
+  "/packages/server/src/service/credentials/", // the credentials a pull sends
+  "/packages/server/src/service/pipelines/credential_auth.ts", // which credential fields are not secret
+];
 
 /**
  * The paths a PR of ours may not change without the maintainer's approval at
@@ -228,7 +234,7 @@ export const ASK_PATHS = [
   "/scripts/release/agent-identities.json",
 ];
 
-/** Every security path: the confirmed list and the pending gate files. */
+/** Every security path: the confirmed list and the pending paths. */
 export const ALL_SECURITY_PATHS = [
   ...SECURITY_PATHS,
   ...PENDING_SECURITY_PATHS,

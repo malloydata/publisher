@@ -18,7 +18,13 @@ import { runFresh } from "./held";
 import { Lock } from "./lock";
 import { LOCK_RANKS } from "./ranks";
 
-export { BoundedSemaphore, KeyedLock, Lock, type Release } from "./lock";
+export {
+   BoundedSemaphore,
+   KeyedLock,
+   Lock,
+   releaseUnlessAborted,
+   type Release,
+} from "./lock";
 export { checkLockOrder, heldLocks, LockOrderError } from "./held";
 export { LOCK_RANKS, type LockKind } from "./ranks";
 

@@ -72,7 +72,8 @@ info:
       `staging.dir/dlt` (dlt's own files: `DLT_DATA_DIR`, its pipelines, `TMPDIR`) and `staging.dir/out` (the staged
       objects), and between two child calls of one process it empties `staging.dir` and makes them again. The child
       points `HOME`, dlt's project directory and its working directory at one fresh temporary directory of its own (never staging, never inherited), so no `.dlt/secrets.toml` or `config.toml` of an operator's is read, and removes it on exit.
-    - Keep the staging tree under 32 directory levels: the host removes no deeper.
+    - Keep the staging tree to 32 directory levels under `staging.dir`: the host sums no deeper, and fails the range
+      `ingest-staging-full`.
     - A source's own temporary directories (under `TMPDIR`, which the child points into `staging.dir/dlt`) must be
       group-writable, or the host cannot remove them after a kill and a killed run can leave them behind; a temporary
       file made with `tempfile.mkstemp` directly in `TMPDIR` is fine, since the directory is group-writable.

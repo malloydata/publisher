@@ -684,8 +684,8 @@ enforces or keeps secret get three other controls:
   CI and the release scripts that merge, mark or publish, the image, migrations, and the listener
   and MCP boundaries, and the factory gate's own files: `review-tier.mjs`, this list,
   `branch-watch.mjs`, the ledger, REVIEW.md, the `pr-review` and `release-run` briefs and this
-  document. Gate files from PRs not merged yet are in `PENDING_SECURITY_PATHS`, which count already
-  and move to the main list when they land. Additions follow the 24-hour default rule
+  document. Paths whose files are in PRs not merged yet are in `PENDING_SECURITY_PATHS`, which count
+  already and move to the main list when their files have landed. Additions follow the 24-hour default rule
   ([Decisions](#decisions)).
 - **The release review reads them first.** The surface report opens with every security-path
   change, PR by PR (section 3).

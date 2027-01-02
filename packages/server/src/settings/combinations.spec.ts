@@ -53,6 +53,18 @@ describe("settings that cannot be used together", () => {
       ).toEqual([]);
    });
 
+   it("refuses dlt.command on Windows alone, naming the variable", () => {
+      const env = { PUBLISHER_DLT_COMMAND: "python,dlt_sync.py,sync" };
+      const messages = (platform: NodeJS.Platform, given = env) =>
+         settingCombinationErrors(load(given), platform).map((e) => e.message);
+      expect(messages("win32")).toEqual([
+         "dlt.command (PUBLISHER_DLT_COMMAND) is set, but the dlt child needs process groups, which Windows does not offer. Unset it, or run Publisher on Linux or macOS.",
+      ]);
+      expect(messages("linux")).toEqual([]);
+      expect(messages("darwin")).toEqual([]);
+      expect(messages("win32", { PUBLISHER_DLT_COMMAND: "" })).toEqual([]);
+   });
+
    it("takes either backend when its settings are complete, and a URL alone under duckdb", () => {
       for (const env of <Record<string, string>[]>[
          {},
