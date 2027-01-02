@@ -20,7 +20,8 @@ If you skip 0.32, read the [0.32 guide](../../upgrading-to-0.32.md) first.
 1. On 0.32.x, run the [checks](#4-check-before-you-upgrade). Correct the models and each `publisher.json` that they
    find, and publish them as new versions: a version that is published never changes.
 2. Raise the time that your platform allows for a start. The first start on 0.33.0 compiles every version that is not
-   archived, before the server is ready.
+   archived, before the server is ready. Every later start is ready later than on 0.32.x too, by about 0.2 seconds for each
+   package, since the search indexes are made first.
 3. Upgrade, and wait until `GET /health/readiness` answers 200.
 4. Coming from 0.32.7 or earlier, build again each `#(extract)` that reads a stored table which does not give a field
    as live does: the row on it under [API clients and hosts](#2-api-clients-and-hosts) says which. Their old copies are
