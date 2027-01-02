@@ -39,6 +39,13 @@
 // done. A new start is refused while one is in progress, and a start for a
 // main commit whose sync PR is already open reports that PR.
 //
+// A start is also refused while the sync branch is left locally, or on
+// `origin` from a sync PR closed unmerged. A fix to a sync goes into the merge
+// commit itself, before the first push: `git commit --amend --no-edit`, then
+// `--finish`. A second commit makes the PR something other than a merge of
+// `main`, so it is reviewed and squashed like any PR. The ledger step is done
+// with the PR's number (`ledger.mjs done sync-release-branch --pr <n>`).
+//
 // `--version` defaults to the newest `v*` tag on `origin/main`. `--dry-run`
 // reports whether the merge is clean (`git merge-tree`) and changes nothing.
 // The working tree must be clean to start. merge-when-green.mjs merges a sync

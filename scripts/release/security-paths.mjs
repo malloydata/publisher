@@ -7,9 +7,8 @@
 // minor's surface report read. docs/release-process.md, "Security paths", is
 // the prose.
 //
-// Confirmed by the maintainer 2026-12-20. Additions follow the 24-hour default
-// rule (process-decisions.md); the factory gate's own files were added under
-// it the same day.
+// Confirmed by the maintainer 2026-12-20. A change to this list waits for the
+// maintainer: this file is on ASK_PATHS, below.
 //
 // A PR into release/<minor> that touches one of these is high tier and needs
 // a passing agent security review at its head

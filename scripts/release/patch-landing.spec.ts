@@ -182,6 +182,11 @@ describe("a patch's limits", () => {
     );
     const found = on(["fix(server): a (#11)", "fix: d (#14)", "fix!: e (#15)"]);
     expect(found).toContain("no `fix-` step names in outputs.pr: #14, #15");
+    // The Release check only warns about these titles, so they can reach a branch.
+    expect(
+      on(["Fix: f (#16)", "fix (server): g (#17)", "fix:h (#18)", "fix(): i"]),
+    ).toContain('outputs.pr: #16, #17, #18, "fix(): i"');
+    expect(on(["fix: j"])).toContain('outputs.pr: "fix: j"');
     // A step with another name does not count toward the five.
     expect(
       on(

@@ -74,7 +74,7 @@
 // Otherwise exit 3 ("flagged for the maintainer") when anything is flagged,
 // and 0 ("nothing flagged") when nothing is. The landing's approval reads the
 // flagged section first, for a patch too (docs/release-process.md). Exit 2 is a usage
-// error. docs/release-process.md has the comment conventions.
+// error. markers.mjs has the comment conventions.
 //
 // A release branch's report also names its open landing PR, if any, and says
 // whether the tip merges into `origin/main` cleanly (`git merge-tree`); a
@@ -417,7 +417,8 @@ function headProblem({ pr, entry, io, fullRepo }) {
  * tested tree, and the branch had that same tree after the last squash; the
  * security paths each squash changed; the checks the whole batch derives; and
  * that each PR had the reviewed head and carries its own passing markers there
- * (markerProblems). That the merged head is the reviewed change moved onto the
+ * (markerProblems). A comment that begins `Batch record withdrawn` voids the
+ * record. That the merged head is the reviewed change moved onto the
  * tip, and what the check run concluded, is the record's word.
  */
 function verifyBatch({

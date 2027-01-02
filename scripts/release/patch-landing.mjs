@@ -18,7 +18,8 @@
 // yes. A missing or unreadable ledger is a problem, never a pass, and so is one
 // that `ledger.mjs validate` refuses, that lists no fix, or that has a pattern
 // for a named exception. Each `fix` pull request on the branch and not on `main`
-// must be the `outputs.pr` of a `fix-` step. Whether a fix is user-visible, and
+// must be the `outputs.pr` of a `fix-` step; a fix with another title, such as
+// `perf`, `chore` or `hotfix`, is not caught. Whether a fix is user-visible, and
 // the fixes that reached `main` another way, are what the ledger declares.
 //
 // Exit status: 0 it keeps to both, 1 it does not (each problem is printed), 2 a
@@ -41,6 +42,7 @@ import {
   isTransient,
   TransientError,
 } from "./required-checks.mjs";
+import { parseTitle, prNumberOf } from "./titles.mjs";
 
 const ROOT = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -56,6 +58,12 @@ const failingIds = (report) =>
     ),
   );
 
+/** Whether a commit's title says it is a fix; the Release check only warns about a title it cannot read. */
+function isFix(subject) {
+  const title = parseTitle(subject);
+  return title ? title.type === "fix" : /^\s*fix/i.test(subject);
+}
+
 /** The `fix` commits among `subjects` whose pull request no `fix-` step of the ledger names. */
 function unnamedFixes(ledger, subjects) {
   const named = new Set(
@@ -64,8 +72,8 @@ function unnamedFixes(ledger, subjects) {
       .map((s) => `#${s.outputs.pr}`),
   );
   return subjects
-    .filter((s) => /^fix(?:\([^)]*\))?!?:/i.test(s))
-    .map((s) => /\((#\d+)\)$/.exec(s)?.[1] ?? `"${s}"`)
+    .filter(isFix)
+    .map((s) => (prNumberOf(s) ? `#${prNumberOf(s)}` : `"${s}"`))
     .filter((pr) => !named.has(pr));
 }
 
@@ -169,8 +177,8 @@ export function checkPatch({ version, head, gh = ghRun, cwd = ROOT }) {
   try {
     const ledger = JSON.parse(r.stdout);
     const line = `refs/tags/v${version.split(".").slice(0, 2).join(".")}.*`;
-    git(["fetch", "-q", "origin", "refs/heads/main"]);
-    const main = git(["rev-parse", "FETCH_HEAD"]).trim();
+    const main = "refs/remotes/origin/main";
+    git(["fetch", "-q", "origin", `+refs/heads/main:${main}`]);
     git(["fetch", "-q", "origin", head, `${line}:${line}`]);
     const prev = previousTag(version, git(["tag", "-l"]).split("\n"));
     const { before, after } = snapshotsAt({ prev, head, cwd });
