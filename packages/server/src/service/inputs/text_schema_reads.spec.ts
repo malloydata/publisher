@@ -107,6 +107,7 @@ const KINDS: Record<
    databricks: {
       connection: (send) =>
          over(DatabricksConnection, "databricks", {
+            ensureConnected: async () => {},
             executeRaw: async (sql: string) => (send(sql), []),
          }),
       sends: [
