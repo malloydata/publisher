@@ -99,7 +99,8 @@ A query moves through six stages, each a method of `ModelServing`:
   and byte caps; [`query_cap_metrics.ts`](./query_cap_metrics.ts) counts a 413.
 - **Result fixes**: [`drill_metadata.ts`](./drill_metadata.ts) corrects the
   drill metadata Malloy writes; [`result_records.ts`](./result_records.ts)
-  fills a record's declared keys missing from a row;
+  fills a record's declared keys missing from a row, and refuses text in a
+  column of numbers;
   [`live_big_integers.ts`](./live_big_integers.ts) and
   [`live_float4.ts`](./live_float4.ts) render a stored answer's big integers
   and `real` values as live Postgres gives them;

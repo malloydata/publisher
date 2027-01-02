@@ -10,11 +10,16 @@
  *    NULL-valued key.
  * B. A value that does not fit its declared type throws an untyped error
  *    (here a `RangeError`) with no code and no field path.
+ * C. Text in a number column that does not read as a number is no error:
+ *    it becomes `NaN` (null in JSON), and empty text becomes 0.
  *
  * Malloy issues: malloydata/malloy#3249 (A) and malloydata/malloy#3327 (B).
- * When A fails, delete Publisher's `result_records.ts fillDeclaredRecordKeys`;
+ * When A fails, delete what
+ * `result_records.ts fitRowsToSchema` fills;
  * when B fails, delete the message and stack-frame matching in
- * `query_execution.ts isValueConversionFailure` for the error's code.
+ * `query_execution.ts isValueConversionFailure` for the error's code;
+ * when C fails (malloydata/publisher#3576), delete `result_records.ts
+ * refuseText`.
  */
 
 import { API, SingleConnectionRuntime } from "@malloydata/malloy";
@@ -70,6 +75,18 @@ describe("Q6: wrapping a result", () => {
          name: "RangeError",
          message: "Invalid Date",
          code: undefined,
+      });
+   });
+
+   it("C. makes a number of text that is none", async () => {
+      const result = await materializer
+         .loadQuery("run: s -> { select: x is 1, y is 2 }")
+         .run();
+      Object.assign(result.data.rawData[0], { x: "x0", y: "" });
+      expect(API.util.wrapResult(result).data).toMatchObject({
+         array_value: [
+            { record_value: [{ number_value: NaN }, { number_value: 0 }] },
+         ],
       });
    });
 });

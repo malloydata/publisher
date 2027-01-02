@@ -4,9 +4,10 @@
 import type { Result } from "@malloydata/malloy";
 
 /**
- * Give every record in a result each key its declared type names, as null
- * where the row omits it. Does nothing when Malloy's internal result shape is
- * not the one read here.
+ * Make the rows of a result fit the types it declares, in one pass: a key that
+ * a record omits is null, and text that is no number in a column of numbers is
+ * refused ({@link refuseText}). Does nothing when Malloy's internal result
+ * shape is not the one read here.
  *
  * A record's declared keys are not always in every row. Malloy infers the
  * keys of a Snowflake OBJECT (or a VARIANT holding objects) by sampling the
@@ -22,7 +23,7 @@ import type { Result } from "@malloydata/malloy";
  * The rows are changed in place, so the full and the compact answer both
  * carry the keys.
  */
-export function fillDeclaredRecordKeys(result: Result): void {
+export function fitRowsToSchema(result: Result): void {
    const root = resultRoot(result);
    if (root?.fields === undefined) return;
    const rows: unknown[] = result.data.rawData;
@@ -80,7 +81,9 @@ function fillFields(
  */
 function fillValue(value: unknown, type: ResultType): unknown {
    if (value === null || value === undefined) return value;
-   if (type.type === "record" && type.fields) {
+   if (type.type === "number") {
+      if (typeof value === "string" && !readsAsNumber(value)) refuseText(type);
+   } else if (type.type === "record" && type.fields) {
       if (!isPlainObject(value)) return null;
       fillFields(value, type.fields, true);
    } else if (type.type === "array" && Array.isArray(value)) {
@@ -97,6 +100,31 @@ function fillValue(value: unknown, type: ResultType): unknown {
       }
    }
    return value;
+}
+
+/**
+ * Whether Malloy's `Number(text)` is the number that `text` says. Drivers give
+ * big integers and decimals as text, to keep their digits.
+ */
+function readsAsNumber(text: string): boolean {
+   const number = Number(text);
+   // Of blank text too, `Number` makes 0.
+   if (number === 0) return text.trim() !== "";
+   return !Number.isNaN(number) || NOT_FINITE.test(text);
+}
+
+/** As databases spell them. */
+const NOT_FINITE = /^[+-]?(?:nan|inf|infinity)$/i;
+
+/**
+ * The column became text in the database after the model was compiled. Malloy
+ * would answer null, or 0, for what it holds (malloydata/publisher#3576). Worded
+ * as Malloy's own refusal of a value; it goes to the log, so it has no value.
+ */
+function refuseText({ as, name }: ResultType): never {
+   throw new Error(
+      `Cannot convert string to number: ${as ?? name ?? "an array's element"}`,
+   );
 }
 
 function isPlainObject(value: unknown): boolean {
