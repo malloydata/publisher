@@ -368,7 +368,8 @@ goes on where it was). The head of each file lists its options.
 **An idle server.** `whole.ts` also says what the server uses with nothing asked, over `--idle-s`
 seconds (240 by default) after the last query: the average, and the spread over steps of five seconds.
 An idle server works in short bursts, so compare two servers over minutes; a window of seconds says
-mostly whether a burst fell in it.
+mostly whether a burst fell in it. Compare the median of three runs of each: runs of one build differ by
+up to about 30%.
 
 **Compiles while serving.** A server that is ready should compile a model only for a reason it can
 name, and never one it compiled before. `publisher_model_compiles_total` counts compiles by reason

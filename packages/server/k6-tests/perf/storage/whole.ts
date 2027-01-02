@@ -103,6 +103,7 @@ const { queried: warm, count, probed } = held;
 const run = num("run", 1);
 const workers = num("workers", 4);
 const idleS = num("idle-s", 240);
+if (!(idleS > 0)) throw new Error("--idle-s is a number of seconds above 0");
 // Four versions of the size measured and a tiny latest, so that a start loads only the tiny ones.
 const per = 4;
 const out = new Results(path.join(o.out, labelOf(o.kind), "whole"));
@@ -163,10 +164,11 @@ for (const size of arg("sizes", "small,medium,large").split(",")) {
          await server.cold(cold);
          for (const v of cold.slice(0, warm)) right(await askTag(server, v));
          const steps: { cpu: number; main: number }[] = [];
+         const stepCount = Math.ceil(idleS / 5);
          const from = { cpu: server.cpu(), at: Date.now() };
          let last = { ...from, main: main(server) };
-         while (last.at - from.at < idleS * 1000) {
-            await sleep(Math.min(5000, from.at + idleS * 1000 - last.at));
+         while (steps.length < stepCount) {
+            await sleep((idleS * 1000) / stepCount);
             const now = {
                cpu: server.cpu(),
                main: main(server),
