@@ -35,8 +35,8 @@ name the blocked step in your report.
   `git worktree prune`, which drops the record of commits that are still recoverable.
 - **Base on `main`**, or on `release/<minor>` for a PR into that branch. A sync of `main` into a
   release branch is branched by `scripts/release/sync-release-branch.mjs` itself, from
-  `release/<minor>`. Do not stack a draft on an unmerged release PR unless the code cannot compile
-  without it or the two are in one
+  `release/<minor>`. Do not stack a draft on an unmerged release PR unless it needs that
+  PR's code, which has then passed its review (and its security review on a security path), or the two are in one
   [batch](../../../docs/release-process.md#batches-of-prs-that-share-files); then say so, with the PR number, in the body.
 
 ## Pushing

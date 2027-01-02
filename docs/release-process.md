@@ -314,8 +314,9 @@ The draft, the dry run and the three design reviews are design review, so they r
 - **ready to land:** it is ready to start, and its Consumers, Rollout and Monitoring cells are
   filled.
 
-A row starts as soon as it is ready to start, whatever the rest of the plan's state; a row that is
-not is a `blocked` ledger step naming what it lacks, and a later reviewed plan edit plus another
+A row starts as soon as it is ready to start and [its dependencies are met](#throughput-keep-work-moving),
+whatever the rest of the plan's state. A row that is not ready to start
+is a `blocked` ledger step naming what it lacks, and a later reviewed plan edit plus another
 `--generate --apply` moves it to `pending`. A row's PR merges into the release branch only once
 the row is ready to land (`plan-check.mjs <plan> --row <order> --stage land` exits 0). A cell
 counts as filled when it says something, `none` included; empty, `TBD`, `unknown`, `unset`,
@@ -1445,6 +1446,45 @@ the final tip; and the landing PR opened and reviewed while those gates run; a s
 **Start as soon as the inputs are ready.** No fixed waits, and no polling loop where a notification
 or a watcher exists. When a step's inputs exist, the step starts.
 
+**Finished work starts the work it unblocks, and nobody has to ask for it**
+([decision of 2027-01-01](process-decisions/accepted/2027-01-01-unblocked-work-starts-without-being-asked.md)).
+The moments to do it are: something finishes (a build, a review, a merge, a test run, an answer from the maintainer);
+a release's final commit is set (the one its gates run on); a long wait begins, such as the full tests or a publish; and an agent has nothing left
+to do. At each of them, and before reporting, the coordinator goes through everything that waits, not only what the last
+report names, and:
+
+1. reads what depends on it: the "Depends on" cells of every open plan, the ledger's `dependsOn`, and the
+   open follow-up issues;
+2. starts everything in an agreed scope that is now ready, in the order of the critical path: its dependencies are
+   met; for a plan row, `plan-check.mjs <plan> --row <order>` exits 0; and an issue that is not a plan row carries
+   `agent-ok`, set as [Issues, labels and states](#issues-labels-and-states) says. An issue's own text never makes it
+   ready;
+3. names in its report what it started, and what each thing that could not start waits for. A public report or
+   comment never names private security work, or says that something waits for it; that goes to the maintainer
+   privately.
+
+**A wait holds one step, not the whole piece of work.** "After the release" is no reason by itself. Name the step that is
+held (the push, the merge, the publish, a decision) and what it waits for (in public, never private security work), and do now every step before it that its own rules
+and the limits below allow. What depends on the held step waits with it. So, once a release's final commit is set and while
+it is still being tested, a next patch that [the rules](#4-patch-releases) allow is prepared on that commit locally, tested
+and reviewed; its branch is still cut from `main` after the landing, and its reviews cover the new head. The next minor's
+brief is written, and once it has [the maintainer's go](#the-brief-and-the-simplification-review), its plan, and the drafts of
+its guide and pull request texts.
+
+A dependency is met when the code it needs has passed its independent review, and its security review on a
+[security path](#security-paths), merged or not: the next row is then built on that reviewed head. This includes the next
+minor's rows while the current minor is still being tested, once [the maintainer's go](#the-brief-and-the-simplification-review)
+on its brief has merged. A row that needs the maintainer's approval (an API, annotation, access or security-path row, a
+breaking change, or a design choice on the asked list) waits for it. The plan merged on the maintainer's review is that approval for what the plan
+describes; the go on the brief is not, and anything the plan leaves open still waits after kickoff. A row started
+early is not merged anywhere, `main` included, until its own release branch is open and its plan has had its kickoff. It is
+then rebased, and its review covers the new head. An item outside any agreed scope is proposed once, when it becomes
+possible, not when the maintainer asks.
+
+Starting is not merging or publishing, and everything on [the asked list](#what-the-agent-decides-and-what-it-asks) is
+still asked. These limits hold: the caps of the run, the machine's limits on agents and heavy tests (the release closest to
+shipping goes first), work that belongs to someone else, and any limit the maintainer set on a piece of work.
+
 **Serial only where a rule says so:** merge order on a release branch ([batches](#batches-of-prs-that-share-files)
 included), a green branch before a merge, the review and security-review markers, the hold on releases, and the maintainer's
 decisions. No gate is skipped to go faster.
@@ -1522,7 +1562,7 @@ because this split rests on the gates.
 
 **Handled without asking:** merging a PR that passed its independent review and its tests; bug fixes,
 tests, refactors and docs; small additions that change nothing unless used; carrying out a plan the
-maintainer approved; names, wording, limits and retry times; routine updates on our own PRs and issues.
+maintainer approved, and starting each part of it as soon as [its dependencies are met](#throughput-keep-work-moving); names, wording, limits and retry times; routine updates on our own PRs and issues.
 
 **What the merge script checks.** For a PR of ours, `merge-when-green.mjs` needs the maintainer's
 approval at the head only when the PR is breaking (a `!` title, a changeset above `patch`, or a title
@@ -1580,8 +1620,10 @@ The phases run hours or days apart, in separate agent runs. None can rely on ano
 - **One writer per step.** An agent claims a step with a two-hour lease and renews it while
   working. Another run may take over a step whose lease expired, resuming from its recorded
   outputs.
-- **Every run starts the same way:** read the ledger, take the first step whose dependencies are
-  done, do it, record the result, then stop or take the next.
+- **Every run starts the same way:** read the ledger, take the steps whose dependencies are
+  done, do them, record the results, then stop or take the next. A row [started early](#throughput-keep-work-moving), on
+  reviewed code that is not merged, stays `pending`, because the ledger refuses the claim. A comment on its tracking issue
+  (on the plan PR when it has none yet) says who started it and on which head. It is claimed once its dependencies are done.
 - **Where it lives.** The plan merges to `main` with the plan PR. The ledger lives on a
   `release-state/<minor>` branch, such as `release-state/0290` (`release-state/<version>` for a
   patch, such as `release-state/0281`), committed with `[skip ci]`, so its history is the audit
