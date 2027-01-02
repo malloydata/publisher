@@ -25,6 +25,7 @@ import { VersionMaker } from "../compile/saves/version_maker";
 import { NO_PEERS } from "../connections/connection_digest_peers";
 import { recordConnectionType } from "../connections/connection_type";
 import type { StartingEnvironment } from "../environment/environment";
+import { newSchemaWaits } from "../extracts/extract_binding";
 import { decodeContract } from "../inputs/contract";
 import { PackageLoadPool } from "../package/load/package_load_pool";
 import { hashPackageTreeWithFiles } from "../versions/package_content_hash";
@@ -106,6 +107,7 @@ const environment = async (): Promise<StartingEnvironment> => {
    );
    return {
       environmentName: "env",
+      waits: newSchemaWaits(),
       tableMoves: () => "refuse",
       versions: async () => [
          {

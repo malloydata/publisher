@@ -34,6 +34,7 @@ import {
    underBigQueryProject,
 } from "../../connections/connection_type";
 import type { StartingEnvironment } from "../../environment/environment";
+import { newSchemaWaits } from "../../extracts/extract_binding";
 import { Capture, contractText } from "../../inputs/capture";
 import { decodeContract, type VersionContract } from "../../inputs/contract";
 import { ContractSchemas } from "../../inputs/contract_schemas";
@@ -575,6 +576,7 @@ describe("a version that a start makes from such a contract, with the warehouse 
          lookupConnection: async () => opened as Connection,
       }));
       const environment: StartingEnvironment = {
+         waits: newSchemaWaits(),
          environmentName: "e",
          tableMoves: () => "refuse",
          versions: async () => [

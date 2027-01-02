@@ -3447,7 +3447,8 @@ const checkOpens = new AsyncLocalStorage<Map<string, Promise<Connection>>>();
  * ({@link ExtractPlanWaits}).
  */
 const schemaWaits = new AsyncLocalStorage<SchemaWaits>();
-const newSchemaWaits = () =>
+export { DescribeTimeoutError, type SchemaWaits };
+export const newSchemaWaits = () =>
    new SchemaWaits(
       DEFAULT_DESCRIBE_TIMEOUT_MS,
       (error) =>
@@ -3455,6 +3456,18 @@ const newSchemaWaits = () =>
          // node-pg's words where a connect ran out of time.
          /\btimeout expired\b/.test(errMessage(error)),
    );
+
+/** `work`, all of whose scans and lookups wait for their databases within `waits`. */
+export const waitingWithin = <T>(
+   waits: SchemaWaits,
+   work: () => Promise<T>,
+): Promise<T> => schemaWaits.run(waits, work);
+
+/** `open`, which opens connection `name`, within the limit of the load that it is for. */
+export const openedInTime = <T>(
+   name: string,
+   open: () => Promise<T>,
+): Promise<T> => schemaWaits.getStore()?.ask(name, open) ?? open();
 
 /** An extract that a compile check could not check, since its database did not answer. */
 export interface UncheckedExtract {
@@ -4450,8 +4463,7 @@ export class ExtractBinder {
    private opened(name?: string): Promise<Connection> {
       const opens = checkOpens.getStore();
       if (!opens) {
-         const open = () => this.openConnection(name);
-         return schemaWaits.getStore()?.ask(name ?? "duckdb", open) ?? open();
+         return openedInTime(name ?? "duckdb", () => this.openConnection(name));
       }
       const key = name ?? "";
       let open = opens.get(key);
