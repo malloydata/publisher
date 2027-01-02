@@ -376,14 +376,13 @@ function canonicalDirectory(dir: string): string {
  * `allowed_directories`; a top-level file in `allowed_paths`, since DuckDB
  * reads a directory entry as a prefix ending in `/`.
  *
- * Computed when the instance opens, from what `root` holds then. Never part
- * of the options: they key the instance, and an entry added to the directory
- * must not make a connection's next generation look like another instance.
+ * A package sandbox takes them once, when it is built, for they name its
+ * instance too ({@link sandboxedDuckDBOptions}, {@link keepRelativeReads}). An
+ * environment connection takes them when its instance opens, from what `root`
+ * holds then, and they are no part of its options: an entry added to the
+ * directory must not make its next generation look like another instance.
  */
-export function relativeReadEntries(root: string): {
-   directories: string[];
-   files: string[];
-} {
+export function relativeReadEntries(root: string): RelativeReads {
    const none = { directories: [], files: [] };
    const cwd = canonicalDirectory(process.cwd());
    const canonicalRoot = canonicalDirectory(root);
@@ -415,6 +414,56 @@ export function relativeReadEntries(root: string): {
    return { directories, files };
 }
 
+/** The entries {@link relativeReadEntries} allows. */
+export interface RelativeReads {
+   readonly directories: readonly string[];
+   readonly files: readonly string[];
+}
+
+/** A connection that {@link keepRelativeReads} gave its entries. */
+interface KeepsRelativeReads {
+   publisherRelativeReads?: RelativeReads;
+}
+
+/**
+ * Open `connection`'s instance with `reads`, the entries its options were named
+ * by. Read again at the open, they could differ from the name: a sandbox built
+ * before its package's folder was removed, and opened after, would lock an
+ * instance that allows nothing, and the same package put back would join it by
+ * name and be refused its own files.
+ */
+export function keepRelativeReads(
+   connection: object,
+   reads: RelativeReads,
+): void {
+   (connection as KeepsRelativeReads).publisherRelativeReads = reads;
+}
+
+/**
+ * The relative-read entries to open `connection`'s instance with: those kept for
+ * it, else what `root` holds now. A kept one whose name exists under the cwd by
+ * now is left out, as {@link relativeReadEntries} leaves it out.
+ */
+export function relativeReadsAtOpen(
+   connection: object,
+   root: string,
+): RelativeReads {
+   const kept = (connection as KeepsRelativeReads).publisherRelativeReads;
+   if (!kept) return relativeReadEntries(root);
+   const isFree = (anchored: string): boolean => {
+      try {
+         fs.lstatSync(anchored);
+         return false;
+      } catch {
+         return true;
+      }
+   };
+   return {
+      directories: kept.directories.filter(isFree),
+      files: kept.files.filter(isFree),
+   };
+}
+
 function memoryLimitOption(): { memoryLimit?: string } {
    const memoryLimit = getDuckDBMemoryLimit();
    return memoryLimit === undefined ? {} : { memoryLimit };
@@ -432,12 +481,14 @@ export function supportsSandboxedPolicy(): boolean {
  * package sandbox. Malloy's `sandboxed` policy on POSIX; on Windows, where
  * `sandboxed` is refused, the same confinement as options
  * ({@link confinedOptions}).
+ *
+ * Named by `relative` too, the package's top-level entries: a reload that adds
+ * one opens a fresh in-memory instance rather than joining one that lacks it.
  */
-export function sandboxedDuckDBOptions(root: string): Record<string, unknown> {
-   // Named by the package's top-level entries too: the relative-read entries
-   // are taken when the instance opens, so a reload that adds one opens a
-   // fresh in-memory instance rather than joining one that lacks it.
-   const relative = relativeReadEntries(root);
+export function sandboxedDuckDBOptions(
+   root: string,
+   relative: RelativeReads = relativeReadEntries(root),
+): Record<string, unknown> {
    const temp = privateTempDirectory(
       `sandbox-${digest(
          canonicalDirectory(root),

@@ -86,5 +86,5 @@ These are in earlier releases too.
   deleted version still runs. The publish answers 424 `INPUTS_REFUSED`, and says "Cannot access file" of the package's own
   files. Its advice, to restore the table or to correct the login, does not help here. Wait a short time and publish again,
   or publish under a new version number. Rarely, waiting does not help, and a restart of the server does. No wrong data is
-  answered. The next release corrects it.
+  answered. 0.33.1 corrects it.
   ([#3629](https://github.com/malloydata/publisher/issues/3629))

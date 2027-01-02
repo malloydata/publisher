@@ -263,6 +263,8 @@ import {
 import {
    authorSqlRefusals,
    duckDBInstanceId,
+   keepRelativeReads,
+   relativeReadEntries,
    sandboxedDuckDBOptions,
 } from "../duckdb/duckdb_lockdown";
 import {
@@ -772,11 +774,14 @@ const JOIN_BYPASS_NOTE =
  * `duckdb` factory is given (duckdb_connection_parity.spec.ts).
  */
 export function buildPackageSandbox(packagePath: string): DuckDBConnection {
-   return new DuckDBConnection({
+   const relative = relativeReadEntries(packagePath);
+   const sandbox = new DuckDBConnection({
       name: "duckdb",
       databasePath: ":memory:",
-      ...sandboxedDuckDBOptions(packagePath),
+      ...sandboxedDuckDBOptions(packagePath, relative),
    });
+   keepRelativeReads(sandbox, relative);
+   return sandbox;
 }
 
 /** How a copy's inputs stand, as one look at them found. */
