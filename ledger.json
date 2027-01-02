@@ -1,0 +1,215 @@
+{
+  "release": "0.33.1",
+  "previous": "0.33.0",
+  "plan": "This ledger is the patch plan. Built on release/0.33.1, cut from main at b64e4dd56c after 0.33.0. Why a patch: an answer can be wrong without a sign (#3576), and the 0.33 upgrade guide says that the next release corrects #3629. The maintainer (kjnesbit) approved the scope on 2027-01-02, two fixes by name: #3576, a narrow breaking fix, since a query that answered 200 then answers 502; and the bind of an unchanged manifest, which is about speed. Landing on main and publishing are not approved. People do: the maintainer (1) approves the landing PR's head, the patch's one approval; (2) says yes to publish. The maintainer's main session posts each PR's markers. A repository admin lifts hold-release and dispatches the release. Security review: fix-3629, fix-3576, fix-same-manifest and perf-status touch security paths. The first start of 0.33.1 makes the file of each published version again (its listing and the plan of its stored tables), because fix-3629 changes a file whose hash is in that key; no model is compiled again. The upgrade guide says so.",
+  "patchGates": "patch-gate.mjs against b64e4dd56c, the code of v0.33.0: pass on the fixes together, notices only (message texts added). API spec unchanged; no error code, reason value, default or existing message text changes. To run again on the branch's tip against v0.33.0. By name, not seen by the gate: #3576 turns a 200 into a 502.",
+  "caps": {
+    "fixes": 5
+  },
+  "spent": {
+    "linuxMinutes": 0,
+    "crossPlatformMinutes": 0,
+    "toolCalls": 0
+  },
+  "steps": [
+    {
+      "id": "cut",
+      "dependsOn": [
+        "0.33.0/release"
+      ],
+      "inputs": {
+        "branch": "release/0.33.1",
+        "from": "b64e4dd56c6e8845d18a75fd5889741cef669e49"
+      },
+      "doneCheck": "release/0.33.1 is on origin at the main commit named here",
+      "status": "done",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {
+        "commit": "b64e4dd56c6e8845d18a75fd5889741cef669e49"
+      },
+      "evidence": [
+        "release/0.33.1 is on origin at b64e4dd56c, the head of main after 0.33.0"
+      ]
+    },
+    {
+      "id": "fix-3629",
+      "dependsOn": [
+        "cut"
+      ],
+      "inputs": {
+        "issue": 3629,
+        "pr": null,
+        "branch": "fix/after-033-duckdb-pair",
+        "title": "A package's DuckDB: a version published again at once reads its own files, and a closed connection stays closed"
+      },
+      "doneCheck": "test-first evidence; one full independent review passed at the final head; security review where its paths need one; patch gates pass; patch changeset; merged into release/0.33.1",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": [],
+      "regressionTest": "tests/component/version_republished_after_delete.component.spec.ts and duckdb/duckdb_sandbox_late_open.spec.ts: a version deleted and published again reads its own files; duckdb/duckdb_statement_beside_close.spec.ts: a statement that starts beside a close opens no second instance",
+      "rolloutCheck": "no 424 INPUTS_REFUSED with \"Cannot access file\" on a package's own files after a version is deleted and published again",
+      "crossPlatform": true
+    },
+    {
+      "id": "fix-3576",
+      "dependsOn": [
+        "cut"
+      ],
+      "inputs": {
+        "issue": 3576,
+        "pr": null,
+        "branch": "fix/033x-text-in-a-number-column",
+        "title": "A live query answers 502, not null or 0, where a number column holds text"
+      },
+      "doneCheck": "test-first evidence; one full independent review passed at the final head; security review where its paths need one; patch gates pass; patch changeset; merged into release/0.33.1; its changeset is marked [breaking], and it has a (0.33.1) row in the 0.33 upgrade guide",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": [],
+      "regressionTest": "service/query/result_records.spec.ts and malloy_behaviour/q6_result_wrapping.spec.ts: text that is no number in a number column is refused, text that reads as a number and null are not",
+      "rolloutCheck": "count the 502 answers with \"does not fit the result's schema\" before and after: each new one names a column whose type changed in the database"
+    },
+    {
+      "id": "fix-same-manifest",
+      "dependsOn": [
+        "cut"
+      ],
+      "inputs": {
+        "pr": null,
+        "branch": "fix/033x-same-manifest-bind",
+        "title": "Naming the manifest that a version already serves costs no bind"
+      },
+      "doneCheck": "test-first evidence; one full independent review passed at the final head; security review where its paths need one; patch gates pass; patch changeset; merged into release/0.33.1",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": [],
+      "regressionTest": "tests/component/same_manifest_bind.component.spec.ts: the same manifest named again reads no stored table, and an entry, a connection or a storage destination that changed still binds in full",
+      "rolloutCheck": "a repeated PUT of an unchanged manifest answers at once, and reads no table of the stored sources"
+    },
+    {
+      "id": "perf-status",
+      "dependsOn": [
+        "cut"
+      ],
+      "inputs": {
+        "pr": null,
+        "branch": "perf/033x-status-keys",
+        "title": "GET /status does less work at each poll, and the real columns spec closes one database before it opens the next",
+        "slot": "none: behavior-preserving, and a spec"
+      },
+      "doneCheck": "test-first evidence; one full independent review passed at the final head; security review where its paths need one; patch gates pass; patch changeset; merged into release/0.33.1",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": [],
+      "regressionTest": "service/inputs/observations.spec.ts: a poll hashes no input again; service/start/served_versions.spec.ts: the answer is unchanged",
+      "rolloutCheck": "the time of GET /status with many packages is no longer than on 0.33.0"
+    },
+    {
+      "id": "branch-green",
+      "dependsOn": [
+        "fix-3629",
+        "fix-3576",
+        "fix-same-manifest",
+        "perf-status"
+      ],
+      "inputs": {},
+      "doneCheck": "Linux CI, Windows, the security scans and the release gates pass on the branch's tip; no Mac holds it",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "landing",
+      "dependsOn": [
+        "branch-green"
+      ],
+      "inputs": {},
+      "doneCheck": "patch-gate.mjs v0.33.0 passes on the branch's tip; both landing reports have no gap; the maintainer approved the landing PR's head; landed on main as a merge commit",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "gates-on-main",
+      "dependsOn": [
+        "landing"
+      ],
+      "inputs": {},
+      "doneCheck": "the three release gate marks pass on the landing commit",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "announce",
+      "dependsOn": [
+        "gates-on-main"
+      ],
+      "inputs": {
+        "issue": 2227
+      },
+      "doneCheck": "comment on #2227 names the commit",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "release",
+      "dependsOn": [
+        "announce"
+      ],
+      "inputs": {},
+      "doneCheck": "the maintainer's yes to publish; 0.33.1 on npm and Docker; hold-release set again",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    },
+    {
+      "id": "confirm",
+      "dependsOn": [
+        "release"
+      ],
+      "inputs": {},
+      "doneCheck": "each fix's rollout check passed downstream; the Mac tests of the release passed or have their fix open",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": []
+    }
+  ],
+  "routedOut": [],
+  "namedExceptions": [],
+  "waivers": [
+    {
+      "rule": "A patch carries no breaking change unless the maintainer approves it by name (RELEASING.md, Landing a breaking change)",
+      "why": "fix-3576: a live query that reads text in a number column answers 502 instead of 200 with null or 0. Its changeset is marked [breaking] and it has a (0.33.1) row in the upgrade guide",
+      "approvedBy": "kjnesbit",
+      "date": "2027-01-02"
+    },
+    {
+      "rule": "A patch is for a serious problem (docs/release-process.md, Patch releases)",
+      "why": "fix-same-manifest: it is about speed. Since 0.31.0 naming an unchanged manifest again reads every stored table's columns",
+      "approvedBy": "kjnesbit",
+      "date": "2027-01-02"
+    }
+  ]
+}
