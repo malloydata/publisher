@@ -319,6 +319,8 @@ interface DuckDBConnectionInternals extends CheckedConnection {
    /** Publisher's own mark: the open options MotherDuck refused, which this connection opens without. */
    refusedOptions?: Set<string>;
    connecting?: Promise<void>;
+   /** Set by `close()`, for good. */
+   closed: boolean;
    /** `@malloydata/db-duckdb`'s private memo of the setup its statements wait for. */
    isSetup?: Promise<void>;
    init(): Promise<void>;
@@ -961,7 +963,11 @@ export function installDuckDBInstanceSharing(): void {
       }
    };
 
+   // db-duckdb's `setup()` asks whether the connection is closed, then waits for
+   // it to be open, and opens it again where it finds no handle. A close that ends
+   // in between leaves none, and what would open here nobody would close.
    proto.init = function (this: DuckDBConnectionInternals): Promise<void> {
+      if (this.closed) return Promise.reject(closedRefusal(this));
       const scope = scopeKeyOf(this);
       const normalized = this.normalized;
       const init = function (this: DuckDBConnectionInternals): Promise<void> {
@@ -2025,6 +2031,15 @@ async function closeOutcomeWithin(
 ): Promise<"closed" | "abandoned" | "pending"> {
    const closed = deadInstanceClosed(dead);
    return (await settlesWithin(closed, ms)) ? closed : "pending";
+}
+
+/** What a statement on a closed connection is told: as `setup()` tells it. */
+function closedRefusal(connection: DuckDBConnectionInternals): Error {
+   return isInvalidatedDuckDBConnection(
+      connection as unknown as DuckDBConnection,
+   )
+      ? new DuckDBInstanceReplacingError()
+      : new Error(`DuckDB connection "${connection.name}" is closed`);
 }
 
 /** Whether `promise` settles, either way, within `ms`. */
