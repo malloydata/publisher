@@ -148,7 +148,13 @@ source: over_refused is refused -> { group_by: next; aggregate: n is count() }
  */
 const PKGS: Record<
    string,
-   { text: string; reader?: string; files?: Record<string, string> }
+   {
+      text: string;
+      reader?: string;
+      files?: Record<string, string>;
+      /** What its `publisher.json` says under this key. */
+      materialization?: Record<string, unknown>;
+   }
 > = {
    over_mat: {
       reader: "e_mat",
@@ -644,6 +650,28 @@ query: e_jr_extract is s -> { group_by: id, amount is d.amount }
 source: e_jr is credible.table('e_jr') extend { measure: n is count() }
 `,
    },
+   // Stored sources with a bound, each built in the run that builds its extract: a
+   // window alone is a bound of twice the window.
+   bounded: {
+      text: ["window", "max"]
+         .map(
+            (key) => `#(materialize) freshness.${key}="1h"
+source: by_${key} is pg.table('public.orders') -> { group_by: id, by_${key} is amount }
+#(extract) into="credible.e_by_${key}" freshness.max="7d"
+source: copy_${key} is by_${key} -> { select: id }
+`,
+         )
+         .join(""),
+   },
+   // The package's window is the source's, which writes none.
+   bounded_by_package: {
+      materialization: { freshness: { window: "1h" } },
+      text: `#(materialize)
+source: by_package is pg.table('public.orders') -> { group_by: id, by_package is amount }
+#(extract) into="credible.e_by_package" freshness.max="7d"
+source: copy_package is by_package -> { select: id }
+`,
+   },
    // A stored table that does not give a field back, beside one with a bound.
    joined_beside: {
       text: `${joinedAmounts()}
@@ -808,7 +836,8 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       await w.run("CREATE SCHEMA credible.extracts");
       w.closeSync();
       instance.closeSync();
-      for (const [name, { text, files }] of Object.entries(PKGS)) {
+      for (const [name, pkg] of Object.entries(PKGS)) {
+         const { text, files, materialization } = pkg;
          const dir = tempDir(`xos-${name}-`);
          cleanups.push(dir.cleanup);
          fs.writeFileSync(path.join(dir.dir, `${name}.malloy`), text);
@@ -817,7 +846,7 @@ describe.skipIf(!url)("an extract over a stored source", () => {
          }
          fs.writeFileSync(
             path.join(dir.dir, "publisher.json"),
-            JSON.stringify({ name, version: "0.0.1" }),
+            JSON.stringify({ name, version: "0.0.1", materialization }),
          );
          dirs[name] = dir.dir;
       }
@@ -1056,6 +1085,52 @@ describe.skipIf(!url)("an extract over a stored source", () => {
          expect([reader, ids]).toEqual([reader, [id]]);
       }
    });
+
+   it.each([
+      ["bounded", ["copy_window", "copy_max"]],
+      ["bounded_by_package", ["copy_package"]],
+   ])(
+      "builds an extract over the table with a bound that the same run built, forced or not (%s)",
+      async (pkg, copies) => {
+         const asked = {
+            "a first run": {},
+            "a forced run": { forceRefresh: true },
+            "a run that keeps the tables": {},
+         };
+         for (const [name, body] of Object.entries(asked)) {
+            const from = Date.now();
+            const built = await run(pkg, body);
+            expect([
+               name,
+               built.status,
+               built.manifest?.failures ?? {},
+            ]).toEqual([name, "MANIFEST_FILE_READY", {}]);
+            const entries = Object.values(built.manifest?.entries ?? {});
+            const extracts = entries.filter((e) => e.extract);
+            expect([name, extracts.length]).toEqual([name, copies.length]);
+            for (const e of extracts) {
+               // As old as the table it read, which this run built unless it kept it.
+               const [read] = e.extract!.upstreams!;
+               const table = entries.find(
+                  (t) => t.sourceEntityId === read.sourceEntityId,
+               )!;
+               expect([name, e.dataAsOf]).toEqual([name, table.dataAsOf]);
+               if (name !== "a run that keeps the tables") {
+                  expect(Date.parse(e.dataAsOf!)).toBeGreaterThanOrEqual(
+                     from - 1000,
+                  );
+               }
+            }
+            for (const copy of copies) {
+               const answer = await query(
+                  pkg,
+                  `run: ${copy} -> { aggregate: n is count() }`,
+               );
+               expect([name, copy, answer.status]).toEqual([name, copy, 200]);
+            }
+         }
+      },
+   );
 
    it("refuses an extract whose stored upstream the plan refused, alone, naming it", async () => {
       const p = await plan("refused");
@@ -1467,8 +1542,6 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       });
 
       it("builds it where the stored source never answers live", async () => {
-         // The first run's tables have an age from the next run on.
-         await run("joined_refuse");
          const built = await run("joined_refuse");
          expect([built.status, built.manifest?.failures ?? {}]).toEqual([
             "MANIFEST_FILE_READY",
