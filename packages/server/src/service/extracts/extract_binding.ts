@@ -6661,7 +6661,8 @@ export class ExtractBinder {
                    : destinationUnconfigured(`${name}.…`, name)
              }`;
       const targets = new Map<string, BoundTarget>();
-      for (const d of declared) {
+      /** What `d` alone gives its address, and what refuses it. */
+      const ownOf = async (d: ExtractDeclaration) => {
          const identities: Record<string, string> = {};
          const refusals: ExtractRefusal[] = d.refusedAlone
             ? [d.refusedAlone]
@@ -6838,30 +6839,87 @@ export class ExtractBinder {
          // (its state, or that it cannot be reached), or a hand-written
          // source's shape could not be read: the outcome rule decides it.
          const originFinding = d.originFinding ?? d.shapeUndecided ?? outage;
-         if (refusals.length === 0 && originFinding) {
-            const address = extractPhysicalName({
-               environmentName: this.env.environmentName,
-               packageName: this.pkg.packageName,
-               declaration: hashed,
-               connectionIdentities: identities,
-               files,
-            });
-            targets.set(d.target.toLowerCase(), {
-               declaration: d,
-               declared: `${name}.${d.target}`,
-               address,
-               qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${address}`,
-               originState: originFinding,
-               readsFrom,
-               ...(filePatterns.length > 0
-                  ? { packageFiles: filePatterns }
-                  : {}),
-            });
-            continue;
+         return {
+            refusals,
+            identities,
+            files,
+            filePatterns,
+            hashed,
+            readsFrom,
+            originFinding,
+         };
+      };
+      // An extract's address takes in that of each extract whose copy it
+      // reads, so it moves when anything under it does. The scan names those
+      // (`copies`), so no query is compiled for an address.
+      const named = new Map(
+         s.declarations.map((x) => [
+            `${x.connection}.${x.target}`.toLowerCase(),
+            x,
+         ]),
+      );
+      /** The extracts whose copies `d` reads, each once, by its name there. */
+      const copiedBy = (d: ExtractDeclaration) =>
+         [...new Set(d.copies ?? [])].flatMap((target) => {
+            const declaration = named.get(target);
+            return declaration ? [{ target, declaration }] : [];
+         });
+      const own = new Map<
+         ExtractDeclaration,
+         Awaited<ReturnType<typeof ownOf>>
+      >();
+      const under = new Set(declared);
+      // The loop goes on into what it adds.
+      for (const d of under) {
+         own.set(d, await ownOf(d));
+         for (const { declaration } of copiedBy(d)) under.add(declaration);
+      }
+      const reached = new Map<ExtractDeclaration, Set<ExtractDeclaration>>();
+      /** Every extract under `d`, at any depth. */
+      const reachOf = (d: ExtractDeclaration) => {
+         let reach = reached.get(d);
+         if (!reach) {
+            reach = new Set(copiedBy(d).map((each) => each.declaration));
+            for (const each of reach) {
+               for (const { declaration } of copiedBy(each)) {
+                  reach.add(declaration);
+               }
+            }
+            reached.set(d, reach);
          }
-         // A refused extract has no address; its readers compile to a name
-         // no build writes, and fail SOURCE_REFUSED (its own
-         // extract-* finding).
+         return reach;
+      };
+      /**
+       * The extracts directly under `d`: not one that another of them is built
+       * over, whose address that one has already (the scan lists every extract
+       * under one that reads by name). One that reads `d` back is in a cycle
+       * with it, which the load refuses: it is left out, so every address is
+       * still made.
+       */
+      const directlyUnder = (d: ExtractDeclaration) => {
+         const below = copiedBy(d).filter(
+            ({ declaration }) =>
+               declaration !== d && !reachOf(declaration).has(d),
+         );
+         return below.filter(
+            ({ declaration }) =>
+               !below.some(
+                  (other) =>
+                     other.declaration !== declaration &&
+                     reachOf(other.declaration).has(declaration) &&
+                     !reachOf(declaration).has(other.declaration),
+               ),
+         );
+      };
+      // A refused extract has no address; its readers compile to a name
+      // no build writes, and fail SOURCE_REFUSED (its own
+      // extract-* finding).
+      const addresses = new Map<ExtractDeclaration, string>();
+      /** Made once for each: upstreams first, and none reads `d` back. */
+      const addressOf = (d: ExtractDeclaration): string => {
+         const known = addresses.get(d);
+         if (known !== undefined) return known;
+         const { refusals, identities, files, hashed } = own.get(d)!;
          const address =
             refusals.length > 0
                ? `${d.target.toLowerCase()}__xrefused`
@@ -6871,14 +6929,33 @@ export class ExtractBinder {
                     declaration: hashed,
                     connectionIdentities: identities,
                     files,
+                    upstreams: directlyUnder(d).map(
+                       ({ target, declaration }) => ({
+                          target,
+                          address: addressOf(declaration),
+                       }),
+                    ),
                  });
+         addresses.set(d, address);
+         return address;
+      };
+      for (const d of declared) {
+         const { refusals, filePatterns, readsFrom, originFinding } =
+            own.get(d)!;
+         const address = addressOf(d);
+         // What its describe at load found of its origin (its state, or that
+         // it cannot be reached) stands only where nothing refuses it.
+         const refused = refusals.length > 0;
          targets.set(d.target.toLowerCase(), {
             declaration: d,
             declared: `${name}.${d.target}`,
             address,
             qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${address}`,
+            ...(!refused && originFinding
+               ? { originState: originFinding }
+               : {}),
             readsFrom,
-            ...(refusals.length > 0 ? { unaddressable: refusals[0] } : {}),
+            ...(refused ? { unaddressable: refusals[0] } : {}),
             ...(filePatterns.length > 0 ? { packageFiles: filePatterns } : {}),
          });
       }

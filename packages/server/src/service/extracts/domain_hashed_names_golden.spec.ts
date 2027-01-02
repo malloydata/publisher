@@ -10,6 +10,9 @@
  * folded name or an `EnvironmentId` in instead, this golden moves and the
  * phase is not behaviour-neutral.
  *
+ * An extract that reads another extract has that one's address in its own since
+ * 0.33.0, which was one intended change: that entry is new there, and no other moved.
+ *
  * Regenerate after an intended change (there should be none):
  *    UPDATE_GOLDEN=1 bun test src/service/extracts/domain_hashed_names_golden.spec.ts
  */
@@ -103,6 +106,26 @@ function names(): Record<string, string> {
                },
                connectionIdentities: { duckdb: undefined },
                files: ["data/b.parquet:10:ff", "data/a.parquet:5:ee"],
+            });
+         out[`extract ${environmentName}/${packageName} over an extract`] =
+            extractPhysicalName({
+               environmentName,
+               packageName,
+               declaration: {
+                  connection: "lake",
+                  target: "by_status",
+                  queryText:
+                     "run: lake.table('orders_extract') -> { group_by: status }",
+                  ancestors: [],
+                  readsConnections: ["lake"],
+               },
+               connectionIdentities: { lake: "ducklake:catalog" },
+               upstreams: [
+                  {
+                     target: "lake.orders_extract",
+                     address: "orders_extract__x2b8482aee02cb5f1",
+                  },
+               ],
             });
       }
    }
