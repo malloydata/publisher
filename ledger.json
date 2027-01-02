@@ -1,7 +1,7 @@
 {
   "release": "0.33.1",
   "previous": "0.33.0",
-  "plan": "This ledger is the patch plan. Built on release/0.33.1, cut from main at b64e4dd56c after 0.33.0. Why a patch: an answer can be wrong without a sign (#3576), and the 0.33 upgrade guide says that the next release corrects #3629. The maintainer (kjnesbit) approved the scope on 2027-01-02, two fixes by name: #3576, a narrow breaking fix, since a query that answered 200 then answers 502; and the bind of an unchanged manifest, which is about speed. Landing on main and publishing are not approved. People do: the maintainer (1) approves the landing PR's head, the patch's one approval; (2) says yes to publish. The maintainer's main session posts each PR's markers. A repository admin lifts hold-release and dispatches the release. Security review: fix-3629, fix-3576, fix-same-manifest and perf-status touch security paths. The first start of 0.33.1 makes the file of each published version again (its listing and the plan of its stored tables), because fix-3629 changes a file whose hash is in that key. The upgrade guide says what that start needs.",
+  "plan": "This ledger is the patch plan. Built on release/0.33.1, cut from main at b64e4dd56c after 0.33.0. Why a patch: an answer can be wrong without a sign (#3576), and the 0.33 upgrade guide says that the next release corrects #3629. The maintainer (kjnesbit) approved the scope on 2027-01-02, two fixes by name: #3576, a narrow breaking fix, since a query that answered 200 then answers 502; and the bind of an unchanged manifest, which is about speed. The same day the maintainer added one fix by name: a start that waited without end for a silent database (#3642). Landing on main and publishing are not approved. People do: the maintainer (1) approves the landing PR's head, the patch's one approval; (2) says yes to publish. The maintainer's main session posts each PR's markers. A repository admin lifts hold-release and dispatches the release. Security review: fix-3629, fix-3576, fix-same-manifest, fix-silent-start and perf-status touch security paths. The first start of 0.33.1 makes the file of each published version again (its listing and the plan of its stored tables), because fix-3629 changes a file whose hash is in that key. The upgrade guide says what that start needs.",
   "patchGates": "patch-gate.mjs against b64e4dd56c, the code of v0.33.0: pass on the fixes together, notices only (message texts added). API spec unchanged; no error code, reason value, default or existing message text changes. To run again on the branch's tip against v0.33.0. By name, not seen by the gate: #3576 turns a 200 into a 502.",
   "caps": {
     "fixes": 5
@@ -110,10 +110,34 @@
       "evidence": [
         "independent review passed at c80f2fc40f, code and security",
         "red first: 22 of 85 tests fail without the change, none with it",
-        "build 53331778237 and connection tests 53331782063 dispatched at that head"
+        "build 53331778237 passed at that head; connection tests 53331782063 failed in one test, so a later head is being made"
       ],
       "regressionTest": "tests/component/same_manifest_bind.component.spec.ts: the same manifest named again reads no stored table, and an entry, a connection or a storage destination that changed still binds in full",
       "rolloutCheck": "a repeated PUT of an unchanged manifest answers at once, and reads no table of the stored sources"
+    },
+    {
+      "id": "fix-silent-start",
+      "dependsOn": [
+        "cut"
+      ],
+      "inputs": {
+        "pr": 3642,
+        "branch": "fix/033x-start-silent-catalog",
+        "title": "A start no longer waits without end for a database that does not answer"
+      },
+      "doneCheck": "test-first evidence; one full independent review passed at the final head; security review where its paths need one; patch gates pass; patch changeset; merged into release/0.33.1",
+      "status": "pending",
+      "claimedBy": null,
+      "leaseUntil": null,
+      "outputs": {},
+      "evidence": [
+        "approved for 0.33.1 by the maintainer, by name, on 2027-01-02",
+        "independent review passed at 7e9a6cd3f0, code and security",
+        "red first: two of the three new tests fail without the change, one of them by hanging to its limit; the third fails on an earlier version of the change",
+        "build 53339599112 and connection tests 53339602755 dispatched at that head"
+      ],
+      "regressionTest": "start/extracts_recorded.spec.ts: a start does not wait without end for a database that never answers, waits for it once, and names it",
+      "rolloutCheck": "a server whose managed database accepts connections and never answers is ready after about 30 seconds for each such database, and loadErrors names the package and the connection"
     },
     {
       "id": "perf-status",
@@ -149,6 +173,7 @@
         "fix-3629",
         "fix-3576",
         "fix-same-manifest",
+        "fix-silent-start",
         "perf-status"
       ],
       "inputs": {},
